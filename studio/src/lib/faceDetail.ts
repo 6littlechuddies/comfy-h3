@@ -109,8 +109,8 @@ useJobs.subscribe((s, prev) => {
             prefix: fix.prefix ?? `studio/${j.tab}/face`,
             meta: { quietFail: !!fix.kreaFaceLock, ...(j.meta?.project ? { project: j.meta.project } : {}) },
           });
-          const to = j.meta?.toSet as { charId: string; title: string; tier: "free" | "premium"; setKey?: string; rating?: "sfw" | "suggestive" | "explicit" } | undefined;
-          if (to) addToSiteSet(to.charId, to.title, to.tier, sharp ?? out, { setKey: to.setKey, rating: to.rating });
+          const to = j.meta?.toSet as { charId: string; title: string; tier: "free" | "premium"; setKey?: string; rating?: "sfw" | "suggestive" | "explicit"; tags?: string[]; shotRole?: string } | undefined;
+          if (to) addToSiteSet(to.charId, to.title, to.tier, sharp ?? out, { setKey: to.setKey, rating: to.rating, tags: to.tags, shotRole: to.shotRole });
         }
         catch (e) { useJobs.getState().toast(`Face pass: ${(e as Error).message}`, "bad", j.tab); break; }
       }
@@ -139,9 +139,9 @@ export async function selectByWords(name: string, words: string, grow = 16, quie
 /** content plan pictures without the face pass: straight into their site set when they're done */
 useJobs.subscribe((s, prev) => {
   for (const j of s.jobs) {
-    const to = j.meta?.toSet as { charId: string; title: string; tier: "free" | "premium"; setKey?: string; rating?: "sfw" | "suggestive" | "explicit" } | undefined;
+    const to = j.meta?.toSet as { charId: string; title: string; tier: "free" | "premium"; setKey?: string; rating?: "sfw" | "suggestive" | "explicit"; tags?: string[]; shotRole?: string } | undefined;
     if (!to || j.meta?.faceFix || j.status !== "done" || prev.jobs.find((x) => x.id === j.id)?.status === "done") continue;
-    for (const out of j.outputs.filter((x) => x.kind === "image" && x.type === "output")) addToSiteSet(to.charId, to.title, to.tier, out, { setKey: to.setKey, rating: to.rating });
+    for (const out of j.outputs.filter((x) => x.kind === "image" && x.type === "output")) addToSiteSet(to.charId, to.title, to.tier, out, { setKey: to.setKey, rating: to.rating, tags: to.tags, shotRole: to.shotRole });
   }
 });
 

@@ -156,25 +156,29 @@ function KinkBox({ value, onChange }: { value: NonNullable<NonNullable<SiteInfo[
   </div>;
 }
 
-export async function sendOne(c: Character, onStep?: (t: string) => void, short = false): Promise<{ ok: boolean; note: string }> {
+export async function sendOne(c: Character, onStep?: (t: string) => void, short = false, setsOnly = false): Promise<{ ok: boolean; note: string }> {
   // example messages in the persona ("You: …") are refused by the site: described instead, before sending
-  { const { describeNotDemonstrate } = await import("../lib/siteAuto"); if (await describeNotDemonstrate(c, onStep).catch(() => false)) c = useCharacters.getState().list.find((x) => x.id === c.id) ?? c; }
-  const start = await (await fetch("/studio-api/site/push", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ char_id: c.id, short_persona: short }) })).json();
+  if (!setsOnly) {
+    const { describeNotDemonstrate } = await import("../lib/siteAuto");
+    if (await describeNotDemonstrate(c, onStep).catch(() => false)) c = useCharacters.getState().list.find((x) => x.id === c.id) ?? c;
+  }
+  const start = await (await fetch("/studio-api/site/push", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ char_id: c.id, short_persona: short, sets_only: setsOnly }) })).json();
   const { watchServerJob } = await import("../lib/serverJob");
-  type Push = { status: string; id: string; step?: string; total?: number; done?: number; uploaded?: number; error?: string; chat_note?: string };
+  type Push = { status: string; id: string; step?: string; total?: number; done?: number; uploaded?: number; sets_done?: string[]; sets_skipped?: string[]; error?: string; chat_note?: string };
   let j: Push;
   try {
     j = await watchServerJob<Push & { [k: string]: unknown }>(`/studio-api/site/push/${start.id}`, { what: "the send", every: 1500,
       onUpdate: (x) => onStep?.(`${x.step}${x.total ? ` · ${x.done ?? 0}/${x.total} files` : ""}`) });
   } catch (e) { j = { status: "error", id: start.id, error: (e as Error).message }; }
   // the site refused the deep persona for its length: sent again with the short one (the deep one stays in the Studio)
-  if (j.status !== "done" && !short && c.site?.personaCore && /persona/i.test(String(j.error)) && /long|length|characters|max|exceed|too many/i.test(String(j.error))) {
+  if (!setsOnly && j.status !== "done" && !short && c.site?.personaCore && /persona/i.test(String(j.error)) && /long|length|characters|max|exceed|too many/i.test(String(j.error))) {
     onStep?.("The site wants a shorter persona — sending the short one…");
-    const r = await sendOne(c, onStep, true);
+    const r = await sendOne(c, onStep, true, false);
     return r.ok ? { ok: true, note: `${r.note} · short persona (the site refused the deep one: ${String(j.error).slice(0, 120)})` } : r;
   }
   const ok = j.status === "done";
-  const note = ok ? `${j.uploaded ?? 0} new file${j.uploaded === 1 ? "" : "s"}${j.chat_note ? ` · ${j.chat_note}` : ""}` : String(j.error);
+  const skippedNote = j.sets_skipped?.length ? ` · ${j.sets_skipped.length} live skipped` : "";
+  const note = ok ? `${setsOnly ? "sets only · " : ""}${j.uploaded ?? 0} new file${j.uploaded === 1 ? "" : "s"}${skippedNote}${j.chat_note ? ` · ${j.chat_note}` : ""}` : String(j.error);
   const cur = useCharacters.getState().list.find((x) => x.id === c.id)!;
   // which files the site has now (ON SITE in the folder picker, so a picture isn't put in a second set by accident)
   const sentKeys = ok ? [...new Set([...(cur.site?.sentKeys ?? []), ...(cur.site?.sets ?? []).flatMap((x) => x.items.map((it) => `${it.subfolder}/${it.filename}`))])] : cur.site?.sentKeys;
@@ -683,6 +687,18 @@ function Characters({ connected }: { connected: boolean }) {
         <Btn onClick={() => writeAll(true)} disabled={!chosen.length || Object.keys(busy).length > 0} why="Tick characters first" title="Rewrite every profile field with the current writer (greeting, persona, tagline, levels, texting…) — names, pictures and sets stay"><Icon name="script" size={14} /> Rewrite profiles{chosen.length ? ` · ${chosen.length}` : ""}</Btn>
         <Btn onClick={rewriteAndTestAll} disabled={!chosen.length || Object.keys(busy).length > 0} why="Tick characters first" title={`Rewrite every profile field and run the chat test (with auto-fix) on the ticked characters, ${concurrency} at once — nothing is sent to your site`}><Icon name="sparkle" size={14} /> Rewrite &amp; test{chosen.length ? ` · ${chosen.length}` : ""}</Btn>
         <Btn onClick={allInOne} disabled={!chosen.length || Object.keys(busy).length > 0} why="Tick characters first" title="All of it, in order: a name for the ones still named after their look, an age (21+) for the ones still on the default, their profile written (bio, persona, greeting…), their newest loop as the hover loop, then sent as drafts"><Icon name="sparkle" size={14} /> Name, write &amp; send{chosen.length ? ` · ${chosen.length}` : ""}</Btn>
+        <Btn onClick={async () => {
+          let ok = 0;
+          chosen.forEach((c) => mark(c.id, "Waiting…"));
+          await runPool(chosen, 4, async (c) => {
+            const cur = useCharacters.getState().list.find((x) => x.id === c.id)!;
+            mark(c.id, "Pushing sets only…");
+            const r = await sendOne(cur, (t) => mark(c.id, t), false, true);
+            if (r.ok) ok++; else toast(`${cur.site?.name || cur.name}: ${r.note}`, "bad");
+            mark(c.id, null);
+          });
+          toast(`Sets-Only Push: ${ok} of ${chosen.length} pushed safely (live covers & profiles untouched)`, ok === chosen.length ? "good" : "info");
+        }} disabled={!chosen.length || !connected || Object.keys(busy).length > 0} why={!connected ? "Connect your site first (top right)" : "Tick characters first"} title="Push ONLY photo sets to existing characters — never touches live coverFile, avatar, or profile fields!"><Icon name="up" size={14} /> Sets-Only Push{chosen.length ? ` · ${chosen.length}` : ""}</Btn>
         <Btn kind="primary" onClick={sendAll} disabled={!chosen.length || !connected || Object.keys(busy).length > 0} why={!connected ? "Connect your site first (top right)" : "Tick characters first"}><Icon name="up" size={14} /> Send as drafts{chosen.length ? ` · ${chosen.length}` : ""}</Btn>
       </div>
       {naming && <BulkNames chars={chosen} onClose={() => setNaming(false)} />}
@@ -926,6 +942,7 @@ function CharacterPage({ c, connected }: { c: Character; connected: boolean }) {
         <div className="flex items-center gap-2">
           <span className="lbl flex-1">Content folders</span>
           <Btn onClick={sort} disabled={!!sorting} title="Group all their pictures into themed sets by what each shows; sfw → free, suggestive / explicit → premium"><Icon name="sparkle" size={14} /> {sorting ?? "Sort into sets"}</Btn>
+          <Btn onClick={async () => { setSending("Pushing sets only…"); const r = await sendOne(c, setSending, false, true); setSending(null); toast(r.ok ? `${c.name}'s sets pushed safely (live cover untouched)` : r.note, r.ok ? "good" : "bad"); }} disabled={!connected || !!sending || !sets.length} why={!connected ? "Connect your site first (top right)" : !sets.length ? "Add a set first" : "Sending…"} title="Push ONLY photo sets — never overwrites live coverFile, avatar, or profile"><Icon name="up" size={14} /> Sets-Only Push</Btn>
           <Btn kind="primary" onClick={send} disabled={!connected || !!sending} why={!connected ? "Connect your site first (top right)" : "Sending…"}><Icon name="up" size={14} /> {sending ?? "Send as draft"}</Btn>
         </div>
         {sitePreflight(c).length > 0 && (

@@ -29,7 +29,7 @@ export interface Row {
   jobIds: string[];
   /** content plan rows: their own star (instead of the batch's), the site set the pictures go into, and the face pass */
   charId?: string;
-  toSet?: { title: string; tier: "free" | "premium"; setKey?: string; rating?: "sfw" | "suggestive" | "explicit" };
+  toSet?: { title: string; tier: "free" | "premium"; setKey?: string; rating?: "sfw" | "suggestive" | "explicit"; tags?: string[]; shotRole?: string };
   /** V9 Master Pack row: Krea 2 Identity Edit V2 settings + V4 Gen-0 Face-Lock (in-place nude cutout, 1.4× pixel polish, SAM 3 face lock, auto nude UNET) */
   v9?: {
     packKey: string;

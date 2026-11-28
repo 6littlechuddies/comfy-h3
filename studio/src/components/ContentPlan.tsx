@@ -4,7 +4,25 @@ import { planExactRows, planRows } from "../lib/batch";
 import { isAdult, useCharacters } from "../lib/characters";
 import { useJobs } from "../lib/jobs";
 import { useInspo } from "../lib/inspo";
-import { ALL_MASTER_PACK_KEYS, CORE_MASTER_PACK_KEYS, EXPLICIT_MASTER_PACK_KEYS, MASTER_PACKS, SFW_TEASE_MASTER_PACK_KEYS, SOLO_MASTER_PACK_KEYS, masterPackRef, v9PackStatus, type MasterPackKey } from "../lib/masterPack";
+import {
+  ALL_MASTER_PACK_KEYS,
+  CORE_MASTER_PACK_KEYS,
+  DEMAND_PREMIUM_KEYS,
+  EXPLICIT_MASTER_PACK_KEYS,
+  INTRO_ONLY_KEYS,
+  MASTER_PACKS,
+  SFW_TEASE_MASTER_PACK_KEYS,
+  SOLO_MASTER_PACK_KEYS,
+  fetchUrGFWorkQueue,
+  isCosplayChar,
+  isRealisticNonCosplay,
+  masterPackRef,
+  packKeyForRemoteSetKey,
+  stageUrGFAnimateStill,
+  v9PackStatus,
+  type MasterPackKey,
+  type UrGFWorkQueue,
+} from "../lib/masterPack";
 import type { Media } from "../lib/tray";
 import { InspoManager } from "./InspoManager";
 import { Btn, DropSelect, Seg, Slot, cx } from "./ui";
@@ -193,6 +211,8 @@ function V9MasterPackBox() {
   const [faceOnlyCutout, setFaceOnlyCutout] = useState(false);
   const [review, setReview] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [wq, setWq] = useState<UrGFWorkQueue | null>(null);
+  const [wqBusy, setWqBusy] = useState(false);
 
   const setAndSavePacks = (next: MasterPackKey[]) => {
     setPacks(next);
@@ -200,6 +220,77 @@ function V9MasterPackBox() {
   };
   const togglePack = (k: MasterPackKey) => {
     setAndSavePacks(packs.includes(k) ? packs.filter((x) => x !== k) : [...packs, k]);
+  };
+
+  const realisticNonCosplayIds = chars.filter(isRealisticNonCosplay).map((c) => c.id);
+  const cosplayIds = chars.filter(isCosplayChar).map((c) => c.id);
+  const matchStudioChar = (extId: string | null, charName: string) =>
+    chars.find((c) => (extId && `h3-${c.id}` === extId) || (c.site?.name || c.name).trim().toLowerCase() === charName.trim().toLowerCase());
+
+  const syncWorkQueue = async () => {
+    setWqBusy(true);
+    try {
+      const data = await fetchUrGFWorkQueue();
+      setWq(data);
+      toast(
+        `UrGF Reviewer Queue synced: ${data.counts.needs_regen} regen · ${data.counts.animate_queue} animate · ${data.counts.approved_intros} approved intros`,
+        "good",
+        "batch",
+      );
+    } catch (e) {
+      toast((e as Error).message, "bad", "batch");
+    } finally {
+      setWqBusy(false);
+    }
+  };
+
+  const applyRegenQueue = () => {
+    if (!wq?.needs_regen.length) return;
+    const ids = new Set<string>();
+    const pks = new Set<MasterPackKey>();
+    for (const entry of wq.needs_regen) {
+      const hit = matchStudioChar(entry.external_id, entry.character_name);
+      if (hit) ids.add(hit.id);
+      const pk = packKeyForRemoteSetKey(entry.set_key);
+      if (pk) pks.add(pk);
+    }
+    if (ids.size) setWho([...ids]);
+    if (pks.size) setAndSavePacks([...pks]);
+    toast(
+      `Loaded ${ids.size} character${ids.size === 1 ? "" : "s"} & ${pks.size || packs.length} flagged pack${pks.size === 1 ? "" : "s"} from UrGF Reviewer Regen Queue`,
+      ids.size ? "good" : "info",
+      "batch",
+    );
+  };
+
+  const stageAnimateQueue = async () => {
+    if (!wq?.animate_queue.length) return;
+    setWqBusy(true);
+    let pinned = 0;
+    try {
+      const st = useCharacters.getState();
+      for (const entry of wq.animate_queue) {
+        const hit = matchStudioChar(entry.external_id, entry.character_name);
+        if (!hit || !entry.url) continue;
+        const file = await stageUrGFAnimateStill(entry);
+        const fresh = useCharacters.getState().list.find((x) => x.id === hit.id);
+        if (fresh) {
+          st.save({ ...fresh, site: { ...fresh.site, coverVideoPin: { from: file, at: Date.now() } } });
+          pinned++;
+        }
+      }
+      toast(
+        pinned
+          ? `🎬 Staged & pinned ${pinned} reviewer-marked still${pinned === 1 ? "" : "s"} into Animated covers (Your site → Animated covers → Make the pinned ones)`
+          : "No matching characters with image URLs found in Studio for the Animate queue",
+        pinned ? "good" : "info",
+        "batch",
+      );
+    } catch (e) {
+      toast((e as Error).message, "bad", "batch");
+    } finally {
+      setWqBusy(false);
+    }
   };
 
   const pickedChars = chars.filter((c) => who.includes(c.id));
@@ -333,11 +424,86 @@ function V9MasterPackBox() {
         {!chars.length && <span className="text-dim">Add a character with a front or cover picture first.</span>}
       </div>
 
+      <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-line/80 bg-black/20 p-2 text-[11.5px]">
+        <span className="font-medium text-ink">Priority Order:</span>
+        {realisticNonCosplayIds.length > 0 && (
+          <button
+            type="button"
+            onClick={() => { setWho(realisticNonCosplayIds); setAndSavePacks([...INTRO_ONLY_KEYS]); }}
+            className="press tag-btn !h-6 !px-2 !text-[11px]"
+            title="Step 1: Select realistic (non-cosplay) girls like Celia/Dani and queue Intro Images"
+          >
+            1. Realistic Intro ({realisticNonCosplayIds.length})
+          </button>
+        )}
+        {cosplayIds.length > 0 && (
+          <button
+            type="button"
+            onClick={() => { setWho(cosplayIds); setAndSavePacks([...INTRO_ONLY_KEYS]); }}
+            className="press tag-btn !h-6 !px-2 !text-[11px]"
+            title="Step 3 (after Cover 8-Packs above): Select cosplays and queue Intro Images"
+          >
+            3. Cosplay Intro ({cosplayIds.length})
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => setAndSavePacks([...DEMAND_PREMIUM_KEYS])}
+          className="press tag-btn !h-6 !px-2 !text-[11px]"
+          title="Step 4: Premium sets ordered by user demand (Cuckold #1 → Explicit Solo → Boobs/Doggy → Lingerie)"
+        >
+          4. Demand Premium (Cuckold #1)
+        </button>
+        <span className="ml-auto flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            disabled={wqBusy}
+            onClick={() => void syncWorkQueue()}
+            className="press tag-btn !h-6 !px-2 !text-[11px] text-accent"
+            title="Pull live Regen, Animate & Approved Intro queues directly from UrGF /review"
+          >
+            {wqBusy ? "Syncing…" : "↻ Pull UrGF Reviewer Queue"}
+          </button>
+          {wq && wq.counts.needs_regen > 0 && (
+            <button
+              type="button"
+              onClick={applyRegenQueue}
+              className="press tag-btn !h-6 !px-2 !text-[11px] !border-bad/60 text-bad"
+              title="Select flagged characters & packs from UrGF /review Regen queue"
+            >
+              ↻ Load Regen ({wq.counts.needs_regen})
+            </button>
+          )}
+          {wq && wq.counts.animate_queue > 0 && (
+            <button
+              type="button"
+              disabled={wqBusy}
+              onClick={() => void stageAnimateQueue()}
+              className="press tag-btn !h-6 !px-2 !text-[11px] !border-accent/60 text-accent"
+              title="Download & pin reviewer-marked stills straight into Animated covers"
+            >
+              🎬 Stage Animate ({wq.counts.animate_queue})
+            </button>
+          )}
+        </span>
+      </div>
+      {wq && (wq.needs_regen.length > 0 || wq.animate_queue.length > 0 || wq.approved_intros.length > 0) && (
+        <div className="rounded-md border border-line/60 bg-black/15 px-2.5 py-1.5 text-[11px] leading-snug text-muted">
+          <b>UrGF Sync:</b> {wq.counts.needs_regen} regen · {wq.counts.animate_queue} to animate · {wq.counts.approved_intros} approved intros ready for greeting alignment
+          {wq.needs_regen.slice(0, 3).map((r) => (
+            <div key={r.set_id} className="mt-0.5 text-dim">
+              ↻ <b>{r.character_name}</b> · <code>{r.set_key}</code>{r.review_note ? ` — ${r.review_note}` : r.flagged_items[0]?.regen_note ? ` — ${r.flagged_items[0].regen_note}` : ""}
+            </div>
+          ))}
+        </div>
+      )}
+
       <div className="flex flex-col gap-1.5">
         <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
           <span className="text-muted">Sets to create ({packs.length}/{MASTER_PACKS.length})</span>
           <span className="ml-auto flex flex-wrap items-center gap-2">
-            <button onClick={() => setAndSavePacks([...CORE_MASTER_PACK_KEYS])} className={cx("hover:underline", packs.length === CORE_MASTER_PACK_KEYS.length && CORE_MASTER_PACK_KEYS.every((k) => packs.includes(k)) ? "text-ink" : "text-muted")}>Core 5</button>
+            <button onClick={() => setAndSavePacks([...INTRO_ONLY_KEYS])} className={cx("hover:underline", packs.length === 1 && packs[0] === "intro_chat" ? "text-ink" : "text-muted")}>Intro Only</button>
+            <button onClick={() => setAndSavePacks([...CORE_MASTER_PACK_KEYS])} className={cx("hover:underline", packs.length === CORE_MASTER_PACK_KEYS.length && CORE_MASTER_PACK_KEYS.every((k) => packs.includes(k)) ? "text-ink" : "text-muted")}>Core 5 (Cuckold #1)</button>
             <button onClick={() => setAndSavePacks([...ALL_MASTER_PACK_KEYS])} className={cx("hover:underline", packs.length === ALL_MASTER_PACK_KEYS.length ? "text-ink" : "text-muted")}>All {ALL_MASTER_PACK_KEYS.length}</button>
             <button onClick={() => setAndSavePacks([...SFW_TEASE_MASTER_PACK_KEYS])} className={cx("hover:underline", packs.length === SFW_TEASE_MASTER_PACK_KEYS.length && SFW_TEASE_MASTER_PACK_KEYS.every((k) => packs.includes(k)) ? "text-ink" : "text-muted")}>SFW/Tease ({SFW_TEASE_MASTER_PACK_KEYS.length})</button>
             <button onClick={() => setAndSavePacks([...EXPLICIT_MASTER_PACK_KEYS])} className={cx("hover:underline", packs.length === EXPLICIT_MASTER_PACK_KEYS.length && EXPLICIT_MASTER_PACK_KEYS.every((k) => packs.includes(k)) ? "text-ink" : "text-muted")}>Explicit ({EXPLICIT_MASTER_PACK_KEYS.length})</button>
@@ -416,7 +582,7 @@ function CoverArt6PackBox() {
   const [busy, setBusy] = useState<string | null>(null);
 
   const pickedChars = chars.filter((c) => who.includes(c.id));
-  const cosplayIds = chars.filter((c) => /^Cosplay of /i.test(c.source ?? "")).map((c) => c.id);
+  const cosplayIds = chars.filter(isCosplayChar).map((c) => c.id);
   const perChar = includeDesireX ? 8 : 4;
   const totalPics = pickedChars.length * perChar;
 
@@ -444,11 +610,11 @@ function CoverArt6PackBox() {
   return (
     <div className="flex flex-col gap-2.5 rounded-lg border border-accent/55 bg-accent/[.05] p-3 text-[12.5px]">
       <div className="flex flex-wrap items-center gap-2">
-        <b className="font-medium text-ink">Cover-Art 8-Pack · 4 styles × Krea 2 &amp; DesireX</b>
+        <b className="font-medium text-ink">Step 2 · Cover-Art 8-Pack · 4 styles × Krea 2 &amp; DesireX</b>
         <span className="ml-auto flex items-center gap-2 text-[11.5px]">
           {cosplayIds.length > 0 && cosplayIds.length < chars.length && (
-            <button onClick={() => setWho(cosplayIds)} className="text-muted hover:text-ink hover:underline" title="Select all realistic cosplays">
-              Cosplays ({cosplayIds.length})
+            <button onClick={() => setWho(cosplayIds)} className="text-muted hover:text-ink hover:underline" title="Step 2: Select all cosplay characters for Cover-Art 8-Packs">
+              2. Cosplays ({cosplayIds.length})
             </button>
           )}
           {chars.length > 0 && (

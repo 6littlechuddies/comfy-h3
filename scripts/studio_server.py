@@ -7114,68 +7114,73 @@ async def _site_push(job: dict, d: dict):
         age = c.get("age")
         if not isinstance(age, (int, float)) or age < 18: raise RuntimeError("only characters with an age of 18 or older are sent")
         site = c.get("site") or {}
-        probs = _site_problems(c, site)
-        if probs: raise RuntimeError("Fix these first (the site would refuse them): " + " · ".join(probs))
+        sets_only = bool(d.get("sets_only"))
+        if not sets_only:
+            probs = _site_problems(c, site)
+            if probs: raise RuntimeError("Fix these first (the site would refuse them): " + " · ".join(probs))
         ext = f"h3-{c['id']}"
         views = c.get("views") or {}
         def vpath(v):
             ref = views.get(v)
             return _file_of(ref) if isinstance(ref, dict) and ref.get("filename") else None
         sets = [x for x in (site.get("sets") or []) if isinstance(x, dict) and x.get("items") and (not d.get("sets") or x.get("set_key") in d["sets"])]
+        if sets_only and not sets:
+            raise RuntimeError("No photo sets to send for this character.")
         files = []  # (role, path)
         def own_path(ref):
             if not (isinstance(ref, dict) and ref.get("filename")): return None
             try: p = _file_of(ref)
             except web.HTTPException: return None
             return p if os.path.isfile(p) else None
-        # CARD: the picture on the grid and in chat = her chosen cover / cosplay mainFrom / Characters cover;
-        # AVATAR: her face (or a picked one) — the site shows the card when there is one. Factory roles "card" / "avatar".
-        for role, v in (("avatar", site.get("avatar") or "face"), ("card", site.get("cover") or "front")):
-            own = site.get("avatarFile" if role == "avatar" else "coverFile")
-            if role == "card" and not own:
-                if isinstance(site.get("mainFrom"), dict) and site["mainFrom"].get("filename"): own = site["mainFrom"]
-                elif not site.get("cover") and isinstance(c.get("cover"), dict): own = c["cover"]
-            p = own_path(own) or vpath(v) or vpath("front")
-            if p and os.path.isfile(p): files.append((role, p))
-        # BANNER: the explore page's wide hero (factory role "cover"), only when one was picked — else the site keeps its own
-        bp = own_path(site.get("bannerFile"))
-        if bp: files.append(("banner", bp))
-        # Never reuse a picture from a premium set or rated explicit in the public profile carousel (studio-api.md)
-        private_paths: set[str] = set()
-        for st_ in (site.get("sets") or []):
-            if not isinstance(st_, dict): continue
-            is_priv_set = st_.get("tier") == "premium" or st_.get("rating") == "explicit"
-            for it in (st_.get("items") or []):
-                if not isinstance(it, dict): continue
-                if is_priv_set or it.get("rating") == "explicit":
-                    pp = own_path(it)
-                    if pp: private_paths.add(pp)
-        # PROFILE CAROUSEL (factory role "gallery"): her picked pictures, in order, up to 12 — pictures only, never private/explicit
-        gallery_paths: list[str] = []
-        for g in (site.get("galleryFiles") or []):
-            gp = own_path(g)
-            if gp and gp not in private_paths and gp not in gallery_paths and not re.search(r"\.(mp4|webm|mov|gif)$", gp, re.I):
-                gallery_paths.append(gp)
-                if len(gallery_paths) >= 12: break
-        for gp in gallery_paths: files.append(("gallery", gp))
-        # her hover loop (Your site → Hover loop): made to the card's shape before it's uploaded
         loop_src = None
-        lf = site.get("loopFile")
-        if isinstance(lf, dict) and lf.get("filename"):
-            try: loop_src = _file_of(lf)
-            except web.HTTPException: loop_src = None
-            if loop_src and not os.path.isfile(loop_src): loop_src = None
-            if not loop_src: job["note"] = "her hover loop file is gone from this rental — pick it again (Your site → Hover loop)"
-        card = next((p for r, p in files if r == "card"), None) or next((p for r, p in files if r == "avatar"), None)
-        if loop_src and card:
-            job["step"] = "making the hover loop"
-            cw, ch = _card_size(card)
-            job["loop_size"] = f"{LOOP_W}x{_loop_height(cw, ch)}"
-            files.append(("loop", await asyncio.to_thread(_make_loop, loop_src, _loop_height(cw, ch))))
-        if site.get("send_reference", True):
-            for v in ("front", "left", "right", "back", "threeq", "face", "smile", "angry", "surprised"):
-                p = vpath(v)
-                if p and os.path.isfile(p): files.append(("reference", p))
+        if not sets_only:
+            # CARD: the picture on the grid and in chat = her chosen cover / cosplay mainFrom / Characters cover;
+            # AVATAR: her face (or a picked one) — the site shows the card when there is one. Factory roles "card" / "avatar".
+            for role, v in (("avatar", site.get("avatar") or "face"), ("card", site.get("cover") or "front")):
+                own = site.get("avatarFile" if role == "avatar" else "coverFile")
+                if role == "card" and not own:
+                    if isinstance(site.get("mainFrom"), dict) and site["mainFrom"].get("filename"): own = site["mainFrom"]
+                    elif not site.get("cover") and isinstance(c.get("cover"), dict): own = c["cover"]
+                p = own_path(own) or vpath(v) or vpath("front")
+                if p and os.path.isfile(p): files.append((role, p))
+            # BANNER: the explore page's wide hero (factory role "cover"), only when one was picked — else the site keeps its own
+            bp = own_path(site.get("bannerFile"))
+            if bp: files.append(("banner", bp))
+            # Never reuse a picture from a premium set or rated explicit in the public profile carousel (studio-api.md)
+            private_paths: set[str] = set()
+            for st_ in (site.get("sets") or []):
+                if not isinstance(st_, dict): continue
+                is_priv_set = st_.get("tier") == "premium" or st_.get("rating") == "explicit"
+                for it in (st_.get("items") or []):
+                    if not isinstance(it, dict): continue
+                    if is_priv_set or it.get("rating") == "explicit":
+                        pp = own_path(it)
+                        if pp: private_paths.add(pp)
+            # PROFILE CAROUSEL (factory role "gallery"): her picked pictures, in order, up to 12 — pictures only, never private/explicit
+            gallery_paths: list[str] = []
+            for g in (site.get("galleryFiles") or []):
+                gp = own_path(g)
+                if gp and gp not in private_paths and gp not in gallery_paths and not re.search(r"\.(mp4|webm|mov|gif)$", gp, re.I):
+                    gallery_paths.append(gp)
+                    if len(gallery_paths) >= 12: break
+            for gp in gallery_paths: files.append(("gallery", gp))
+            # her hover loop (Your site → Hover loop): made to the card's shape before it's uploaded
+            lf = site.get("loopFile")
+            if isinstance(lf, dict) and lf.get("filename"):
+                try: loop_src = _file_of(lf)
+                except web.HTTPException: loop_src = None
+                if loop_src and not os.path.isfile(loop_src): loop_src = None
+                if not loop_src: job["note"] = "her hover loop file is gone from this rental — pick it again (Your site → Hover loop)"
+            card = next((p for r, p in files if r == "card"), None) or next((p for r, p in files if r == "avatar"), None)
+            if loop_src and card:
+                job["step"] = "making the hover loop"
+                cw, ch = _card_size(card)
+                job["loop_size"] = f"{LOOP_W}x{_loop_height(cw, ch)}"
+                files.append(("loop", await asyncio.to_thread(_make_loop, loop_src, _loop_height(cw, ch))))
+            if site.get("send_reference", True):
+                for v in ("front", "left", "right", "back", "threeq", "face", "smile", "angry", "surprised"):
+                    p = vpath(v)
+                    if p and os.path.isfile(p): files.append(("reference", p))
         for st_ in sets:
             for it in st_["items"]:
                 try: p = _file_of(it)
@@ -7185,6 +7190,13 @@ async def _site_push(job: dict, d: dict):
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=1800)) as s:
             code, existing = await _site_call(s, "GET", f"/characters/{quote(ext)}")
             job["existing"] = code == 200
+            if sets_only and code != 200:
+                raise RuntimeError("This character is not on the site yet — do a full Send as draft once first, then use Sets-Only Push.")
+            remote_sets = {
+                str(rs.get("set_key")): str(rs.get("status") or "")
+                for rs in ((existing.get("sets") if isinstance(existing, dict) else None) or [])
+                if isinstance(rs, dict) and rs.get("set_key")
+            }
             mids: dict[str, str] = {}
             # a few at a time (not all at once); the first failure stops the send with its reason
             gate = asyncio.Semaphore(SITE_UPLOAD_PARALLEL)
@@ -7206,122 +7218,185 @@ async def _site_push(job: dict, d: dict):
             uniq = list(dict.fromkeys(p for _, p in files))
             job["total"] = len(uniq)
             await asyncio.gather(*(send(p) for p in uniq))
-            gen = ["Krea 2", "MiniMax H3"] if c.get("style") == "realistic" else ["Anima / Illustrious", "MiniMax H3"]
-            appearance = {k: c.get(k, "") for k in ("hair", "eyes", "body", "outfit", "details")}
-            is_cosplay = (
-                str(c.get("source") or "").startswith("Cosplay of ")
-                or bool(site.get("mainFrom"))
-                or any(str(t).strip().lower() == "cosplay" for t in (site.get("tags") or []))
-            )
-            manifest = {
-                "external_id": ext, "name": (str(site.get("name") or "").strip() or c.get("name")), "age": max(21, int(age)), "gender": c.get("gender"), "style": c.get("style"),  # the site's ages are 21+
-                # a cosplay character carries the "cosplay" tag (the site's Cosplay section can pick them out)
-                "tags": list(dict.fromkeys((site.get("tags") or []) + (["cosplay"] if is_cosplay else []))),
-                "profile": {"bio": site.get("bio", ""), "personality": site.get("personality") or c.get("personality", ""), "backstory": site.get("backstory", ""),
-                            "greeting": site.get("greeting", ""), "appearance": appearance, "description": c.get("block") or ""},
-                "persona_prompt": _persona_clean(_no_length(_weave_facts((site.get("personaCore") if d.get("short_persona") and site.get("personaCore") else site.get("persona")) or "", site))), "voice_notes": _persona_clean(" ".join(x for x in [site.get("voice", "").strip(), f"Habits: {site['quirks'].strip()}." if site.get("quirks") else ""] if x)),
-                "provenance": {"ai_generated": True, "generator": gen, "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
-            }
-            # the site's own fields (factory API "site" block): only what's written is sent. A cosplay character goes in the
-            # Cosplay section (since 23 Nov: listed there only); everyone else is left to the category her style gives her
-            manifest["site"] = _site_block(site, is_cosplay)
-            if not manifest["site"]: manifest.pop("site")
-            sig = [str(w).strip() for w in (site.get("signatureWords") or []) if str(w).strip()]
-            if sig: manifest["voice_notes"] = (manifest["voice_notes"] + f" Words she reaches for: {', '.join(sig)}.").strip()
-            ch_cfg = site.get("chat") or {}
-            casing_custom = str(ch_cfg.get("casingCustom") or "").strip()[:120]
-            if ch_cfg.get("casing") == "custom" and casing_custom and casing_custom.lower() not in manifest["voice_notes"].lower():
-                manifest["voice_notes"] = (manifest["voice_notes"] + f" Casing style: {casing_custom}.").strip()
-            job["step"] = "character"
-            code, res = await _site_call(s, "PUT", f"/characters/{quote(ext)}", _plain(manifest))
-            # a chat box key the site doesn't accept (e.g. PR #1 keys on an older server) is dropped on its own
-            # and the rest sent again; if the site can't name which, newer keys go first, then the whole chat block.
-            left: list[str] = []
-            for _ in range(6):
-                if code != 422: break
-                dropped = _strip_rejected_chat_keys(manifest, res)
-                if not dropped: break
-                left.extend(dropped)
+            if not sets_only:
+                gen = ["Krea 2", "MiniMax H3"] if c.get("style") == "realistic" else ["Anima / Illustrious", "MiniMax H3"]
+                appearance = {k: c.get(k, "") for k in ("hair", "eyes", "body", "outfit", "details")}
+                is_cosplay = (
+                    str(c.get("source") or "").startswith("Cosplay of ")
+                    or bool(site.get("mainFrom"))
+                    or any(str(t).strip().lower() == "cosplay" for t in (site.get("tags") or []))
+                )
+                manifest = {
+                    "external_id": ext, "name": (str(site.get("name") or "").strip() or c.get("name")), "age": max(21, int(age)), "gender": c.get("gender"), "style": c.get("style"),  # the site's ages are 21+
+                    # a cosplay character carries the "cosplay" tag (the site's Cosplay section can pick them out)
+                    "tags": list(dict.fromkeys((site.get("tags") or []) + (["cosplay"] if is_cosplay else []))),
+                    "profile": {"bio": site.get("bio", ""), "personality": site.get("personality") or c.get("personality", ""), "backstory": site.get("backstory", ""),
+                                "greeting": site.get("greeting", ""), "appearance": appearance, "description": c.get("block") or ""},
+                    "persona_prompt": _persona_clean(_no_length(_weave_facts((site.get("personaCore") if d.get("short_persona") and site.get("personaCore") else site.get("persona")) or "", site))), "voice_notes": _persona_clean(" ".join(x for x in [site.get("voice", "").strip(), f"Habits: {site['quirks'].strip()}." if site.get("quirks") else ""] if x)),
+                    "provenance": {"ai_generated": True, "generator": gen, "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
+                }
+                # the site's own fields (factory API "site" block): only what's written is sent. A cosplay character goes in the
+                # Cosplay section (since 23 Nov: listed there only); everyone else is left to the category her style gives her
+                manifest["site"] = _site_block(site, is_cosplay)
+                if not manifest["site"]: manifest.pop("site")
+                sig = [str(w).strip() for w in (site.get("signatureWords") or []) if str(w).strip()]
+                if sig: manifest["voice_notes"] = (manifest["voice_notes"] + f" Words she reaches for: {', '.join(sig)}.").strip()
+                ch_cfg = site.get("chat") or {}
+                casing_custom = str(ch_cfg.get("casingCustom") or "").strip()[:120]
+                if ch_cfg.get("casing") == "custom" and casing_custom and casing_custom.lower() not in manifest["voice_notes"].lower():
+                    manifest["voice_notes"] = (manifest["voice_notes"] + f" Casing style: {casing_custom}.").strip()
+                job["step"] = "character"
                 code, res = await _site_call(s, "PUT", f"/characters/{quote(ext)}", _plain(manifest))
-            if left:
-                job["chat_note"] = "the site didn't take: " + ", ".join(left) + (" — turn Chat v4.1 on for her in admin" if "enabled" in left or "all chat lines" in left else "")
-            elif "chat" in (manifest.get("site") or {}): job["chat_note"] = "chat lines sent"
-            if code == 422:
-                clashes = _hot_line_clashes(res)
-                if clashes:
-                    job["hot_lines_clash"] = clashes
-                    raise RuntimeError(
-                        "Hot-lines phrase clash (character NOT pushed with stripped lines — rewrite the clashing line and resend): "
-                        + " · ".join(f"{cl['stage']}: {cl['message']}" for cl in clashes)
-                    )
-            if code not in (200, 201): raise RuntimeError(f"the site refused the character ({code}): {_site_err(res)}")
-            job["character"] = res
-            loop_p = next((p for r, p in files if r == "loop"), None)
-            def build_media() -> dict:
-                out: dict = {}
-                if (p := next((p for r, p in files if r == "avatar"), None)): out["avatar"] = mids[p]
-                if (p := next((p for r, p in files if r == "card"), None)): out["card"] = mids[p]
-                if (p := next((p for r, p in files if r == "banner"), None)): out["cover"] = mids[p]
-                gallery_mids = list(dict.fromkeys(mids[p] for r, p in files if r == "gallery" and p in mids))
-                if gallery_mids:
-                    out["gallery"] = gallery_mids
-                elif "galleryFiles" in site and isinstance(site.get("galleryFiles"), list) and len(site["galleryFiles"]) == 0:
-                    out["gallery"] = []
-                ref_mids = [mids[p] for r, p in files if r == "reference" and p in mids]
-                if site.get("send_reference", True) and ref_mids:
-                    out["reference"] = ref_mids
-                if loop_p and loop_p in mids: out["loop"] = mids[loop_p]
-                return out
-            media = build_media()
-            job["step"] = "media"
-            code, res = await _site_call(s, "PUT", f"/characters/{quote(ext)}/media", media)
-            if code == 422 and await reupload_stale(_stale_media_ids(res, media)):
+                # a chat box key the site doesn't accept (e.g. PR #1 keys on an older server) is dropped on its own
+                # and the rest sent again; if the site can't name which, newer keys go first, then the whole chat block.
+                left: list[str] = []
+                for _ in range(6):
+                    if code != 422: break
+                    dropped = _strip_rejected_chat_keys(manifest, res)
+                    if not dropped: break
+                    left.extend(dropped)
+                    code, res = await _site_call(s, "PUT", f"/characters/{quote(ext)}", _plain(manifest))
+                if left:
+                    job["chat_note"] = "the site didn't take: " + ", ".join(left) + (" — turn Chat v4.1 on for her in admin" if "enabled" in left or "all chat lines" in left else "")
+                elif "chat" in (manifest.get("site") or {}): job["chat_note"] = "chat lines sent"
+                if code == 422:
+                    clashes = _hot_line_clashes(res)
+                    if clashes:
+                        job["hot_lines_clash"] = clashes
+                        raise RuntimeError(
+                            "Hot-lines phrase clash (character NOT pushed with stripped lines — rewrite the clashing line and resend): "
+                            + " · ".join(f"{cl['stage']}: {cl['message']}" for cl in clashes)
+                        )
+                if code not in (200, 201): raise RuntimeError(f"the site refused the character ({code}): {_site_err(res)}")
+                job["character"] = res
+                loop_p = next((p for r, p in files if r == "loop"), None)
+                def build_media() -> dict:
+                    out: dict = {}
+                    if (p := next((p for r, p in files if r == "avatar"), None)): out["avatar"] = mids[p]
+                    if (p := next((p for r, p in files if r == "card"), None)): out["card"] = mids[p]
+                    if (p := next((p for r, p in files if r == "banner"), None)): out["cover"] = mids[p]
+                    gallery_mids = list(dict.fromkeys(mids[p] for r, p in files if r == "gallery" and p in mids))
+                    if gallery_mids:
+                        out["gallery"] = gallery_mids
+                    elif "galleryFiles" in site and isinstance(site.get("galleryFiles"), list) and len(site["galleryFiles"]) == 0:
+                        out["gallery"] = []
+                    ref_mids = [mids[p] for r, p in files if r == "reference" and p in mids]
+                    if site.get("send_reference", True) and ref_mids:
+                        out["reference"] = ref_mids
+                    if loop_p and loop_p in mids: out["loop"] = mids[loop_p]
+                    return out
                 media = build_media()
                 job["step"] = "media"
                 code, res = await _site_call(s, "PUT", f"/characters/{quote(ext)}/media", media)
-            want = _loop_wanted(res) if code == 422 and loop_p else None
-            if want:
-                # the site said the exact size it wanted: made again at that size and sent again, once
-                job["step"] = f"remaking the hover loop at {LOOP_W}x{want}"; job["loop_size"] = f"{LOOP_W}x{want}"
-                new_loop_p = await asyncio.to_thread(_make_loop, loop_src, want)
-                mids[new_loop_p] = await _site_upload(s, new_loop_p, job, ext=ext)
-                loop_p = new_loop_p
-                media["loop"] = mids[new_loop_p]
-                code, res = await _site_call(s, "PUT", f"/characters/{quote(ext)}/media", media)
-            if code not in (200, 201, 204): raise RuntimeError(f"the site refused the pictures{' or the hover loop' if loop_p else ''} ({code}): {_site_err(res)}")
+                if code == 422 and await reupload_stale(_stale_media_ids(res, media)):
+                    media = build_media()
+                    job["step"] = "media"
+                    code, res = await _site_call(s, "PUT", f"/characters/{quote(ext)}/media", media)
+                want = _loop_wanted(res) if code == 422 and loop_p else None
+                if want:
+                    # the site said the exact size it wanted: made again at that size and sent again, once
+                    job["step"] = f"remaking the hover loop at {LOOP_W}x{want}"; job["loop_size"] = f"{LOOP_W}x{want}"
+                    new_loop_p = await asyncio.to_thread(_make_loop, loop_src, want)
+                    mids[new_loop_p] = await _site_upload(s, new_loop_p, job, ext=ext)
+                    loop_p = new_loop_p
+                    media["loop"] = mids[new_loop_p]
+                    code, res = await _site_call(s, "PUT", f"/characters/{quote(ext)}/media", media)
+                if code not in (200, 201, 204): raise RuntimeError(f"the site refused the pictures{' or the hover loop' if loop_p else ''} ({code}): {_site_err(res)}")
             job["sets_done"] = []
+            job["sets_skipped"] = []
             all_sets = [x for x in (site.get("sets") or []) if isinstance(x, dict)]
             for st_ in sets:
+                raw_key = str(st_["set_key"])
+                target_key = raw_key
+                # Avoid 409 set_live crashes: if canonical key is already live/scheduled, bump cleanly to -r2/-r3 or skip
+                if remote_sets.get(target_key) in ("published", "scheduled"):
+                    if d.get("revision_if_live", True):
+                        rev = 2
+                        while remote_sets.get(f"{raw_key}-r{rev}") in ("published", "scheduled") and rev < 20:
+                            rev += 1
+                        target_key = f"{raw_key}-r{rev}"
+                    else:
+                        job["sets_skipped"].append(raw_key)
+                        continue
                 # a set with no title is refused ("title: Required."): "Premium set 2" / "Free set 1" by its place in the list
                 tier = st_.get("tier", "free")
                 n = 1 + sum(1 for x in all_sets[: all_sets.index(st_)] if x.get("tier", "free") == tier) if st_ in all_sets else 1
                 title = str(st_.get("title") or "").strip() or f"{'Premium' if tier == 'premium' else 'Free'} set {n}"
-                def build_set_body(st_=st_, title=title) -> dict:
+                def build_set_body(st_=st_, title=title, target_key=target_key) -> dict:
                     items = []
                     for i, it in enumerate(st_["items"]):
                         try: p = _file_of(it)
                         except web.HTTPException: continue
                         if p not in mids: continue
                         kind = "video" if re.search(r"\.(mp4|webm|mov)$", p, re.I) else "image"
-                        items.append({"media_id": mids[p], "kind": kind, "order": i + 1, "rating": it.get("rating") or st_.get("rating") or "sfw",
-                                      "caption": it.get("caption", ""), **({"duration_s": it["duration"]} if it.get("duration") else {})})
-                    return {"set_key": st_["set_key"], "title": title, "description": st_.get("description", ""), "tier": st_.get("tier", "free"),
+                        entry = {
+                            "media_id": mids[p], "kind": kind, "order": i + 1, "rating": it.get("rating") or st_.get("rating") or "sfw",
+                            "caption": it.get("caption", ""),
+                            **({"duration_s": it["duration"]} if it.get("duration") else {}),
+                            **({"tags": list(it["tags"])} if isinstance(it.get("tags"), list) and it["tags"] else {}),
+                            **({"shot_role": str(it["shot_role"])} if it.get("shot_role") else {}),
+                        }
+                        items.append(entry)
+                    return {"set_key": target_key, "title": title, "description": st_.get("description", ""), "tier": st_.get("tier", "free"),
                             # no price = the site decides (its own pricing rules)
                             "price_suggestion": st_.get("price") if st_.get("tier") == "premium" and st_.get("price") else None,
                             # the set's cover has to be a picture ("cover: Must be a picture."): its first picture, never a video
                             "cover": next((x["media_id"] for x in items if x["kind"] == "image"), None), "items": items}
                 body = build_set_body()
-                job["step"] = f"set {st_.get('title') or st_['set_key']}"
-                code, res = await _site_call(s, "PUT", f"/characters/{quote(ext)}/sets/{quote(st_['set_key'])}", _plain(body))
+                job["step"] = f"set {st_.get('title') or target_key}"
+                code, res = await _site_call(s, "PUT", f"/characters/{quote(ext)}/sets/{quote(target_key)}", _plain(body))
                 if code == 422 and await reupload_stale(_stale_media_ids(res, body)):
                     body = build_set_body()
-                    job["step"] = f"set {st_.get('title') or st_['set_key']}"
-                    code, res = await _site_call(s, "PUT", f"/characters/{quote(ext)}/sets/{quote(st_['set_key'])}", _plain(body))
+                    job["step"] = f"set {st_.get('title') or target_key}"
+                    code, res = await _site_call(s, "PUT", f"/characters/{quote(ext)}/sets/{quote(target_key)}", _plain(body))
+                if code == 409 and sets_only:
+                    job["sets_skipped"].append(target_key)
+                    continue
                 if code not in (200, 201): raise RuntimeError(f"the site refused the set “{title}” ({code}): {_site_err(res)}")
-                job["sets_done"].append(st_["set_key"])
+                job["sets_done"].append(target_key)
         job.update(status="done", step="done")
     except Exception as e:  # noqa: BLE001
         job.update(status="error", error=str(e)[:1600])
+
+
+async def site_work_queue(_req):
+    """Proxy UrGF's GET /api/factory/work-queue so Studio pulls reviewer Regen + Animate + Approved Intro queues."""
+    cfg = _site_cfg()
+    if not cfg.get("url") or not cfg.get("key"):
+        return web.json_response({"error": "Site not connected (set URL & factory key in Your site)."}, status=400)
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=45)) as s:
+        code, res = await _site_call(s, "GET", "/work-queue")
+        if code == 404:
+            code, res = await _site_call(s, "GET", "/review/work-queue")
+        if code != 200:
+            return web.json_response({"error": f"Site work-queue returned {code}: {_site_err(res)}"}, status=code if 400 <= code < 600 else 502)
+        return web.json_response(res)
+
+
+async def site_stage_url(req):
+    """Download an approved/animate-marked image URL from UrGF into output/studio/animate_queue/<slug>/ so Studio can animate it."""
+    d = await req.json()
+    url = str(d.get("url") or "").strip()
+    slug = re.sub(r"[^a-z0-9_-]+", "_", str(d.get("slug") or "char").lower()).strip("_")[:40] or "char"
+    stem = re.sub(r"[^a-z0-9_-]+", "_", str(d.get("name") or f"anim_{int(time.time())}").lower()).strip("_")[:48] or "still"
+    if not url.startswith(("http://", "https://")):
+        return web.json_response({"error": "Valid http(s) url required"}, status=400)
+    sub = f"studio/animate_queue/{slug}"
+    out_dir = os.path.join(OUTPUT, sub)
+    os.makedirs(out_dir, exist_ok=True)
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as s:
+        async with s.get(url) as r:
+            if r.status != 200:
+                return web.json_response({"error": f"Couldn't fetch image ({r.status})"}, status=502)
+            raw = await r.read()
+            ct = (r.headers.get("Content-Type") or "").lower()
+            ext = ".webp" if "webp" in ct else ".jpg" if "jpeg" in ct or "jpg" in ct else ".png"
+    fn = f"{stem}{ext}"
+    dst = os.path.join(out_dir, fn)
+    with open(dst, "wb") as f:
+        f.write(raw)
+    _CAT["at"] = 0.0
+    return web.json_response({"filename": fn, "subfolder": sub, "type": "output"})
 
 
 # ------------------------------------------------------------------ the catalog: every result on this rental's disk
@@ -7921,6 +7996,7 @@ def main():
         web.get("/grok-relay/next", relay_next), web.post("/grok-relay/answer", relay_answer), web.get("/grok-relay/h3-grok.user.js", relay_script), web.get("/grok-relay/img/{id}/{n}", relay_img),
         web.get("/studio-api/health", health), web.get("/studio-api/debug-report", debug_report), web.get("/studio-api/ws", relay_ws), web.get("/studio-api/ds-ws", deepseek_ws),
         web.route("*", "/studio-api/site/config", site_config), web.get("/studio-api/site/test", site_test), web.get("/studio-api/site/pull", site_pull),
+        web.get("/studio-api/site/work-queue", site_work_queue), web.post("/studio-api/site/stage-url", site_stage_url),
         web.post("/studio-api/site/push", site_push), web.get("/studio-api/site/push/{id}", site_push_status), web.post("/studio-api/chatsim", chatsim), web.route("*", "/studio-api/judge", judge_ai), web.post("/studio-api/judge/key", judge_key),
         web.get("/studio-api/state/{name}", get_state), web.put("/studio-api/state/{name}", put_state),
         web.post("/studio-api/upload", upload), web.post("/studio-api/to-input", to_input), web.post("/studio-api/inputs/ensure", inputs_ensure), web.post("/studio-api/fetch-image", fetch_image), web.route("*", "/studio-api/proton", proton_status), web.route("*", "/studio-api/save-end", save_end), web.route("*", "/studio-api/migrate", migrate_route), web.post("/studio-api/drive/keys", drive_keys), web.route("*", "/studio-api/deepseek", deepseek_status), web.route("*", "/studio-api/deepseek/graph", deepseek_graph), web.get("/studio-api/deepseek/log", deepseek_log), web.post("/studio-api/board", make_board), web.get("/studio-api/cosplay/lookup", cosplay_lookup), web.get("/studio-api/posewear-test", posewear_test), web.get("/studio-api/posewear/{lib}", posewear_list), web.post("/studio-api/trainset/zip", trainset_zip), web.post("/studio-api/files/zip", files_zip),
