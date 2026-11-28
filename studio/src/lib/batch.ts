@@ -49,6 +49,12 @@ export interface Row {
     faceLock?: boolean;
     /** V4: auto-detected NSFW UNET (FinePorn_V_fp8 / DesireX) for nude & strip-lift shots when user hasn't forced a checkpoint */
     autoNudeUnet?: string;
+    /** Optional Pass-1 UNET override (e.g. DesireX on modern-iPhone intro shots) while keeping pack LoRAs */
+    customUnet?: string;
+    /** Optional Pass-2 bodyPolish UNET (e.g. stock Krea 2 Turbo on DesireX Pass 1 -> 0% sweat specks!) */
+    polishUnet?: string;
+    /** Optional Pass-2 bodyPolish denoise (default 0.14; 0.18 for crisp modern-iPhone finish) */
+    polishDenoise?: number;
     /** V4: light realism LoRA for Pass 2 body polish on clothed/lingerie shots (empty on FinePorn/nude shots) */
     polishLoras?: import("./graphs").LoraPick[];
   };
@@ -534,7 +540,7 @@ export async function queueAll(only?: string[]): Promise<number> {
         const explicitPick = r.ckMine || b.ck?.mode === "pick";
         const pickedUnet = await batchUnet(r.checkpoint, r.ckMine);
         const usingAutoNude = !explicitPick && !!v.autoNudeUnet;
-        const unet = usingAutoNude ? v.autoNudeUnet : pickedUnet;
+        const unet = usingAutoNude ? v.autoNudeUnet : (!explicitPick && v.customUnet ? v.customUnet : pickedUnet);
         // Zero-fizz rule: when auto-routing to FinePorn_V_fp8 / DesireX for nude or strip-lift shots, skip stacked pack LoRAs (keep only explicit Batch LoRAs)
         const v9Loras = usingAutoNude ? mergeUniqueLoras(b.batchLoras) : mergeUniqueLoras(r.loras, b.batchLoras);
         const faceLockOn = !!(v.faceLock && v.gen0FaceRef);
@@ -573,7 +579,7 @@ export async function queueAll(only?: string[]): Promise<number> {
               loras: v9Loras,
               bodyAnchor: v.bodyAnchor,
               nudeFraming: v.nudeFraming,
-              bodyPolish: v.bodyPolish ? { scale: 1.4, denoise: 0.14, steps: 4, loras: usingAutoNude ? [] : (v.polishLoras ?? []) } : false,
+              bodyPolish: v.bodyPolish ? { scale: 1.4, denoise: v.polishDenoise ?? 0.14, steps: 4, loras: usingAutoNude ? [] : (v.polishLoras ?? []), refineUnet: v.polishUnet } : false,
             }),
             "edit:krea:1:v9",
             jobMeta,

@@ -382,7 +382,8 @@ export interface MasterPackShotOpts {
   bodyAnchor?: string;
   nudeFraming?: boolean;
   /** V4 Pixel-Space 1.4× Lanczos body/fabric polish on the same UNET (NO Edit V2 LoRA, denoise 0.14, 4 steps -> 1160×1696) */
-  bodyPolish?: { scale?: number; denoise?: number; steps?: number; loras?: LoraPick[] } | false;
+  /** Optional V4 pixel-space 1.4× Lanczos 4-step body/fabric polish (1160×1696, zero latent halos; supports separate refineUnet e.g. stock Krea 2 on DesireX) */
+  bodyPolish?: { scale?: number; denoise?: number; steps?: number; loras?: LoraPick[]; refineUnet?: string } | false;
 }
 
 /** V9 Master Pack shot: verified 8-step Krea 2 Identity Edit V2 recipe (832×1216 canvas, 0.75 MP cutout ref,
@@ -425,12 +426,15 @@ export function buildMasterPackShot(p: MasterPackShotOpts): ApiGraph {
     const steps = p.bodyPolish.steps ?? 4;
     const big = g.add("ImageScaleBy", { image: outImg, upscale_method: "lanczos", scale_by: scale });
     const enc2 = g.add("VAEEncode", { pixels: o(big), vae: o(vae) });
-    let m2: Link = o(unet);
+    const refineBase = p.bodyPolish.refineUnet && p.bodyPolish.refineUnet !== (p.unet || M.kreaUnet)
+      ? g.add("UNETLoader", { unet_name: p.bodyPolish.refineUnet, weight_dtype: "default" })
+      : unet;
+    let m2: Link = o(refineBase);
     for (const l of activeLoras(p.bodyPolish.loras ?? [])) {
       m2 = o(g.add("LoraLoaderModelOnly", { model: m2, lora_name: l.name, strength_model: l.strength }));
     }
     m2 = fastAttn(g, m2);
-    const refineText = `Candid unretouched real photograph: ${cleanInst} Natural skin pores, realistic fabric texture, muted ambient shadows on eyes, authentic 35mm photography.`;
+    const refineText = `Crisp clean modern iPhone candid photograph: ${cleanInst} Accurate natural color balance, realistic dry matte skin pores, realistic fabric texture, muted ambient shadows on eyes.`;
     const pos2 = g.add("CLIPTextEncode", { text: refineText, clip: o(clip) });
     const neg2 = g.add("ConditioningZeroOut", { conditioning: o(pos2) });
     const ks2 = g.add("KSampler", {
