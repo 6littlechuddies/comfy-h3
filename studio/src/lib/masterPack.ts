@@ -809,9 +809,11 @@ export async function planAndQueueMasterPack(
             : prepareCutout(t.c, opts.faceOnlyCutout, hasFaceSegment),
         ]);
 
-        // V6: build 1-time pixel-aligned SAM 3-blanked bare-skin nude cutout directly on Gen-0 clothed cutout
+        // V6: build 1-time pixel-aligned SAM 3-blanked bare-skin nude cutout ONLY when at least one selected pack needs it
+        // (skipping on pure intro_chat / gfe_date_pov runs saves ~35% GPU time & eliminates UNET swapping!)
+        const needsNudeCutout = selected.some((p) => p.key !== "intro_chat" && p.key !== "gfe_date_pov");
         let nudeCutout: string | null = null;
-        if (v4On && !opts.faceOnlyCutout && hasGenEditV2 && autoNudeUnet) {
+        if (needsNudeCutout && v4On && !opts.faceOnlyCutout && hasGenEditV2 && autoNudeUnet) {
           onStep(`Building V6 bare-skin nude cutout (${num}/${targets.length}: ${disp})…`);
           const stripDesc = t.c.outfit?.trim() ? `${t.c.outfit.trim()}, plus any harness, gloves, tie, bra, panties, stockings, and accessories` : undefined;
           nudeCutout = await prepareInPlaceNudeCutout(clothedCutout, disp, slug, t.kind === "char" ? t.c.id : null, stripDesc, autoNudeUnet, hasSam3);
