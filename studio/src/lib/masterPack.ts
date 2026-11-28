@@ -50,14 +50,19 @@ export interface MasterPackSpec {
 }
 
 const LORA_SNAP = "civitai/RealisticSnapshotKrea2.safetensors";
+const LORA_SNAP_V2 = "civitai/RealisticSnapshotKrea2V2.safetensors";
+const LORA_HOTSHOT = "civitai/hotShotKreaSelfie_v1.safetensors";
+const LORA_SKIN_RAW = "civitai/inline-skin-lora-krea-2-raw.safetensors";
+const LORA_PAWG = "civitai/pawg_krea2.safetensors";
 const LORA_REALISM = "civitai/realism_engine_krea2_v3.1.safetensors";
 const LORA_SELFIE = "civitai/krea2-s3lfie-r3alism-9.safetensors";
 const LORA_PHONE = "civitai/krea-smartphone-photo-slider.safetensors";
 const LORA_NUDE = "civitai/realistic_nudes_krea2_v2.safetensors";
 const LORA_SNOFS = "civitai/snofs_krea_v1_5.safetensors";
+const DESIREX_UNET = "civitai/BSS_DesireX2_INT8_ConvRot.safetensors";
 const PREFERRED_NUDE_UNETS = [
   "civitai/FinePorn_V_fp8.safetensors",
-  "civitai/BSS_DesireX2_INT8_ConvRot.safetensors",
+  DESIREX_UNET,
 ];
 
 // Ordered strictly by user conversion & production demand:
@@ -73,17 +78,17 @@ export const MASTER_PACKS: MasterPackSpec[] = [
     tier: "free",
     rating: "sfw",
     shots: 4,
-    refBoost: 1.42,
-    loras: [[LORA_SELFIE, 0.35], [LORA_PHONE, 0.38]],
+    refBoost: 1.45,
+    loras: [[LORA_SNAP_V2, 0.50]],
     shotRoles: ["selfie_casual", "selfie_casual", "selfie_casual", "gfe_date_candid"],
     seedTags: ["selfie", "casual"],
-    hint: "Free · SFW/Flirty · 4 chat-opener intro candids grounded in HER own room/world (opens UrGF Intro Picker automatically)",
+    hint: "Free · SFW/Flirty · 4 crisp modern-iPhone chat-opener candids grounded strictly in HER own subculture & world (2× DesireX + 2× Krea2 SnapV2/HotShot; opens UrGF Intro Picker)",
     promptSpec:
-      "intro_chat (4 magnetic first-message chat-opener candid photos grounded naturally in HER own life, job, home, and current outfit — each feels like she JUST snapped and sent it right before her opening text; keep breasts/nipples covered so every shot passes public/intro SFW checks, empty hands on front-camera shots, phone ONLY in a mirror selfie!):\n" +
-      "- i1: Close-in upfront eye-level candid leaning comfortably in HER own signature room or workplace setting, natural warm practical light, captivating direct eye contact and playful smirk straight into the lens.\n" +
-      "- i2: Authentic arm's-length front-camera smartphone selfie in her lived-in bedroom or favorite hangout wearing her everyday/signature outfit, slight warm phone grain, teasing half-smile looking up through her lashes (empty hands, NO phone visible).\n" +
-      "- i3: Candid casual mirror selfie in her bedroom or vanity holding her smartphone near chest height with relaxed contrapposto hip tilt and warm bedside lamp glow, authentic lived-in charm.\n" +
-      "- i4: Intimate three-quarter candid curled on her bed, sofa, or favorite spot from her card looking straight at the viewer like he just walked in, relaxed posture, warm ambient lighting.",
+      "intro_chat (4 magnetic modern iPhone 15 camera-roll chat-opener candids grounded strictly in HER specific subculture, job, city, and aesthetic — ZERO generic beige bedrooms or matching lamps! Goth/alt girls get moody dark spaces with posters/candles/black bedding; coastal/fitness girls get sunlit airy spaces; city/job girls get 4 distinct spots from HER real life; keep breasts/nipples opaquely covered so every shot passes SFW intro checks, empty hands on front-camera shots, phone ONLY in a mirror selfie, accurate neutral white balance with zero Polaroid/vintage tint!):\n" +
+      "- i1: Close-in upfront eye-level candid leaning lightly forward on her forearms in HER signature real-world spot, captivating direct eye contact and amused half-smile.\n" +
+      "- i2: Authentic arm's-length slightly high-angle front-camera modern iPhone selfie in a different spot from her world, teasing half-smile looking up through her lashes (empty hands, natural selfie perspective).\n" +
+      "- i3: Candid casual mirror selfie in her own space holding her smartphone naturally near chest height with relaxed hip tilt and authentic everyday charm.\n" +
+      "- i4: Intimate three-quarter candid seated sideways in her favorite hangout spot looking straight at the viewer like he just walked in, relaxed posture, natural lighting.",
   },
   {
     key: "cuckold_pov",
@@ -532,30 +537,38 @@ export function v9PackStatus(c: Character): { have: MasterPackKey[]; missing: Ma
   return { have, missing };
 }
 
+const BLOAT_WORDS_RE = /\b(curvy|voluptuous|thick|chubby|plump|curvaceous|heavy|plus[- ]?size)\b/gi;
+
 function bodyDescFor(c: Character): { desc: string; anchor: string } {
   const disp = (c.site?.name || c.name || "").trim().toLowerCase();
-  const rawBody = (c.body || "").trim();
+  const cleanRaw = (c.body || "")
+    .replace(BLOAT_WORDS_RE, "")
+    .replace(/\s{2,}/g, " ")
+    .replace(/^[\s,;-]+|[\s,;-]+$/g, "")
+    .trim();
+  if (disp === "rin" || disp === "raven") {
+    return {
+      desc: "natural hourglass figure with a narrow waist, flat stomach, full natural breasts, and noticeably full rounded hips and plump rounded ass matching her reference picture",
+      anchor: "her exact natural proportions from the reference picture (narrow waist, flat stomach, full natural breasts, noticeably full rounded hips and plump rounded ass)",
+    };
+  }
   if (disp === "claire") {
     return {
-      desc: "snatched slender hourglass figure with a very narrow cinched waist, flat toned stomach, shapely rounded hips, firm natural breasts, and sleek toned legs",
-      anchor: "her exact snatched slender hourglass proportions (very narrow cinched waist, flat toned stomach, shapely rounded hips, full natural breasts)",
+      desc: "snatched slender hourglass figure with a narrow cinched waist, flat toned stomach, shapely rounded hips, and firm natural breasts matching her reference picture",
+      anchor: "her exact snatched slender hourglass proportions directly from the reference picture",
     };
   }
   if (HOURGLASS_FOCUS.has(disp)) {
     return {
-      desc: "pronounced hourglass figure with a tight narrow cinched waist, flat toned stomach, full natural breasts, full curvy rounded hips, and shapely toned thighs",
-      anchor: "her exact pronounced hourglass proportions from the reference picture (tight narrow cinched waist, flat toned stomach, full natural breasts, curvy rounded hips)",
-    };
-  }
-  if (/curvy|voluptuous|busty|hourglass/i.test(rawBody)) {
-    return {
-      desc: `${rawBody}, tight narrow cinched waist, flat toned stomach, full shapely hips, natural proportions from the reference picture`,
-      anchor: "her exact natural bust, narrow waist, and hip proportions from the reference picture",
+      desc: "pronounced natural hourglass figure with a narrow cinched waist, flat toned stomach, full natural breasts, and shapely rounded hips matching her reference picture",
+      anchor: "her exact natural hourglass proportions directly from the reference picture",
     };
   }
   return {
-    desc: `${rawBody || "natural fit hourglass figure"}, preserving her exact bust, waist, and hip proportions from the reference picture with a flat toned stomach`,
-    anchor: "her exact natural bust, narrow waist, and hip proportions from the reference picture",
+    desc: cleanRaw
+      ? `${cleanRaw}, preserving her exact natural bust, waist, hip, and leg proportions directly from the reference picture`
+      : "her exact natural body proportions directly from the reference picture (matching her exact bust, waist, hips, and frame faithfully)",
+    anchor: "her exact natural face, hair, and body proportions directly from the reference picture",
   };
 }
 
@@ -569,8 +582,16 @@ export function buildMasterPackPlanPrompt(c: Character, selectedKeys: MasterPack
   const ethStr = eth ? `${eth} adult woman` : "adult woman";
   const { desc: bodyDesc } = bodyDescFor(c);
   const who = `the exact ${ethStr} from the reference picture (${[c.hair && `${c.hair} hair`, c.eyes && `${c.eyes} eyes`, bodyDesc].filter(Boolean).join(", ")})`;
-  const worldParts = [fx.job || s.occupation, fx.city, fx.home || s.setting, (s.personality || c.personality) && `vibe: ${s.personality || c.personality}`, s.tags?.length && `tags: ${s.tags.join(", ")}`].filter(Boolean);
-  const world = worldParts.length ? worldParts.join(", ") : "her cozy personal bedroom and everyday home setting";
+  const bioHint = [s.bio, s.backstory].filter(Boolean).join(" ").replace(/\s+/g, " ").trim().slice(0, 220);
+  const worldParts = [
+    fx.job || s.occupation,
+    fx.city,
+    fx.home || s.setting,
+    (s.personality || c.personality) && `vibe: ${s.personality || c.personality}`,
+    s.tags?.length && `tags: ${s.tags.join(", ")}`,
+    bioHint && `bio: ${bioHint}`,
+  ].filter(Boolean);
+  const world = worldParts.length ? worldParts.join(", ") : "her real personal everyday spaces matching her aesthetic and personality";
   const schema = `{${chosen.map((p) => `"${p.key}": ["shot1","shot2","shot3","shot4"]`).join(", ")}}`;
   const totalShots = chosen.reduce((sum, p) => sum + p.shots, 0);
   const sections = chosen.map((p, idx) => `${idx + 1}. ${p.promptSpec}`).join("\n\n");
@@ -593,10 +614,10 @@ export function buildMasterPackPlanPrompt(c: Character, selectedKeys: MasterPack
     `Character: ${who}\n\n` +
     `Output ONLY valid JSON with these exact keys and 4 shot strings each: ${schema}\n\n` +
     `${sections}\n\n` +
-    (freshCues ? `FRESH NON-REPEATING CIVITAI CAMERA & POSE INSPIRATION FOR THIS RUN (draw freely across these varied heights, upfront portraits, mirror selfies, and candid poses so NO two shots feel like a template — adapt strictly to ${disp}'s own room & body):\n${freshCues}\n\n` : "") +
+    (freshCues ? `FRESH NON-REPEATING CIVITAI CAMERA & POSE INSPIRATION FOR THIS RUN (draw freely across these varied heights, upfront portraits, mirror selfies, and candid poses so NO two shots feel like a template — adapt strictly to ${disp}'s own world & body):\n${freshCues}\n\n` : "") +
     "CAMERA, VARIETY & VISUAL STYLE (CRITICAL — ZERO REPETITIVE TEMPLATES!):\n" +
-    "Vary framing and posture widely across shots — mix upfront waist-up portraits (bar/table lean, arms raised behind head, zipper/collar tease), raw lived-in amateur bedroom mirror selfies and arm's-length phone snaps, over-the-shoulder rear curves, lying prone, kneeling, crouching, doorway leans, and intimate seated candids. Keep her prominent in frame with minimal wasted ceiling space, warm natural practical room light, and authentic handheld 35mm/phone feel (NEVER glossy studio backdrops, NEVER tiny distant framing, NEVER repeat the same lifted-thigh or standing template across shots!).\n\n" +
-    "STRICT RULES: 55–80 words per shot. Positive-only wording (NEVER write 'no X' or 'zero X'). For every lingerie, bralette, swimwear, towel, or single-top shot, explicitly describe that single garment resting directly against her bare shoulders, bare collarbone, bare chest, and bare skin so Krea 2 renders one clean garment on bare skin. Keep skin clean dry matte natural with subtle pores on non-shower shots (NEVER write 'sweat', 'sheen', 'dewy', 'glistening', or 'oily' on dry scenes). Keep arms and hands in relaxed, physically natural positions (never twisted awkwardly behind her back). Describe eye color naturally in ambient room shadows (never glowing, luminous, or neon irises). Keep hands EMPTY on front-camera selfies and boyfriend-POV candid shots (only hold a smartphone in an explicit mirror selfie!). Skip double-reflection mirrors, skip hair-pulling, skip random cups/props. Rear shots describe rear anatomy only; front shots describe front anatomy only. End every shot with 'Raw amateur handheld photo, authentic natural room lighting, natural anatomy, clean natural skin texture. Everyone is an adult.'"
+    "Vary framing, lighting, and location widely across shots — match every backdrop strictly to HER specific subculture, job, city, and personality (ZERO generic copy-pasted beige bedrooms!). Mix upfront waist-up portraits, arm's-length phone selfies, casual mirror selfies, over-the-shoulder rear curves, lying prone, kneeling, crouching, doorway leans, and intimate seated candids. Keep her prominent in frame with minimal wasted ceiling space, authentic ambient lighting, and crisp unedited modern iPhone camera-roll quality (accurate neutral white balance, zero vintage Polaroid/green cast, zero glossy studio polish).\n\n" +
+    "STRICT RULES: 55–80 words per shot. Positive-only wording (NEVER write 'no X' or 'zero X'). For every lingerie, bralette, swimwear, towel, or single-top shot, explicitly describe that single garment resting directly against her bare shoulders, bare collarbone, bare chest, and bare skin so Krea 2 renders one clean garment on bare skin. Keep skin clean dry matte natural with subtle pores on non-shower shots (NEVER write 'sweat', 'sheen', 'dewy', 'glistening', or 'oily' on dry scenes). Keep arms and hands in relaxed, physically natural positions (never twisted awkwardly behind her back). Describe eye color naturally in ambient room shadows (never glowing, luminous, or neon irises). Keep hands EMPTY on front-camera selfies and boyfriend-POV candid shots (only hold a smartphone in an explicit mirror selfie!). Skip double-reflection mirrors, skip hair-pulling, skip random cups/props. Rear shots describe rear anatomy only; front shots describe front anatomy only. End every shot with 'Raw unedited modern iPhone candid photo, accurate natural color balance, realistic unretouched skin, natural anatomy. Everyone is an adult.'"
   );
 }
 
@@ -794,7 +815,15 @@ export async function planAndQueueMasterPack(
   const hasSam3 = !!sam3Info;
   const hasGenEditV2 = installedLoras.some((l) => l.replace(/\\/g, "/").toLowerCase().endsWith("krea2_general_edit_v2.safetensors"));
   const autoNudeUnet = pickInstalledUnet(PREFERRED_NUDE_UNETS, installedUnets);
+  const desireXUnet = pickInstalledUnet([DESIREX_UNET], installedUnets);
   const polishRealismLoras = resolvePackLoras([[LORA_REALISM, 0.35]], installedLoras);
+  const introDesireLoras = resolvePackLoras([[LORA_SNAP_V2, 0.35]], installedLoras);
+  const introSnapRawLoras = resolvePackLoras([[LORA_SNAP_V2, 0.55], [LORA_SKIN_RAW, 0.25]], installedLoras);
+  const introHotShotLoras = resolvePackLoras([[LORA_HOTSHOT, 0.50], [LORA_SNAP_V2, 0.30]], installedLoras);
+  const introPolishDesire = resolvePackLoras([[LORA_SNAP_V2, 0.45]], installedLoras);
+  const introPolishSnap = resolvePackLoras([[LORA_SNAP_V2, 0.40]], installedLoras);
+  const introPolishHot = resolvePackLoras([[LORA_HOTSHOT, 0.35], [LORA_SNAP_V2, 0.25]], installedLoras);
+  const pawgInstalled = resolvePackLoras([[LORA_PAWG, 0.36]], installedLoras);
   const resolvedByPack = new Map<MasterPackKey, LoraPick[]>(
     selected.map((p) => [p.key, resolvePackLoras(p.loras, installedLoras)]),
   );
@@ -844,6 +873,15 @@ export async function planAndQueueMasterPack(
 
         const { anchor: bodyAnchor } = bodyDescFor(t.c);
         const stageToSite = t.kind === "char" && opts.saveToLocalSets;
+        // Carry 1 clean PAWG LoRA (<= 0.44) if character card uses pawg/ass sliders (NEVER breast_size_v2 which breaks face lock!)
+        const dispLow = disp.trim().toLowerCase();
+        const cardUsesPawg =
+          dispLow === "rin" ||
+          dispLow === "raven" ||
+          (t.c.loras ?? []).some((l) => !l.off && /pawg|ass_krea2|thickthighs/i.test(l.name ?? ""));
+        const charPawgLoras: LoraPick[] = cardUsesPawg && pawgInstalled.length
+          ? [{ name: pawgInstalled[0].name, strength: dispLow === "rin" || dispLow === "raven" ? 0.44 : 0.36 }]
+          : [];
         const charRows: Partial<Row>[] = [];
         for (const pack of selected) {
           const shots = plan[pack.key] ?? [];
@@ -858,13 +896,27 @@ export async function planAndQueueMasterPack(
             const isNudeOrLift = pack.rating === "explicit" && !keepClothed;
             const shotAutoNudeUnet = v4On && isNudeOrLift ? autoNudeUnet : undefined;
             const shotRole = pack.shotRoles[sIdx] ?? pack.shotRoles[0];
+            // Proven v4 modern-iPhone intro mix: 2× DesireX (rb=1.28) + SnapV2 -> Krea2 P2, 2× Krea2 (rb=1.45) + SnapV2/HotShot
+            const isIntro = pack.key === "intro_chat";
+            const useIntroDesire = isIntro && sIdx < 2 && !!desireXUnet;
+            const shotLoras = isIntro
+              ? [...(useIntroDesire ? introDesireLoras : sIdx === 2 ? introSnapRawLoras : introHotShotLoras), ...charPawgLoras]
+              : [...packLoras, ...(isNudeOrLift ? [] : charPawgLoras)];
+            const shotRefBoost = isIntro
+              ? (useIntroDesire ? 1.28 : 1.45)
+              : (v4On && hasSam3 ? 1.28 : pack.refBoost);
+            const shotPolishLoras = isNudeOrLift
+              ? []
+              : isIntro
+                ? (useIntroDesire ? introPolishDesire : sIdx === 2 ? introPolishSnap : introPolishHot)
+                : polishRealismLoras;
             charRows.push({
               ...(t.kind === "char" ? { charId: t.c.id } : { noStar: true }),
               idea: `V9 ${pack.shortLabel} · ${sIdx + 1}/${shots.length}`,
               prompt: shotPrompt,
               status: "ready",
               takes: 1,
-              loras: packLoras,
+              loras: shotLoras,
               group,
               ...(stageToSite ? { toSet: { title: pack.title, tier: pack.tier, rating: pack.rating, setKey, tags: [...pack.seedTags], shotRole } } : {}),
               v9: {
@@ -872,16 +924,19 @@ export async function planAndQueueMasterPack(
                 packTag: pack.setTag,
                 cutoutImage: shotCutout,
                 gen0FaceRef: clothedCutout,
-                refBoost: v4On && hasSam3 ? 1.28 : pack.refBoost,
+                refBoost: shotRefBoost,
                 bodyAnchor,
-                prefix: `studio/packs/${slug}/v9_${pack.key}_${sIdx + 1}`,
+                prefix: isIntro ? `studio/packs/${slug}/${disp}_intro_${sIdx + 1}` : `studio/packs/${slug}/v9_${pack.key}_${sIdx + 1}`,
                 nudeFraming: pack.nudeFraming,
                 replaceExisting: stageToSite && opts.replaceExisting,
                 label: disp,
                 bodyPolish: v4On,
                 faceLock: v4On && hasSam3,
                 autoNudeUnet: shotAutoNudeUnet,
-                polishLoras: isNudeOrLift ? [] : polishRealismLoras,
+                customUnet: useIntroDesire ? desireXUnet : undefined,
+                polishUnet: useIntroDesire ? M.kreaUnet : undefined,
+                polishDenoise: isIntro ? 0.18 : 0.14,
+                polishLoras: shotPolishLoras,
               },
             });
           });
