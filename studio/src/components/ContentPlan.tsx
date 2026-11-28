@@ -11,6 +11,7 @@ import {
   EXPLICIT_MASTER_PACK_KEYS,
   INTRO_ONLY_KEYS,
   MASTER_PACKS,
+  POV_1M1F_KEYS,
   SFW_TEASE_MASTER_PACK_KEYS,
   SOLO_MASTER_PACK_KEYS,
   fetchUrGFWorkQueue,
@@ -503,6 +504,7 @@ function V9MasterPackBox() {
           <span className="text-muted">Sets to create ({packs.length}/{MASTER_PACKS.length})</span>
           <span className="ml-auto flex flex-wrap items-center gap-2">
             <button onClick={() => setAndSavePacks([...INTRO_ONLY_KEYS])} className={cx("hover:underline", packs.length === 1 && packs[0] === "intro_chat" ? "text-ink" : "text-muted")}>Intro Only</button>
+            <button onClick={() => setAndSavePacks([...POV_1M1F_KEYS])} className={cx("hover:underline", packs.length === POV_1M1F_KEYS.length && POV_1M1F_KEYS.every((k) => packs.includes(k)) ? "text-ink" : "text-muted")}>1M1F POV ({POV_1M1F_KEYS.length})</button>
             <button onClick={() => setAndSavePacks([...CORE_MASTER_PACK_KEYS])} className={cx("hover:underline", packs.length === CORE_MASTER_PACK_KEYS.length && CORE_MASTER_PACK_KEYS.every((k) => packs.includes(k)) ? "text-ink" : "text-muted")}>Core 5 (Cuckold #1)</button>
             <button onClick={() => setAndSavePacks([...ALL_MASTER_PACK_KEYS])} className={cx("hover:underline", packs.length === ALL_MASTER_PACK_KEYS.length ? "text-ink" : "text-muted")}>All {ALL_MASTER_PACK_KEYS.length}</button>
             <button onClick={() => setAndSavePacks([...SFW_TEASE_MASTER_PACK_KEYS])} className={cx("hover:underline", packs.length === SFW_TEASE_MASTER_PACK_KEYS.length && SFW_TEASE_MASTER_PACK_KEYS.every((k) => packs.includes(k)) ? "text-ink" : "text-muted")}>SFW/Tease ({SFW_TEASE_MASTER_PACK_KEYS.length})</button>
