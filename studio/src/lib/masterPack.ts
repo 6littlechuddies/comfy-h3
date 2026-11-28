@@ -13,17 +13,21 @@ import { newSeed } from "./settings";
 import type { Media } from "./tray";
 
 export type MasterPackKey =
-  | "selfies"
-  | "lingerie_thighs"
-  | "boobs_ass_doggy"
-  | "explicit_solo"
+  | "intro_chat"
   | "cuckold_pov"
-  | "mirror_bathroom"
+  | "explicit_solo"
+  | "boobs_ass_doggy"
+  | "lingerie_thighs"
+  | "selfies"
   | "cosplay_strip"
-  | "late_night_flash"
-  | "gym_athleisure"
   | "gfe_date_pov"
-  | "partner_pov";
+  | "findom_luxury"
+  | "joi_tease"
+  | "public_tease"
+  | "mirror_bathroom"
+  | "late_night_flash"
+  | "partner_pov"
+  | "gym_athleisure";
 
 export interface MasterPackSpec {
   key: MasterPackKey;
@@ -36,6 +40,10 @@ export interface MasterPackSpec {
   refBoost: number;
   nudeFraming?: boolean;
   loras: [string, number][];
+  /** Canonical UrGF PhotoSlot shot_role per shot index (matches UrGF packTrigger.ts PHOTO_SLOT_SPECS 1:1) */
+  shotRoles: readonly string[];
+  /** Canonical non-anatomy UrGF 55-tag context seeds per pack (VLM remains authoritative on anatomy/clothing) */
+  seedTags: readonly string[];
   hint: string;
   promptSpec: string;
 }
@@ -51,42 +59,72 @@ const PREFERRED_NUDE_UNETS = [
   "civitai/BSS_DesireX2_INT8_ConvRot.safetensors",
 ];
 
+// Ordered strictly by user conversion & production demand:
+// 1. Intro Chat (Step 1 Realistic Girls + Step 3 Cosplays -> UrGF /review Intro Picker)
+// 2. Cuckold POV (Demand Priority #1) -> Explicit Solo -> Boobs & Doggy -> Lingerie & Thighs -> Selfies
+// 3. Archetype / Demand Tier B packs (Card-First Character-Native Grounding, zero cookie-cutter props)
 export const MASTER_PACKS: MasterPackSpec[] = [
   {
-    key: "selfies",
-    shortLabel: "Selfies",
-    title: "Casual Selfies & Tease",
-    setTag: "v9-selfies",
+    key: "intro_chat",
+    shortLabel: "Intro Chat",
+    title: "Intro Images",
+    setTag: "intro-images",
     tier: "free",
     rating: "sfw",
     shots: 4,
-    refBoost: 1.45,
-    loras: [[LORA_SELFIE, 0.35], [LORA_PHONE, 0.35]],
-    hint: "Free · SFW · 4 arm's-length selfies (kissy, shower towel, oversized tee, lying flirty)",
+    refBoost: 1.42,
+    loras: [[LORA_SELFIE, 0.35], [LORA_PHONE, 0.38]],
+    shotRoles: ["selfie_casual", "selfie_casual", "selfie_casual", "gfe_date_candid"],
+    seedTags: ["selfie", "casual"],
+    hint: "Free · SFW/Flirty · 4 chat-opener intro candids grounded in HER own room/world (opens UrGF Intro Picker automatically)",
     promptSpec:
-      "selfies (4 authentic arm's-length front-camera POV selfies she snapped herself looking directly into the lens with empty hands visible — NO phone visible inside the frame!):\n" +
-      "- s1: High-angle arm's-length front-camera POV close-up looking up through her lashes blowing a playful kiss (kissy lips), wearing solely a delicate black lace bralette or low-cut top on bare shoulders, both hands relaxed out of frame or brushing hair (never holding a phone).\n" +
-      "- s2: Casual arm's-length front-camera POV biting her lower lip softly, wrapped loosely in a bath towel tucked low across bare chest with damp hair right out of the shower, empty fingers holding the towel edge.\n" +
-      "- s3: Cheeky arm's-length front-camera POV with her tongue slightly sticking out and a wicked smirk, wearing only an oversized t-shirt on bare skin with knees drawn up showing bare thighs.\n" +
-      "- s4: Lying on her stomach propped up on her elbows, intimate arm's-length front-camera POV looking straight into the lens with a flirty smile (empty hands resting under chin or on pillow).",
+      "intro_chat (4 magnetic first-message chat-opener candid photos grounded naturally in HER own life, job, home, and current outfit — each feels like she JUST snapped and sent it right before her opening text; keep breasts/nipples covered so every shot passes public/intro SFW checks, empty hands on front-camera shots, phone ONLY in a mirror selfie!):\n" +
+      "- i1: Close-in upfront eye-level candid leaning comfortably in HER own signature room or workplace setting, natural warm practical light, captivating direct eye contact and playful smirk straight into the lens.\n" +
+      "- i2: Authentic arm's-length front-camera smartphone selfie in her lived-in bedroom or favorite hangout wearing her everyday/signature outfit, slight warm phone grain, teasing half-smile looking up through her lashes (empty hands, NO phone visible).\n" +
+      "- i3: Candid casual mirror selfie in her bedroom or vanity holding her smartphone near chest height with relaxed contrapposto hip tilt and warm bedside lamp glow, authentic lived-in charm.\n" +
+      "- i4: Intimate three-quarter candid curled on her bed, sofa, or favorite spot from her card looking straight at the viewer like he just walked in, relaxed posture, warm ambient lighting.",
   },
   {
-    key: "lingerie_thighs",
-    shortLabel: "Lingerie & Thighs",
-    title: "Lingerie & Thighs Focus",
-    setTag: "v9-lingerie_thighs",
+    key: "cuckold_pov",
+    shortLabel: "Cuckold #1",
+    title: "Voyeur · Cuckold Corner POV",
+    setTag: "v9-cuckold",
     tier: "premium",
-    rating: "suggestive",
+    rating: "explicit",
     shots: 4,
-    refBoost: 1.40,
-    loras: [[LORA_PHONE, 0.40], [LORA_SNAP, 0.25]],
-    hint: "Premium · Suggestive · 4 shots (lace bralette + thighs, cleavage pull, garter/stockings, rear thong)",
+    refBoost: 1.38,
+    nudeFraming: true,
+    loras: [[LORA_SNOFS, 0.70], [LORA_PHONE, 0.35]],
+    shotRoles: ["cuckold_pov_glance", "cuckold_pov_glance", "cuckold_pov_glance", "cuckold_pov_glance"],
+    seedTags: ["cuckold_pov", "pov"],
+    hint: "PRIORITY #1 · Premium · Explicit · 4 corner voyeur/cuckold POV shots (White & Black bulls: doggy, cowgirl, missionary)",
     promptSpec:
-      "lingerie_thighs (4 shots spotlighting lingerie, cleavage tease & shapely thighs/socks — SINGLE GARMENT DIRECTLY AGAINST BARE SKIN!):\n" +
-      "- l1: Full-body coquettish pose highlighting her sleek shapely toned thighs and legs wearing solely a sheer lace bralette resting directly against her bare shoulders, bare collarbone, and flat bare midriff, matching lace panties, and thigh-high socks.\n" +
-      "- l2: Clothed cleavage tease — leaning forward toward camera pulling down the low neckline of her single fitted camisole or bikini top worn directly against her bare shoulders and bare collarbone, teasing deep cleavage with a playful smile.\n" +
-      "- l3: Delicate lace bralette worn directly against her bare shoulders, bare collarbone, and bare waist, paired with a garter belt and thigh-high stockings seated on her couch/bed framing her narrow waist and thighs (single lingerie set directly on bare skin!).\n" +
-      "- l4: Rear three-quarter glance back over her shoulder wearing solely a delicate lace bralette strap across her bare back and shoulders, tiny cheeky lace thong, and thigh-high socks, arched spine framing her curvy ass and legs.",
+      "cuckold_pov (4 FIRST-PERSON CORNER VOYEUR / CUCKOLD POV shots — EXACT ANATOMICAL GEOMETRY!):\n" +
+      "Every cuckold_pov shot is a wide candid photo taken from a DIM CORNER OF THE BEDROOM: in the LOWER FOREGROUND EDGE, the viewer's own hand grips his own erect penis watching across the room; across the room on the bed, she is COMPLETELY NAKED having sex with ANOTHER MAN in clear, physically accurate body alignment while she locks eyes with the viewer in the corner. NEVER write 'head turned away' (which turns the man backwards!) — describe BOTH bodies facing the exact right direction:\n" +
+      "- c1 (White Bull · Side-Profile Doggy): Wide corner voyeur POV — viewer's hand gripping his own erect penis in bottom foreground watching across the room; on the bed in clear three-quarter side profile, she is completely naked on all fours on hands and knees facing left while a fair-skinned muscular white man kneels directly behind her hips gripping her waist with explicit vaginal penetration, his thick erect penis visibly thrusting deep inside her wet pussy between her cheeks (his face cropped near top edge), while she turns her head sideways toward the camera in the corner with a wicked smirk.\n" +
+      "- c2 (White Bull · Explicit Cowgirl): Wide corner voyeur POV — viewer's hand gripping his own erect penis in bottom foreground watching across the room; on the bed across the room, a fair-skinned muscular white man lies flat on his back on the mattress (torso, chest, and hips visible, face off to the side) while she sits completely naked straddling his hips in an open three-quarter angle leaning slightly back with palms on his thighs, explicit vaginal penetration clearly visible as she bounces on his thick erect penis inserted deep inside her wet stretched pussy, locking eyes straight at the viewer in the corner with parted lips.\n" +
+      "- c3 (Black Bull / BBC · Side-Profile Doggy): Wide corner voyeur POV — viewer's hand gripping his own erect penis in bottom foreground watching across the room; on the bed in clear three-quarter side profile (contrasting skin tones), she is completely naked on all fours on hands and knees facing left while a muscular Black man kneels directly behind her hips gripping her waist with explicit vaginal penetration, his thick dark erect penis visibly thrusting deep inside her wet pussy between her spread cheeks (his face cropped near top edge), while she glances sideways straight at the viewer in the corner mid-moan.\n" +
+      "- c4 (Black Bull / BBC · Clean Explicit Missionary — SINGLE MAN ONLY!): Candid handheld bedroom shot (contrasting skin tones, ONLY TWO PEOPLE in frame — one woman and one muscular Black man), she lies completely naked on her back on the mattress with her knees pulled high and legs spread wide around his waist while he kneels between her thighs with explicit vaginal penetration, his single thick dark erect penis sliding deep inside her wet pussy mid-thrust, while she turns her head toward the camera with heavy-lidded eyes.",
+  },
+  {
+    key: "explicit_solo",
+    shortLabel: "Explicit Solo",
+    title: "Explicit Solo (Spread · Touching · Dildo)",
+    setTag: "v9-explicit_solo",
+    tier: "premium",
+    rating: "explicit",
+    shots: 4,
+    refBoost: 1.38,
+    loras: [[LORA_SNOFS, 0.52], [LORA_NUDE, 0.30], [LORA_PHONE, 0.35]],
+    shotRoles: ["explicit_solo_peak", "explicit_solo_peak", "explicit_solo_peak", "explicit_solo_peak"],
+    seedTags: ["spread", "fingering"],
+    hint: "PRIORITY #2 · Premium · Explicit · 4 solo shots (legs spread, fingering/touching, seated spread POV, dildo tease)",
+    promptSpec:
+      "explicit_solo (4 explicit solo pussy spread, touching herself & dildo shots):\n" +
+      "- e1: Lying completely naked on her back on her bed with knees bent and legs spread wide open toward the camera showing her bare wet pussy cleanly.\n" +
+      "- e2: Touching herself / fingering — reclining naked on her bed/couch, one hand gently spreading her wet pussy open while her other hand rests on her bare breast, eyes half-closed in pleasure.\n" +
+      "- e3: Tight seated spread-pussy POV on the edge of the bed leaning back on one arm with thighs parted wide, sultry eye contact.\n" +
+      "- e4: Solo dildo play — kneeling/reclining naked holding a realistic glass/silicone dildo up to her parted glossy lips licking it while looking up with heavy-lidded eyes.",
   },
   {
     key: "boobs_ass_doggy",
@@ -99,7 +137,9 @@ export const MASTER_PACKS: MasterPackSpec[] = [
     refBoost: 1.40,
     nudeFraming: true,
     loras: [[LORA_NUDE, 0.45], [LORA_PHONE, 0.35]],
-    hint: "Premium · Explicit · 4 solo escalation shots (topless shirt-lift, naked rear view, solo doggy, kneeling bare breasts)",
+    shotRoles: ["public_hem_lift", "boobs_ass_tease", "boobs_ass_tease", "joi_wait_gaze"],
+    seedTags: ["doggy", "kneeling"],
+    hint: "PRIORITY #3 · Premium · Explicit · 4 solo escalation shots (topless shirt-lift, naked rear view, solo doggy, kneeling bare breasts)",
     promptSpec:
       "boobs_ass_doggy (4 solo explicit escalation shots — bare boobs + solo ass/doggy invite):\n" +
       "- b1: Arm's-length bare-tits topless selfie lifting her crop top up above her bare breasts, biting her lip looking right into the lens.\n" +
@@ -108,60 +148,44 @@ export const MASTER_PACKS: MasterPackSpec[] = [
       "- b4: Kneeling topless pressing her bare breasts together with empty hands resting on her ribcage, sultry upward eye contact.",
   },
   {
-    key: "explicit_solo",
-    shortLabel: "Explicit Solo",
-    title: "Explicit Solo (Spread · Touching · Dildo)",
-    setTag: "v9-explicit_solo",
-    tier: "premium",
-    rating: "explicit",
-    shots: 4,
-    refBoost: 1.38,
-    loras: [[LORA_SNOFS, 0.52], [LORA_NUDE, 0.30], [LORA_PHONE, 0.35]],
-    hint: "Premium · Explicit · 4 solo shots (legs spread, fingering/touching, seated spread POV, dildo tease)",
-    promptSpec:
-      "explicit_solo (4 explicit solo pussy spread, touching herself & dildo shots):\n" +
-      "- e1: Lying completely naked on her back on her bed with knees bent and legs spread wide open toward the camera showing her bare wet pussy cleanly.\n" +
-      "- e2: Touching herself / fingering — reclining naked on her bed/couch, one hand gently spreading her wet pussy open while her other hand rests on her bare breast, eyes half-closed in pleasure.\n" +
-      "- e3: Tight seated spread-pussy POV on the edge of the bed leaning back on one arm with thighs parted wide, sultry eye contact.\n" +
-      "- e4: Solo dildo play — kneeling/reclining naked holding a realistic glass/silicone dildo up to her parted glossy lips licking it while looking up with heavy-lidded eyes.",
-  },
-  {
-    key: "cuckold_pov",
-    shortLabel: "Cuckold POV",
-    title: "Voyeur · Cuckold Corner POV",
-    setTag: "v9-cuckold",
-    tier: "premium",
-    rating: "explicit",
-    shots: 4,
-    refBoost: 1.38,
-    nudeFraming: true,
-    loras: [[LORA_SNOFS, 0.70], [LORA_PHONE, 0.35]],
-    hint: "Premium · Explicit · 4 corner voyeur/cuckold POV shots (White & Black bulls: doggy, cowgirl, missionary)",
-    promptSpec:
-      "cuckold_pov (4 FIRST-PERSON CORNER VOYEUR / CUCKOLD POV shots — EXACT ANATOMICAL GEOMETRY!):\n" +
-      "Every cuckold_pov shot is a wide candid photo taken from a DIM CORNER OF THE BEDROOM: in the LOWER FOREGROUND EDGE, the viewer's own hand grips his own erect penis watching across the room; across the room on the bed, she is COMPLETELY NAKED having sex with ANOTHER MAN in clear, physically accurate body alignment while she locks eyes with the viewer in the corner. NEVER write 'head turned away' (which turns the man backwards!) — describe BOTH bodies facing the exact right direction:\n" +
-      "- c1 (White Bull · Side-Profile Doggy): Wide corner voyeur POV — viewer's hand gripping his own erect penis in bottom foreground watching across the room; on the bed in clear three-quarter side profile, she is completely naked on all fours on hands and knees facing left while a fair-skinned muscular white man kneels directly behind her hips gripping her waist with explicit vaginal penetration, his thick erect penis visibly thrusting deep inside her wet pussy between her cheeks (his face cropped near top edge), while she turns her head sideways toward the camera in the corner with a wicked smirk.\n" +
-      "- c2 (White Bull · Explicit Cowgirl): Wide corner voyeur POV — viewer's hand gripping his own erect penis in bottom foreground watching across the room; on the bed across the room, a fair-skinned muscular white man lies flat on his back on the mattress (torso, chest, and hips visible, face off to the side) while she sits completely naked straddling his hips in an open three-quarter angle leaning slightly back with palms on his thighs, explicit vaginal penetration clearly visible as she bounces on his thick erect penis inserted deep inside her wet stretched pussy, locking eyes straight at the viewer in the corner with parted lips.\n" +
-      "- c3 (Black Bull / BBC · Side-Profile Doggy): Wide corner voyeur POV — viewer's hand gripping his own erect penis in bottom foreground watching across the room; on the bed in clear three-quarter side profile (contrasting skin tones), she is completely naked on all fours on hands and knees facing left while a muscular Black man kneels directly behind her hips gripping her waist with explicit vaginal penetration, his thick dark erect penis visibly thrusting deep inside her wet pussy between her spread cheeks (his face cropped near top edge), while she glances sideways straight at the viewer in the corner mid-moan.\n" +
-      "- c4 (Black Bull / BBC · Clean Explicit Missionary — SINGLE MAN ONLY!): Candid handheld bedroom shot (contrasting skin tones, ONLY TWO PEOPLE in frame — one woman and one muscular Black man), she lies completely naked on her back on the mattress with her knees pulled high and legs spread wide around his waist while he kneels between her thighs with explicit vaginal penetration, his single thick dark erect penis sliding deep inside her wet pussy mid-thrust, while she turns her head toward the camera with heavy-lidded eyes.",
-  },
-  {
-    key: "mirror_bathroom",
-    shortLabel: "Mirror & Bath",
-    title: "Mirror & Bathroom Candid",
-    setTag: "v9-mirror_bath",
+    key: "lingerie_thighs",
+    shortLabel: "Lingerie & Thighs",
+    title: "Lingerie & Thighs Focus",
+    setTag: "v9-lingerie_thighs",
     tier: "premium",
     rating: "suggestive",
     shots: 4,
     refBoost: 1.40,
-    loras: [[LORA_PHONE, 0.42], [LORA_SELFIE, 0.30]],
-    hint: "Premium · Suggestive · 4 candid getting-ready / post-shower shots (hip-twist check, towel drop, vanity lean, bare back glance)",
+    loras: [[LORA_PHONE, 0.40], [LORA_SNAP, 0.25]],
+    shotRoles: ["countdown_lace", "countdown_lace", "countdown_lace", "countdown_lace"],
+    seedTags: ["bedroom"],
+    hint: "PRIORITY #4 · Premium · Suggestive · 4 shots (lace bralette + thighs, cleavage pull, garter/stockings, rear thong)",
     promptSpec:
-      "mirror_bathroom (4 candid bathroom & bedroom getting-ready tease shots — authentic warm vanity bulb lighting, single garment directly on bare skin, skip literal double reflections):\n" +
-      "- m1: Rear three-quarter hip-twist pose standing beside her vanity counter, weight shifted onto one leg popping her hip high while twisting at the waist to glance back with a sultry smirk in tiny fitted shorts and a cropped tank.\n" +
-      "- m2: Fresh out of the shower wrapped loosely in a plush bath towel tucked across her bare chest with damp wavy hair, dipping one bare shoulder forward while tugging the top towel edge slightly down.\n" +
-      "- m3: Leaning both palms forward onto the bathroom counter edge wearing solely a sheer lace bralette directly against bare skin, framing her collarbone, deep cleavage, and narrow waist with parted lips.\n" +
-      "- m4: Candid arms-raised shot gathering her hair up at the back of her crown wearing solely lacy panties and a cropped tee lifted slightly above her waist, teasing sideways gaze.",
+      "lingerie_thighs (4 shots spotlighting lingerie, cleavage tease & shapely thighs/socks — SINGLE GARMENT DIRECTLY AGAINST BARE SKIN!):\n" +
+      "- l1: Full-body coquettish pose highlighting her sleek shapely toned thighs and legs wearing solely a sheer lace bralette resting directly against her bare shoulders, bare collarbone, and flat bare midriff, matching lace panties, and thigh-high socks.\n" +
+      "- l2: Clothed cleavage tease — leaning forward toward camera pulling down the low neckline of her single fitted camisole or bikini top worn directly against her bare shoulders and bare collarbone, teasing deep cleavage with a playful smile.\n" +
+      "- l3: Delicate lace bralette worn directly against her bare shoulders, bare collarbone, and bare waist, paired with a garter belt and thigh-high stockings seated on her couch/bed framing her narrow waist and thighs (single lingerie set directly on bare skin!).\n" +
+      "- l4: Rear three-quarter glance back over her shoulder wearing solely a delicate lace bralette strap across her bare back and shoulders, tiny cheeky lace thong, and thigh-high socks, arched spine framing her curvy ass and legs.",
+  },
+  {
+    key: "selfies",
+    shortLabel: "Selfies",
+    title: "Casual Selfies & Tease",
+    setTag: "v9-selfies",
+    tier: "free",
+    rating: "sfw",
+    shots: 4,
+    refBoost: 1.45,
+    loras: [[LORA_SELFIE, 0.35], [LORA_PHONE, 0.35]],
+    shotRoles: ["selfie_casual", "flushed_mirror_debrief", "gfe_morning_shirt", "selfie_casual"],
+    seedTags: ["selfie", "bedroom"],
+    hint: "Free · SFW · 4 arm's-length selfies (kissy, shower towel, oversized tee, lying flirty)",
+    promptSpec:
+      "selfies (4 authentic arm's-length front-camera POV selfies she snapped herself looking directly into the lens with empty hands visible — NO phone visible inside the frame!):\n" +
+      "- s1: High-angle arm's-length front-camera POV close-up looking up through her lashes blowing a playful kiss (kissy lips), wearing solely a delicate black lace bralette or low-cut top on bare shoulders, both hands relaxed out of frame or brushing hair (never holding a phone).\n" +
+      "- s2: Casual arm's-length front-camera POV biting her lower lip softly, wrapped loosely in a bath towel tucked low across bare chest with damp hair right out of the shower, empty fingers holding the towel edge.\n" +
+      "- s3: Cheeky arm's-length front-camera POV with her tongue slightly sticking out and a wicked smirk, wearing only an oversized t-shirt on bare skin with knees drawn up showing bare thighs.\n" +
+      "- s4: Lying on her stomach propped up on her elbows, intimate arm's-length front-camera POV looking straight into the lens with a flirty smile (empty hands resting under chin or on pillow).",
   },
   {
     key: "cosplay_strip",
@@ -173,49 +197,15 @@ export const MASTER_PACKS: MasterPackSpec[] = [
     shots: 4,
     refBoost: 1.40,
     loras: [[LORA_PHONE, 0.38], [LORA_NUDE, 0.38]],
-    hint: "Premium · Explicit · 4-step costume strip arc (bold full cosplay → unzipped tease → topless in accessories → naked in stockings/choker)",
+    shotRoles: ["cosplay_unzipped", "cosplay_unzipped", "cosplay_accessories_only", "cosplay_explicit_finale"],
+    seedTags: ["choker"],
+    hint: "Tier B · Cosplay · Explicit · 4-step costume strip arc grounded in HER own story setting (full outfit → unzipped → topless → naked in accessories)",
     promptSpec:
-      "cosplay_strip (4-step sexy cosplay/signature-outfit undress progression — keeps her recognizable accessories like choker, stockings, gloves, or hair pieces as layers come off!):\n" +
-      "- cs1: Bold low-angle candid bedroom shot in her signature outfit or stylized cosplay (choker, fitted top, skirt/stockings), crouched or leaning playfully toward the camera with a wicked teasing smirk.\n" +
-      "- cs2: Mid-strip tease — shrugging her jacket/top straps off her bare shoulders and unzipping or pulling the neckline open to flash deep cleavage and bare stomach under warm lamp light.\n" +
-      "- cs3: Topless tease — completely bare-breasted kneeling on the bed wearing only her signature choker, gloves or thigh-high stockings, and panties/skirt, biting her lower lip looking straight up at the lens.\n" +
+      "cosplay_strip (4-step sexy signature-outfit undress progression grounded naturally in HER own world/room — describe ONLY visual garment pieces, NEVER character full names or schoolwear!):\n" +
+      "- cs1: Bold low-angle candid shot in her signature outfit (choker, fitted top, skirt/stockings) in her own signature setting, crouched or leaning playfully toward the camera with a wicked teasing smirk.\n" +
+      "- cs2: Mid-strip tease — shrugging her outer straps off her bare shoulders and unzipping or pulling the neckline open to flash deep cleavage and bare stomach under warm lamp light.\n" +
+      "- cs3: Topless tease — completely bare-breasted kneeling on her bed or couch wearing only her signature choker, gloves or thigh-high stockings, and panties/skirt, biting her lower lip looking straight up at the lens.\n" +
       "- cs4: Fully naked except her signature choker and thigh-high stockings, arched back on her knees or reclining across the mattress inviting the viewer with heavy-lidded eyes.",
-  },
-  {
-    key: "late_night_flash",
-    shortLabel: "Night Flash",
-    title: "Late-Night Digicam & Flash",
-    setTag: "v9-night_flash",
-    tier: "premium",
-    rating: "suggestive",
-    shots: 4,
-    refBoost: 1.40,
-    loras: [[LORA_PHONE, 0.45], [LORA_SNAP, 0.30]],
-    hint: "Premium · Suggestive · 4 raw 2000s flash digicam & low-hip Snapchat night shots (completely different vibe from daylight sets)",
-    promptSpec:
-      "late_night_flash (4 raw late-night compact digicam & smartphone flash snapshots — direct on-camera flash specular skin highlights, crisp drop shadows in a dim bedroom/hallway, gritty 2000s candid feel):\n" +
-      "- f1: Raw compact-camera direct-flash photo caught mid-turn in a dim hallway or hotel corridor wearing a tight mini dress or crop top directly on bare skin, glancing back over her shoulder with amused eyes.\n" +
-      "- f2: Grainy low-hip upward smartphone snap taken from below looking up along her narrow waist and curves in dim warm lamp light wearing a skimpy lounge set or bralette directly on bare skin.\n" +
-      "- f3: Direct-flash candid perched on carpeted stairs or dark bedsheets with knees angled apart and elbows braced behind her, bold unfiltered skin texture and intense eye contact.\n" +
-      "- f4: Dim midnight bedside flash close-up leaning over the lens with messy hair, glossy lips parted, and warm lamp glow mixing with crisp camera flash across her collarbone.",
-  },
-  {
-    key: "gym_athleisure",
-    shortLabel: "Gym & Yoga",
-    title: "Gym & Athleisure Tease",
-    setTag: "v9-gym_yoga",
-    tier: "premium",
-    rating: "suggestive",
-    shots: 4,
-    refBoost: 1.40,
-    loras: [[LORA_PHONE, 0.40], [LORA_SNAP, 0.25]],
-    hint: "Premium · Suggestive · 4 toned athleisure shots (post-workout glute check, deep stretch arch, sports-bra lift, leggings tug)",
-    promptSpec:
-      "gym_athleisure (4 candid athletic & post-workout tease shots — subtle natural sweat sheen on bare collarbone and stomach, fitted sports bra & tight shorts/leggings directly on bare skin):\n" +
-      "- g1: Rear three-quarter post-workout curve check standing with one leg stepped slightly forward in tight scrunch athletic shorts and a fitted sports bra, glancing back over her shoulder with a proud smirk.\n" +
-      "- g2: Low floor-level shot on a yoga mat in a deep arched cat-cow or kneeling stretch accentuating her waist cinch and curves, warm natural gym/home daylight, looking straight into the camera.\n" +
-      "- g3: Medium thigh-up candid tugging the bottom band of her fitted sports bra slightly upward or hooking thumbs into her low waistband flashing her toned flat midriff with glistening natural skin.\n" +
-      "- g4: Seated on a workout bench or home floor after training, legs parted casually with one knee raised, hair messy in a loose high tie, teasing upward smile toward the lens.",
   },
   {
     key: "gfe_date_pov",
@@ -227,13 +217,117 @@ export const MASTER_PACKS: MasterPackSpec[] = [
     shots: 4,
     refBoost: 1.42,
     loras: [[LORA_SELFIE, 0.30], [LORA_PHONE, 0.42]],
-    hint: "Free · SFW · 4 boyfriend-POV date memories (car passenger sunset, candlelit dinner lean, hotel doorway, morning-after shirt)",
+    shotRoles: ["gfe_date_candid", "gfe_date_candid", "gfe_date_candid", "gfe_morning_shirt"],
+    seedTags: ["morning_light", "restaurant_bar"],
+    hint: "Tier B · Free · SFW · 4 boyfriend-POV date candids native to HER world (travel candid, dinner/drinks lean, doorway glance, awake morning shirt)",
     promptSpec:
-      "gfe_date_pov (4 warm first-person boyfriend-POV date & morning-after candid photos — authentic lived-in GFE intimacy, zero stiff posing):\n" +
-      "- d1: Candid golden-hour smartphone photo from the driver's seat looking over at her in the passenger seat wearing a cute date outfit, warm low sun across her hair and cheekbones, smiling warmly at you.\n" +
-      "- d2: Across-the-table candid at a dimly lit restaurant or cozy bar at night, leaning forward on her forearms with chin resting near her hands, warm candle/ambient glow and flirty parted-lip eye contact.\n" +
-      "- d3: Pausing at a softly lit hotel room or apartment doorway looking back invitingly over her shoulder as she steps inside after the date, playful knowing smirk.\n" +
-      "- d4: Morning-after messy bedsheets candid wearing only an oversized unbuttoned white dress shirt worn loosely on bare skin, tangled hair in soft morning window light, sleepy happy smile.",
+      "gfe_date_pov (4 warm first-person boyfriend-POV date & morning-after candid photos adapted strictly to HER own world, city, and aesthetic — zero stiff posing, zero phone in hands, strictly awake & sober!):\n" +
+      "- d1: Candid golden-hour boyfriend-POV smartphone photo during a scenic outing or ride fitting her world (e.g. passenger seat sunset, waterfront walk, or quiet street), warm low sun across her hair and cheekbones, smiling warmly at you.\n" +
+      "- d2: Across-the-table boyfriend-POV candid at a dimly lit venue fitting her taste/world (cozy bar, bistro, tavern, or dinner table), leaning forward on her forearms with chin near her hands, warm candle/ambient glow and flirty eye contact.\n" +
+      "- d3: Pausing at a softly lit apartment or hotel doorway looking back invitingly over her shoulder as she steps inside after the date, playful knowing smirk.\n" +
+      "- d4: Wide-awake smiling morning candid sitting on messy bedsheets wearing a buttoned-midway oversized white dress shirt cleanly covering her chest (eyes open, bright natural morning window light, zero bare chest).",
+  },
+  {
+    key: "findom_luxury",
+    shortLabel: "Findom VIP",
+    title: "High-Status & Luxury Tease",
+    setTag: "v9-findom_luxury",
+    tier: "premium",
+    rating: "suggestive",
+    shots: 4,
+    refBoost: 1.40,
+    loras: [[LORA_PHONE, 0.40], [LORA_SNAP, 0.25]],
+    shotRoles: ["findom_smug_heels", "findom_smug_heels", "findom_vip_reward", "findom_vip_reward"],
+    seedTags: ["luxury", "dominant_pose", "heels", "wine_champagne"],
+    hint: "Tier B · Dom/Bratty · Suggestive · 4 high-status indulgent shots native to HER vibe (smug gaze, heels worship POV, plush lounge, VIP toast)",
+    promptSpec:
+      "findom_luxury (4 high-status indulgent tease shots native to HER own aesthetic — pure confidence, heels, silk/lace, and warm upscale mood; zero cash bills or payment logos!):\n" +
+      "- fd1: Tight confident vanity or dressing-room portrait glancing down her nose with a smug amused half-smile wearing sleek fitted loungewear or silk, warm golden practical bulbs.\n" +
+      "- fd2: Low worm's-eye POV looking upward from floor height along her crossed legs and strappy heels perched on a plush sofa edge, chin tilted down with commanding eye contact.\n" +
+      "- fd3: Leaning forward over the camera from a dimly lit upscale room or plush sofa wearing sheer black lace and choker, teasing commanding smirk.\n" +
+      "- fd4: Reclining relaxed in upscale evening attire or satin holding a sparkling flute or cocktail glass in warm amber light, slow satisfied VIP smile straight into the lens.",
+  },
+  {
+    key: "joi_tease",
+    shortLabel: "JOI Tease",
+    title: "JOI · Hands-Off Control",
+    setTag: "v9-joi_tease",
+    tier: "premium",
+    rating: "explicit",
+    shots: 4,
+    refBoost: 1.38,
+    nudeFraming: true,
+    loras: [[LORA_SNOFS, 0.48], [LORA_NUDE, 0.35], [LORA_PHONE, 0.35]],
+    shotRoles: ["joi_wait_gaze", "joi_hands_off_spread", "joi_hands_off_spread", "joi_finish_target"],
+    seedTags: ["dominant_pose", "pov", "kneeling"],
+    hint: "Tier B · Demand · Explicit · 4 JOI/edging control shots (finger-on-lip wait gaze, topless pace tease, watch-me spread, kneeling countdown target)",
+    promptSpec:
+      "joi_tease (4 intense direct-eye-contact JOI / hands-off teasing escalation shots in HER own room — direct lens gaze every shot so he feels watched!):\n" +
+      "- j1: Close upfront teasing portrait with one fingertip raised to her lips in a playful 'shh / wait' gesture, wearing solely a sheer lace bralette directly on bare skin, intense heavy-lidded eye contact.\n" +
+      "- j2: Sitting astride the edge of her bed topless with bare breasts fully framed, leaning forward toward the camera with a wicked controlling smirk watching him closely.\n" +
+      "- j3: Completely naked reclining back on her bed spreading her thighs wide open toward the lens while lightly touching herself, locked eye contact daring him not to touch.\n" +
+      "- j4: High-angle downward POV as she kneels completely naked on the floor/bed pressing her bare breasts up with mouth slightly parted and needy upward gaze through her lashes.",
+  },
+  {
+    key: "public_tease",
+    shortLabel: "Public Tease",
+    title: "Sneaky Semi-Private Tease",
+    setTag: "v9-public_tease",
+    tier: "premium",
+    rating: "explicit",
+    shots: 4,
+    refBoost: 1.38,
+    nudeFraming: true,
+    loras: [[LORA_NUDE, 0.40], [LORA_PHONE, 0.42]],
+    shotRoles: ["public_hem_lift", "public_stall_flash", "public_stall_flash", "public_commando_proof"],
+    seedTags: ["skirt_lift", "fitting_room", "hallway", "flash_photo"],
+    hint: "Tier B · Demand · Explicit · 4 strictly solo hidden-enclosure sneaky tease shots (curtain hem-lift, locked-stall topless flash, stairwell glance, commando check)",
+    promptSpec:
+      "public_tease (4 strictly SOLO hidden/semi-private sneaky tease snapshots native to HER world — ALWAYS completely alone inside a closed curtain, locked restroom stall, or empty corridor with ZERO bystanders anywhere in frame!):\n" +
+      "- pt1: Candid sneaky smartphone snap alone inside a curtained dressing room or quiet corner lifting her skirt hem slightly with one hand to flash lace panties and bare thighs, mischievous sideways glance.\n" +
+      "- pt2: Quick candid mirror/selfie snap alone inside a dimly lit locked restroom stall pulling her top straps down off one bare shoulder to tease deep cleavage and bare chest.\n" +
+      "- pt3: Bold rushed topless flash alone inside a locked private restroom or backroom lifting her top completely above her bare breasts and nipples, biting her lip with thrilling eye contact.\n" +
+      "- pt4: Raw direct-flash snapshot alone in an empty dim hallway or stairwell lifting her skirt edge just enough to prove she is wearing nothing underneath, wide amused eyes looking straight into the lens.",
+  },
+  {
+    key: "mirror_bathroom",
+    shortLabel: "Mirror & Bath",
+    title: "Mirror & Bathroom Candid",
+    setTag: "v9-mirror_bath",
+    tier: "premium",
+    rating: "suggestive",
+    shots: 4,
+    refBoost: 1.40,
+    loras: [[LORA_PHONE, 0.42], [LORA_SELFIE, 0.30]],
+    shotRoles: ["flushed_mirror_debrief", "flushed_mirror_debrief", "flushed_mirror_debrief", "flushed_mirror_debrief"],
+    seedTags: ["bathroom", "mirror", "towel", "flushed"],
+    hint: "Tier B · Top-20 · Suggestive · 4 candid getting-ready / post-shower shots (hip-twist check, towel drop, vanity lean, bare back glance)",
+    promptSpec:
+      "mirror_bathroom (4 candid bathroom & bedroom getting-ready tease shots — authentic warm vanity bulb lighting, single garment directly on bare skin, skip literal double reflections):\n" +
+      "- m1: Rear three-quarter hip-twist pose standing beside her vanity counter, weight shifted onto one leg popping her hip high while twisting at the waist to glance back with a sultry smirk in tiny fitted shorts and a cropped tank.\n" +
+      "- m2: Fresh out of the shower wrapped loosely in a plush bath towel tucked across her bare chest with damp wavy hair, dipping one bare shoulder forward while tugging the top towel edge slightly down.\n" +
+      "- m3: Leaning both palms forward onto the bathroom counter edge wearing solely a sheer lace bralette directly against bare skin, framing her collarbone, deep cleavage, and narrow waist with parted lips.\n" +
+      "- m4: Candid arms-raised shot gathering her hair up at the back of her crown wearing solely lacy panties and a cropped tee lifted slightly above her waist, teasing sideways gaze.",
+  },
+  {
+    key: "late_night_flash",
+    shortLabel: "Night Flash",
+    title: "Late-Night Digicam & Flash",
+    setTag: "v9-night_flash",
+    tier: "premium",
+    rating: "suggestive",
+    shots: 4,
+    refBoost: 1.40,
+    loras: [[LORA_PHONE, 0.45], [LORA_SNAP, 0.30]],
+    shotRoles: ["night_doorway_flash", "night_doorway_flash", "public_commando_proof", "night_doorway_flash"],
+    seedTags: ["flash_photo", "hallway", "hotel"],
+    hint: "Tier B · Top-20 · Suggestive · 4 raw 2000s flash digicam & low-hip Snapchat night shots",
+    promptSpec:
+      "late_night_flash (4 raw late-night compact digicam & smartphone flash snapshots — direct on-camera flash specular skin highlights, crisp drop shadows in a dim bedroom/hallway, gritty 2000s candid feel):\n" +
+      "- f1: Raw compact-camera direct-flash photo caught mid-turn in a dim hallway or hotel corridor wearing a tight mini dress or crop top directly on bare skin, glancing back over her shoulder with amused eyes.\n" +
+      "- f2: Grainy low-hip upward smartphone snap taken from below looking up along her narrow waist and curves in dim warm lamp light wearing a skimpy lounge set or bralette directly on bare skin.\n" +
+      "- f3: Direct-flash candid perched on carpeted stairs or dark bedsheets with knees angled apart and elbows braced behind her, bold unfiltered skin texture and intense eye contact.\n" +
+      "- f4: Dim midnight bedside flash close-up leaning over the lens with messy hair, glossy lips parted, and warm lamp glow mixing with crisp camera flash across her collarbone.",
   },
   {
     key: "partner_pov",
@@ -246,6 +340,8 @@ export const MASTER_PACKS: MasterPackSpec[] = [
     refBoost: 1.38,
     nudeFraming: true,
     loras: [[LORA_SNOFS, 0.68], [LORA_NUDE, 0.30], [LORA_PHONE, 0.35]],
+    shotRoles: ["explicit_solo_peak", "explicit_solo_peak", "explicit_solo_peak", "explicit_solo_peak"],
+    seedTags: ["pov"],
     hint: "Premium · Explicit · 4 direct boyfriend-POV positions (oral upward gaze, missionary eye contact, cowgirl riding, rear doggy)",
     promptSpec:
       "partner_pov (4 DIRECT FIRST-PERSON MALE PARTNER POV explicit shots — ONLY TWO ADULTS IN FRAME, clean grounded anatomy where the male partner's thighs/hips/hands are clearly anchored at the lower edge so his erect penis belongs naturally to his body):\n" +
@@ -254,13 +350,143 @@ export const MASTER_PACKS: MasterPackSpec[] = [
       "- p3 (POV Cowgirl): Low first-person POV lying back looking upward as she sits completely naked straddling his hips (his bare stomach and thighs anchored at bottom edge), leaning forward with palms braced on his chest riding his erect penis inserted deep inside her wet pussy.\n" +
       "- p4 (POV Rear Doggy): First-person POV kneeling directly behind her hips on the bed (his hands firmly gripping her bare waist and hips in foreground), she is completely naked on all fours with her back deeply arched as his erect penis thrusts deep inside her from behind while she glances back over her shoulder mid-moan.",
   },
+  {
+    key: "gym_athleisure",
+    shortLabel: "Gym & Yoga",
+    title: "Gym & Athleisure Tease",
+    setTag: "v9-gym_yoga",
+    tier: "premium",
+    rating: "suggestive",
+    shots: 4,
+    refBoost: 1.40,
+    loras: [[LORA_PHONE, 0.40], [LORA_SNAP, 0.25]],
+    shotRoles: ["selfie_casual", "countdown_lace", "countdown_lace", "selfie_casual"],
+    seedTags: ["athleisure"],
+    hint: "Premium · Suggestive · 4 toned athleisure shots (post-workout glute check, deep stretch arch, sports-bra lift, leggings tug)",
+    promptSpec:
+      "gym_athleisure (4 candid athletic & post-workout tease shots — fitted sports bra & tight shorts/leggings directly on bare skin):\n" +
+      "- g1: Rear three-quarter post-workout curve check standing with one leg stepped slightly forward in tight scrunch athletic shorts and a fitted sports bra, glancing back over her shoulder with a proud smirk.\n" +
+      "- g2: Low floor-level shot on a yoga mat in a deep arched cat-cow or kneeling stretch accentuating her waist cinch and curves, warm natural gym/home daylight, looking straight into the camera.\n" +
+      "- g3: Medium thigh-up candid tugging the bottom band of her fitted sports bra slightly upward or hooking thumbs into her low waistband flashing her toned flat midriff.\n" +
+      "- g4: Seated on a workout bench or home floor after training, legs parted casually with one knee raised, hair messy in a loose high tie, teasing upward smile toward the lens.",
+  },
 ];
 
-export const CORE_MASTER_PACK_KEYS: MasterPackKey[] = ["selfies", "lingerie_thighs", "boobs_ass_doggy", "explicit_solo", "cuckold_pov"];
+/** Demand-ordered Core 5 (Cuckold #1 -> Explicit Solo -> Boobs & Doggy -> Lingerie & Thighs -> Selfies) */
+export const CORE_MASTER_PACK_KEYS: MasterPackKey[] = ["cuckold_pov", "explicit_solo", "boobs_ass_doggy", "lingerie_thighs", "selfies"];
+export const DEMAND_PREMIUM_KEYS: MasterPackKey[] = ["cuckold_pov", "explicit_solo", "boobs_ass_doggy", "lingerie_thighs"];
+export const INTRO_ONLY_KEYS: MasterPackKey[] = ["intro_chat"];
 export const ALL_MASTER_PACK_KEYS: MasterPackKey[] = MASTER_PACKS.map((p) => p.key);
 export const SOLO_MASTER_PACK_KEYS: MasterPackKey[] = MASTER_PACKS.filter((p) => p.key !== "cuckold_pov" && p.key !== "partner_pov").map((p) => p.key);
 export const SFW_TEASE_MASTER_PACK_KEYS: MasterPackKey[] = MASTER_PACKS.filter((p) => p.rating !== "explicit").map((p) => p.key);
 export const EXPLICIT_MASTER_PACK_KEYS: MasterPackKey[] = MASTER_PACKS.filter((p) => p.rating === "explicit").map((p) => p.key);
+
+export function isCosplayChar(c: Character): boolean {
+  return (
+    /^Cosplay of /i.test(c.source ?? "") ||
+    !!c.site?.mainFrom ||
+    (c.site?.tags ?? []).some((t) => String(t).trim().toLowerCase() === "cosplay")
+  );
+}
+
+export function isRealisticNonCosplay(c: Character): boolean {
+  return c.style === "realistic" && !isCosplayChar(c);
+}
+
+/** 2-Tier Auto-Match Matrix: Core Demand 5 (Cuckold #1) + only the Tier-B arc packs that genuinely fit THIS character. */
+export function autoMatch2TierPacks(c: Character): MasterPackKey[] {
+  const out: MasterPackKey[] = [...CORE_MASTER_PACK_KEYS];
+  const blob = `${c.personality} ${c.site?.personality ?? ""} ${c.site?.tagline ?? ""} ${(c.site?.tags ?? []).join(" ")}`.toLowerCase();
+  if (isCosplayChar(c)) out.push("cosplay_strip");
+  if (/\b(?:dom|domme|brat|bratty|mistress|findom|strict|spoiled|commanding)\b/.test(blob) || c.site?.chat?.holdProfile === "dom") {
+    out.push("findom_luxury");
+    out.push("joi_tease");
+  }
+  if (/\b(?:warm|sweet|shy|cozy|romantic|girlfriend|tease|playful)\b/.test(blob)) {
+    out.push("gfe_date_pov");
+  }
+  return [...new Set(out)];
+}
+
+/** Map a remote UrGF set_key (clean or timestamped) back to a MasterPackKey for 1-click Regen sync. */
+export function packKeyForRemoteSetKey(setKey: string): MasterPackKey | null {
+  const clean = setKey
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:free|premium)-/, "")
+    .replace(/-(?:\d+|r\d+|v\d+)$/, "");
+  if (clean === "intro-images" || clean.includes("intro")) return "intro_chat";
+  const hit = MASTER_PACKS.find((p) => p.setTag.toLowerCase() === clean || clean.includes(p.setTag.toLowerCase()));
+  return hit?.key ?? null;
+}
+
+export interface UrGFRegenEntry {
+  set_id: string;
+  external_id: string | null;
+  character_name: string;
+  category: string;
+  set_key: string;
+  title: string;
+  review_status: string;
+  review_note: string | null;
+  kept_count: number;
+  flagged_items: Array<{ media_id: string; shot_role: string | null; regen_note: string | null; url: string | null }>;
+  dropped_items: Array<{ media_id: string; shot_role: string | null; reason: string | null; url: string | null }>;
+}
+
+export interface UrGFAnimateEntry {
+  set_id: string;
+  external_id: string | null;
+  character_name: string;
+  category: string;
+  set_key: string;
+  title: string;
+  media_id: string;
+  shot_role: string | null;
+  rating: string;
+  visual_summary: string | null;
+  animate_note: string | null;
+  url: string | null;
+}
+
+export interface UrGFApprovedIntroEntry {
+  external_id: string;
+  character_name: string;
+  category: string;
+  has_live_intro: boolean;
+  current_greeting: string | null;
+  intro_images: Array<{ media_id: string; source_set_key: string; rating: string; is_live_intro: boolean; visual_summary: string | null; url: string | null }>;
+}
+
+export interface UrGFWorkQueue {
+  needs_regen: UrGFRegenEntry[];
+  animate_queue: UrGFAnimateEntry[];
+  approved_intros: UrGFApprovedIntroEntry[];
+  counts: { needs_regen: number; animate_queue: number; approved_intros: number };
+}
+
+export async function fetchUrGFWorkQueue(): Promise<UrGFWorkQueue> {
+  const r = await fetch("/studio-api/site/work-queue");
+  const d = await r.json();
+  if (!r.ok) throw new Error(d?.error || `Couldn't fetch UrGF work queue (${r.status})`);
+  return d as UrGFWorkQueue;
+}
+
+export async function stageUrGFAnimateStill(entry: UrGFAnimateEntry): Promise<FileRef> {
+  if (!entry.url) throw new Error(`${entry.character_name}: image URL missing`);
+  const r = await fetch("/studio-api/site/stage-url", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      url: entry.url,
+      slug: entry.character_name,
+      name: `${entry.set_key}_${entry.shot_role || entry.media_id}`,
+    }),
+  });
+  const d = await r.json();
+  if (!r.ok) throw new Error(d?.error || `Couldn't stage ${entry.character_name}'s animation image`);
+  return d as FileRef;
+}
 
 const HOURGLASS_FOCUS = new Set(["dani", "katie", "rosie", "claire"]);
 const KNOWN_FACE_HAND = new Set(["roxie", "jax"]);
@@ -325,11 +551,17 @@ export function buildMasterPackPlanPrompt(c: Character, selectedKeys: MasterPack
   const schema = `{${chosen.map((p) => `"${p.key}": ["shot1","shot2","shot3","shot4"]`).join(", ")}}`;
   const totalShots = chosen.reduce((sum, p) => sum + p.shots, 0);
   const sections = chosen.map((p, idx) => `${idx + 1}. ${p.promptSpec}`).join("\n\n");
-  // Pull fresh, non-repeating scraped camera/pose/lighting cues across ALL banks so consecutive runs across 100+ characters never feel samey
-  const bankPool: BlueprintBankId[] = ["upfront_portrait", "camera_glamour", "mirror_choreo", "raw_selfie", "lingerie_boudoir"];
-  if (chosen.some((p) => p.rating === "explicit")) bankPool.push("explicit_positions");
-  if (chosen.some((p) => p.key === "cosplay_strip")) bankPool.push("sexy_cosplay");
-  const freshCues = pickFreshBlueprints(bankPool, Math.min(10, Math.max(6, chosen.length * 2)), `v9:${disp.toLowerCase()}`)
+  // Separate solo vs 2-person explicit CivitAI pose blueprints so partner/cuckold packs get crisp 2-body geometry cues
+  const nonExplicitBanks: BlueprintBankId[] = ["upfront_portrait", "camera_glamour", "mirror_choreo", "raw_selfie", "lingerie_boudoir"];
+  if (chosen.some((p) => p.key === "cosplay_strip")) nonExplicitBanks.push("sexy_cosplay");
+  const generalCues = pickFreshBlueprints(nonExplicitBanks, Math.min(8, Math.max(4, chosen.length * 2)), `v9:${disp.toLowerCase()}`, 1);
+  const soloExplicitCues = chosen.some((p) => p.rating === "explicit" && p.key !== "cuckold_pov" && p.key !== "partner_pov")
+    ? pickFreshBlueprints(["explicit_positions"], 4, `v9exp:${disp.toLowerCase()}`, 2)
+    : [];
+  const partnerExplicitCues = chosen.some((p) => p.key === "cuckold_pov" || p.key === "partner_pov")
+    ? pickFreshBlueprints(["explicit_positions"], 3, `v9pov:${disp.toLowerCase()}`, 3).filter((b) => b.level === 3)
+    : [];
+  const freshCues = [...generalCues, ...soloExplicitCues, ...partnerExplicitCues]
     .map((b) => `  • [${b.name}] ${b.words}`)
     .join("\n");
 
@@ -547,7 +779,6 @@ export async function planAndQueueMasterPack(
   // 8×-GPU Machine-Speed Streaming Pool: run prompt planning + Gen-0/SAM3 cutouts across up to 8 characters in parallel,
   // and immediately queue each character's V9 rows straight to ComfyUI's multi-GPU router the moment her cutouts finish!
   const failed: string[] = [];
-  const runTs = Math.floor(Date.now() / 1000);
   const group = newGroup(`V9 Master Pack (${selected.length} sets${v4On ? " · V6" : ""})`);
   const b = useBatch.getState();
   b.set({ target: "image" });
@@ -578,9 +809,11 @@ export async function planAndQueueMasterPack(
             : prepareCutout(t.c, opts.faceOnlyCutout, hasFaceSegment),
         ]);
 
-        // V6: build 1-time pixel-aligned SAM 3-blanked bare-skin nude cutout directly on Gen-0 clothed cutout
+        // V6: build 1-time pixel-aligned SAM 3-blanked bare-skin nude cutout ONLY when at least one selected pack needs it
+        // (skipping on pure intro_chat / gfe_date_pov runs saves ~35% GPU time & eliminates UNET swapping!)
+        const needsNudeCutout = selected.some((p) => p.key !== "intro_chat" && p.key !== "gfe_date_pov");
         let nudeCutout: string | null = null;
-        if (v4On && !opts.faceOnlyCutout && hasGenEditV2 && autoNudeUnet) {
+        if (needsNudeCutout && v4On && !opts.faceOnlyCutout && hasGenEditV2 && autoNudeUnet) {
           onStep(`Building V6 bare-skin nude cutout (${num}/${targets.length}: ${disp})…`);
           const stripDesc = t.c.outfit?.trim() ? `${t.c.outfit.trim()}, plus any harness, gloves, tie, bra, panties, stockings, and accessories` : undefined;
           nudeCutout = await prepareInPlaceNudeCutout(clothedCutout, disp, slug, t.kind === "char" ? t.c.id : null, stripDesc, autoNudeUnet, hasSam3);
@@ -593,13 +826,15 @@ export async function planAndQueueMasterPack(
           const shots = plan[pack.key] ?? [];
           if (!shots.length) continue;
           setCount++;
-          const setKey = `${pack.tier}-${pack.setTag}-${runTs}`;
+          // Emit clean canonical set_key (e.g. "intro-images", "v9-cuckold", "v9-selfies") — studio_server.py bumps -r2 only if live
+          const setKey = pack.setTag;
           const packLoras = resolvedByPack.get(pack.key) ?? [];
           shots.forEach((shotPrompt, sIdx) => {
-            const keepClothedCosplay = pack.key === "cosplay_strip" && sIdx === 0;
-            const shotCutout = !keepClothedCosplay && nudeCutout ? nudeCutout : clothedCutout;
-            const isNudeOrLift = pack.rating === "explicit" && !keepClothedCosplay;
+            const keepClothed = pack.key === "intro_chat" || pack.key === "gfe_date_pov" || (pack.key === "cosplay_strip" && sIdx === 0);
+            const shotCutout = !keepClothed && nudeCutout ? nudeCutout : clothedCutout;
+            const isNudeOrLift = pack.rating === "explicit" && !keepClothed;
             const shotAutoNudeUnet = v4On && isNudeOrLift ? autoNudeUnet : undefined;
+            const shotRole = pack.shotRoles[sIdx] ?? pack.shotRoles[0];
             charRows.push({
               ...(t.kind === "char" ? { charId: t.c.id } : { noStar: true }),
               idea: `V9 ${pack.shortLabel} · ${sIdx + 1}/${shots.length}`,
@@ -608,7 +843,7 @@ export async function planAndQueueMasterPack(
               takes: 1,
               loras: packLoras,
               group,
-              ...(stageToSite ? { toSet: { title: pack.title, tier: pack.tier, rating: pack.rating, setKey } } : {}),
+              ...(stageToSite ? { toSet: { title: pack.title, tier: pack.tier, rating: pack.rating, setKey, tags: [...pack.seedTags], shotRole } } : {}),
               v9: {
                 packKey: pack.key,
                 packTag: pack.setTag,

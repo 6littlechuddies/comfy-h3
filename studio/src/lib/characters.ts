@@ -24,7 +24,7 @@ export const VIEWS = [
 ] as const;
 export type View = (typeof VIEWS)[number]["id"];
 
-export interface SiteItem extends FileRef { rating?: "sfw" | "suggestive" | "explicit"; caption?: string; duration?: number }
+export interface SiteItem extends FileRef { rating?: "sfw" | "suggestive" | "explicit"; caption?: string; duration?: number; tags?: string[]; shot_role?: string }
 export interface SiteSet { set_key: string; title: string; description: string; tier: "free" | "premium"; price?: number; rating: "sfw" | "suggestive" | "explicit"; items: SiteItem[] }
 /** Chat v4.1's own boxes. examples / voicePaid / voiceFree are in the site's "<START> / him: / Name:" format */
 export interface SiteChat {
@@ -348,7 +348,7 @@ export function addToSiteSet(
   title: string,
   tier: "free" | "premium",
   file: FileRef,
-  opts?: { setKey?: string; rating?: "sfw" | "suggestive" | "explicit" },
+  opts?: { setKey?: string; rating?: "sfw" | "suggestive" | "explicit"; tags?: string[]; shotRole?: string },
 ) {
   const st = useCharacters.getState();
   const c = st.list.find((x) => x.id === charId);
@@ -362,18 +362,30 @@ export function addToSiteSet(
     i = sets.length - 1;
   }
   if (sets[i].items.some((x) => x.filename === file.filename && x.subfolder === file.subfolder)) return;
-  sets[i] = { ...sets[i], items: [...sets[i].items, { ...file }] };
+  const item: SiteItem = {
+    ...file,
+    ...(opts?.rating ? { rating: opts.rating } : {}),
+    ...(opts?.tags?.length ? { tags: opts.tags } : {}),
+    ...(opts?.shotRole ? { shot_role: opts.shotRole } : {}),
+  };
+  sets[i] = { ...sets[i], items: [...sets[i].items, item] };
   st.save({ ...c, site: { ...c.site, sets } });
 }
 
-/** remove older sets whose set_key contains any of the given tags (e.g. "v9-selfies") before regenerating those exact packs */
+/** remove older sets whose set_key matches any of the given canonical tags (clean or timestamped) before regenerating those exact packs */
 export function replaceSiteSetsByTag(charId: string, setTags: string[]) {
   if (!setTags.length) return;
   const st = useCharacters.getState();
   const c = st.list.find((x) => x.id === charId);
   const existing = c?.site?.sets;
   if (!c || !existing?.length) return;
-  const next = existing.filter((s) => !setTags.some((tag) => (s.set_key || "").includes(`-${tag}-`) || (s.set_key || "").endsWith(`-${tag}`)));
+  const next = existing.filter((s) => {
+    const k = (s.set_key || "").toLowerCase();
+    return !setTags.some((raw) => {
+      const tag = raw.toLowerCase();
+      return k === tag || k.startsWith(`${tag}-`) || k.includes(`-${tag}-`) || k.endsWith(`-${tag}`);
+    });
+  });
   if (next.length !== existing.length) st.save({ ...c, site: { ...c.site, sets: next } });
 }
 

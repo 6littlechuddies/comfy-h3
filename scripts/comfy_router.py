@@ -92,6 +92,18 @@ LAST_PLAN = {"at": 0.0}
 RANK = {"writer": 0, "other": 1, "video": 2}
 
 
+def unet_of(graph: dict) -> str:
+    """Primary diffusion UNET/checkpoint name in a graph for warm-card affinity (avoids FinePorn <-> Krea2 thrashing)."""
+    for n in (graph or {}).values():
+        if not isinstance(n, dict): continue
+        ct = str(n.get("class_type", ""))
+        inp = n.get("inputs") or {}
+        if ct in ("UNETLoader", "CheckpointLoaderSimple", "DiffusionModelLoader"):
+            name = str(inp.get("unet_name") or inp.get("ckpt_name") or inp.get("model_name") or "").strip()
+            if name: return os.path.basename(name).lower()
+    return ""
+
+
 def kind_of(graph: dict) -> str:
     types = {str((n or {}).get("class_type", "")) for n in (graph or {}).values()}
     if any(t.startswith(("MiniMaxH3", "H3Relay")) for t in types): return "video"
@@ -109,21 +121,21 @@ def planning_now() -> bool:
         or any(h["kind"] == "writer" for h in held)
 
 
-warm: dict[int, str] = {}  # card → the kind of job it ran last (that model is still loaded on it)
+warm: dict[int, str] = {}       # card → the kind of job it ran last (that model is still loaded on it)
+warm_unet: dict[int, str] = {}  # card → last UNET basename loaded (keeps FinePorn_V_fp8 & Krea2 Turbo on separate warm cards)
 
 
-def free_card(kind: str):
+def free_card(kind: str, unet: str = ""):
     """the card this job should start on right now, or None (it waits in the line). Among the free cards, one that last
-    ran the same kind goes first: its model is still loaded, so the job starts at once — a plan sent to a card that just
-    made a video unloads the video model for the 19 GB writer, and the next video there loads it again (half a minute
-    each way). Plans that do have to spill over take the cards next to the writer's; videos fill from the other end."""
+    ran the same kind (and exact UNET checkpoint when applicable) goes first so model weights stay hot in VRAM."""
     w = writer_card()
     idle = [i for i in range(len(BACKENDS)) if up(i) and load(i) == 0]
     if not idle: return None
-    if w is None: return min(idle, key=lambda i: (warm.get(i) not in (kind, None), i))
+    unet_miss = lambda i: bool(unet) and warm_unet.get(i) not in (unet, None, "")
+    if w is None: return min(idle, key=lambda i: (warm.get(i) not in (kind, None), unet_miss(i), i))
     if kind == "writer": return w if w in idle else min(idle, key=lambda i: (warm.get(i) != "writer", -i))
     others = [i for i in idle if i != w]
-    if others: return min(others, key=lambda i: (warm.get(i) == "writer", warm.get(i) not in (kind, None), i))
+    if others: return min(others, key=lambda i: (warm.get(i) == "writer", warm.get(i) not in (kind, None), unet_miss(i), i))
     # only the writer's card is free
     if kind == "video" and (MODE["keep_writer"] or planning_now()): return None
     if kind == "other" and MODE["keep_writer"]: return None
@@ -229,7 +241,10 @@ async def _send_held(j: dict, target: int):
         sending.pop(j["pid"], None)
     if st == 200:
         owner[j["pid"]] = target
-        if target >= 0: busy[target].add(j["pid"]); warm[target] = j["kind"]
+        if target >= 0:
+            busy[target].add(j["pid"])
+            warm[target] = j["kind"]
+            if j.get("unet"): warm_unet[target] = j["unet"]
         if j["ray"]: ray_pid.update(id=j["pid"], at=time.time(), client=j["client_id"])
     else:
         # the Studio already has its id: say it failed the way ComfyUI says it, over the live connection
@@ -265,7 +280,7 @@ async def _dispatch_held():
                 break
             # a split video is waiting for every card: only writing still starts (it's quick), the rest waits behind it
             if ray_waiting and j["kind"] != "writer": continue
-            t = free_card(j["kind"])
+            t = free_card(j["kind"], j.get("unet", ""))
             if t is None: continue
             await _send_held(j, t); moved = True
             break
@@ -281,21 +296,24 @@ async def prompt(req):
     if ray and RAY_STATE["broken"]:
         return web.json_response({"error": {"type": "RaylightOff", "message": f"Splitting videos across cards is off for this rental ({RAY_STATE['broken']}) — make it again, it runs on one card"}, "node_errors": {}}, status=400)
     kind = kind_of(body["prompt"]); kinds[pid] = kind
+    unet = unet_of(body["prompt"])
     if kind == "writer": LAST_PLAN["at"] = time.time()
     front = bool(body.pop("front", False))
     async with DISPATCH:
         # a free card and nobody ahead of it: straight there (ComfyUI checks the job and answers, as it always did)
         ahead = any(RANK.get(h["kind"], 1) <= RANK.get(kind, 1) or h["ray"] for h in held)
-        t = None if (ray or ray_pid["id"] or ahead) else free_card(kind)
+        t = None if (ray or ray_pid["id"] or ahead) else free_card(kind, unet)
         if t is not None:
             try:
                 st, d = await send(t, body)
-                if st == 200: owner[pid] = t; busy[t].add(pid); warm[t] = kind
+                if st == 200:
+                    owner[pid] = t; busy[t].add(pid); warm[t] = kind
+                    if unet: warm_unet[t] = unet
                 return web.json_response(d, status=st)
             except Exception as e:  # noqa: BLE001  (that card is restarting: the job waits in the line for a card that answers)
                 log(f"!! card {t} didn't take job {pid[:8]} ({type(e).__name__}) — it waits in the line")
                 up_at[t] = time.time() - 3600  # treat it as down until its /queue answers again
-        held.append({"pid": pid, "body": body, "client_id": body.get("client_id"), "ray": ray, "number": number["n"], "kind": kind, "front": front})
+        held.append({"pid": pid, "body": body, "client_id": body.get("client_id"), "ray": ray, "number": number["n"], "kind": kind, "unet": unet, "front": front})
     await dispatch_held()
     return web.json_response({"prompt_id": pid, "number": number["n"], "node_errors": {}})
 
