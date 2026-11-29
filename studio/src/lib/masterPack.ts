@@ -82,9 +82,9 @@ export const MASTER_PACKS: MasterPackSpec[] = [
     loras: [[LORA_SNAP_V2, 0.50]],
     shotRoles: ["selfie_casual", "selfie_casual", "selfie_casual", "gfe_date_candid"],
     seedTags: ["selfie", "casual"],
-    hint: "Free · SFW/Flirty · 4 crisp modern-iPhone chat-opener candids grounded strictly in HER own subculture & world (2× DesireX + 2× Krea2 SnapV2/HotShot; opens UrGF Intro Picker)",
+    hint: "Free · SFW/Flirty · 4 crisp modern-iPhone chat-opener candids grounded strictly in HER own subculture & world (v4.1: 1× DesireX + 3× Krea2 SnapV2/HotShot; opens UrGF Intro Picker)",
     promptSpec:
-      "intro_chat (4 magnetic modern iPhone 15 camera-roll chat-opener candids grounded strictly in HER specific subculture, job, city, and aesthetic — ZERO generic beige bedrooms or matching lamps! Goth/alt girls get moody dark spaces with posters/candles/black bedding; coastal/fitness girls get sunlit airy spaces; city/job girls get 4 distinct spots from HER real life; keep breasts/nipples opaquely covered so every shot passes SFW intro checks, empty hands on front-camera shots, phone ONLY in a mirror selfie, accurate neutral white balance with zero Polaroid/vintage tint!):\n" +
+      "intro_chat (4 magnetic modern iPhone 15 camera-roll chat-opener candids grounded strictly in HER specific subculture, job, city, and aesthetic — ZERO generic beige bedrooms or matching lamps! Goth/alt girls get moody dark spaces with posters/candles/black bedding; coastal/fitness girls get sunlit airy spaces; city/job girls get 4 distinct spots from HER real life; keep her upper torso fully dressed in solid opaque everyday fabric for SFW intro checks, empty hands on front-camera shots, phone ONLY in a mirror selfie, accurate neutral white balance with zero Polaroid/vintage tint!):\n" +
       "- i1: Close-in upfront eye-level candid leaning lightly forward on her forearms in HER signature real-world spot, captivating direct eye contact and amused half-smile.\n" +
       "- i2: Authentic arm's-length slightly high-angle front-camera modern iPhone selfie in a different spot from her world, teasing half-smile looking up through her lashes (empty hands, natural selfie perspective).\n" +
       "- i3: Candid casual mirror selfie in her own space holding her smartphone naturally near chest height with relaxed hip tilt and authentic everyday charm.\n" +
@@ -517,7 +517,6 @@ export async function stageUrGFAnimateStill(entry: UrGFAnimateEntry): Promise<Fi
 }
 
 const HOURGLASS_FOCUS = new Set(["dani", "katie", "rosie", "claire"]);
-const KNOWN_FACE_HAND = new Set(["roxie", "jax"]);
 
 /** best source reference picture for a character (works for both new uploads and linked UrGF characters) */
 export function masterPackRef(c: Character): FileRef | null {
@@ -693,7 +692,8 @@ async function prepareCutoutFromInput(
   faceMode: boolean,
   hasFaceSegment: boolean,
 ): Promise<string> {
-  const useFace = hasFaceSegment && (faceMode || KNOWN_FACE_HAND.has(label.trim().toLowerCase()));
+  // Always preserve full-body BiRefNet cutouts unless explicit faceMode is requested (never crop Roxie/Jax head-only!)
+  const useFace = hasFaceSegment && faceMode;
   try {
     const g = buildMasterPackCutout(inputName, `studio/_work/v9_cutout_${slug}`, useFace ? "face" : "birefnet");
     const job = await useJobs.getState().run("batch", `V9 cutout · ${label}`, g, "cutout:v9", { quiet: true, front: true, noTray: true, no4k: true, project });
@@ -818,9 +818,11 @@ export async function planAndQueueMasterPack(
   const desireXUnet = pickInstalledUnet([DESIREX_UNET], installedUnets);
   const polishRealismLoras = resolvePackLoras([[LORA_REALISM, 0.35]], installedLoras);
   const introDesireLoras = resolvePackLoras([[LORA_SNAP_V2, 0.35]], installedLoras);
+  const introSelfieLoras = resolvePackLoras([[LORA_HOTSHOT, 0.45], [LORA_SNAP_V2, 0.40]], installedLoras);
   const introSnapRawLoras = resolvePackLoras([[LORA_SNAP_V2, 0.55], [LORA_SKIN_RAW, 0.25]], installedLoras);
   const introHotShotLoras = resolvePackLoras([[LORA_HOTSHOT, 0.50], [LORA_SNAP_V2, 0.30]], installedLoras);
   const introPolishDesire = resolvePackLoras([[LORA_SNAP_V2, 0.45]], installedLoras);
+  const introPolishSelfie = resolvePackLoras([[LORA_HOTSHOT, 0.30], [LORA_SNAP_V2, 0.30]], installedLoras);
   const introPolishSnap = resolvePackLoras([[LORA_SNAP_V2, 0.40]], installedLoras);
   const introPolishHot = resolvePackLoras([[LORA_HOTSHOT, 0.35], [LORA_SNAP_V2, 0.25]], installedLoras);
   const pawgInstalled = resolvePackLoras([[LORA_PAWG, 0.36]], installedLoras);
@@ -896,19 +898,20 @@ export async function planAndQueueMasterPack(
             const isNudeOrLift = pack.rating === "explicit" && !keepClothed;
             const shotAutoNudeUnet = v4On && isNudeOrLift ? autoNudeUnet : undefined;
             const shotRole = pack.shotRoles[sIdx] ?? pack.shotRoles[0];
-            // Proven v4 modern-iPhone intro mix: 2× DesireX (rb=1.28) + SnapV2 -> Krea2 P2, 2× Krea2 (rb=1.45) + SnapV2/HotShot
+            // Proven v4.1 zero-slip modern-iPhone intro mix: Shot 0 DesireX (rb=1.32) + SnapV2 -> Krea2 P2,
+            // Shot 1 Krea2 (rb=1.38) + HotShot/SnapV2 (zero cleavage slips), Shots 2-3 Krea2 (rb=1.45) + SnapV2/HotShot
             const isIntro = pack.key === "intro_chat";
-            const useIntroDesire = isIntro && sIdx < 2 && !!desireXUnet;
+            const useIntroDesire = isIntro && sIdx === 0 && !!desireXUnet;
             const shotLoras = isIntro
-              ? [...(useIntroDesire ? introDesireLoras : sIdx === 2 ? introSnapRawLoras : introHotShotLoras), ...charPawgLoras]
+              ? [...(useIntroDesire ? introDesireLoras : sIdx === 1 ? introSelfieLoras : sIdx === 2 ? introSnapRawLoras : introHotShotLoras), ...charPawgLoras]
               : [...packLoras, ...(isNudeOrLift ? [] : charPawgLoras)];
             const shotRefBoost = isIntro
-              ? (useIntroDesire ? 1.28 : 1.45)
+              ? (useIntroDesire ? 1.32 : sIdx === 1 ? 1.38 : 1.45)
               : (v4On && hasSam3 ? 1.28 : pack.refBoost);
             const shotPolishLoras = isNudeOrLift
               ? []
               : isIntro
-                ? (useIntroDesire ? introPolishDesire : sIdx === 2 ? introPolishSnap : introPolishHot)
+                ? (useIntroDesire ? introPolishDesire : sIdx === 1 ? introPolishSelfie : sIdx === 2 ? introPolishSnap : introPolishHot)
                 : polishRealismLoras;
             charRows.push({
               ...(t.kind === "char" ? { charId: t.c.id } : { noStar: true }),
