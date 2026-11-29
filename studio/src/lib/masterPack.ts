@@ -869,7 +869,8 @@ export async function planAndQueueMasterPack(
         let nudeCutout: string | null = null;
         if (needsNudeCutout && v4On && !opts.faceOnlyCutout && hasGenEditV2 && autoNudeUnet) {
           onStep(`Building V6 bare-skin nude cutout (${num}/${targets.length}: ${disp})…`);
-          const stripDesc = t.c.outfit?.trim() ? `${t.c.outfit.trim()}, plus any harness, gloves, tie, bra, panties, stockings, and accessories` : undefined;
+          // Never name "gloves" inside a zero-negative cutout prompt (leaks white gloves onto her hands!)
+          const stripDesc = t.c.outfit?.trim() ? t.c.outfit.trim() : undefined;
           nudeCutout = await prepareInPlaceNudeCutout(clothedCutout, disp, slug, t.kind === "char" ? t.c.id : null, stripDesc, autoNudeUnet, hasSam3);
         }
 
