@@ -3318,12 +3318,23 @@ async def _rclone(*args: str, timeout: int = 1800) -> tuple[int, str]:
 async def _proton_setup() -> None:
     """write the rclone remote once per rental (passwords obscured); rclone keeps the login it gets in this file, so later
     copies don't log in again"""
-    if os.path.isfile(PROTON_CONF): return
+    if os.path.isfile(PROTON_CONF):
+        if _gdrive_token():
+            try:
+                txt = open(PROTON_CONF).read()
+                if "chunk_size" not in txt:
+                    with open(PROTON_CONF, "a") as fh:
+                        fh.write("\nchunk_size = 128M\nupload_cutoff = 128M\n")
+            except OSError:
+                pass
+        return
     os.makedirs(os.path.dirname(PROTON_CONF), exist_ok=True)
     if _gdrive_token():  # Google Drive (the remote keeps the name "proton" so every path stays the same)
         # your own Google client (GDRIVE_CLIENT_ID / GDRIVE_CLIENT_SECRET): rclone's shared one is being retired by Google.
         # The token must have been made with the same client (Connect Google Drive.bat passes them to rclone authorize).
         own = [x for kv in (("client_id", _drive_key("GDRIVE_CLIENT_ID")), ("client_secret", _drive_key("GDRIVE_CLIENT_SECRET"))) if kv[1] for x in kv]
+        # 128M upload chunks cut a 600 MB export from ~76 rate-limited 8M API calls down to 5 calls (~30-60s vs 30m timeout)
+        chunk_opts = ["chunk_size", "128M", "upload_cutoff", "128M"]
         # A token only refreshes with the client it was made with. Which one that was is easy to get wrong (Connect Google
         # Drive.bat run once without the client, once with it; an old token pasted along with the new one), so every sign-in
         # in GDRIVE_TOKEN is tried with your client and then with rclone's own, and the first pair Google accepts is kept.
@@ -3332,7 +3343,7 @@ async def _proton_setup() -> None:
         for i, tok, cl in tries:
             try: os.remove(PROTON_CONF)
             except OSError: pass
-            rc, out = await _rclone("config", "create", "proton", "drive", "scope", "drive", *cl, "token", tok, "--non-interactive", timeout=120)
+            rc, out = await _rclone("config", "create", "proton", "drive", "scope", "drive", *chunk_opts, *cl, "token", tok, "--non-interactive", timeout=120)
             if rc != 0: last = out.replace(tok, "•••"); continue
             DRIVE_HOW["own"] = bool(cl)
             if len(tries) == 1: DRIVE_HOW["how"] = "sign-in 1, " + ("your client" if cl else "rclone's client"); return
@@ -3907,7 +3918,8 @@ async def proton_sync(full: bool = False, force: bool = False) -> None:
             stamp = last_change()
             path, name = await asyncio.to_thread(_build_export, set(), False)
             try:
-                rc, out = await _rclone("copyto", path, f"proton:{folder}/exports/{name}", "--retries", "3", timeout=1800)
+                chunk_args = ["--drive-chunk-size", "128M", "--drive-upload-cutoff", "128M"] if _gdrive_token() else []
+                rc, out = await _rclone("copyto", path, f"proton:{folder}/exports/{name}", *chunk_args, "--retries", "3", timeout=1800)
                 if rc == 0: PROTON["sent_change"] = stamp
                 else: _drive_signin_bad(out); err = ("YOUR DRIVE IS FULL — " if _full(out) else _why_drive(out)) + "saving your characters and settings failed: " + _redact(out)[-400:]
             finally:
@@ -4985,12 +4997,13 @@ async def _update_lazy_bundles(folder: str, force: bool = False) -> dict:
         return sum(1 for _, _, fs in os.walk(CLOUD_THUMB_DIR) for fn in fs if fn.endswith(".webp"))
     tn = await asyncio.to_thread(count_thumbs)
     need_thumbs = tn > 0 and (force or not rfiles.get("thumbs.tar") or (tn - RESULTS_BUNDLE.get("thumbs", 0)) >= 15)
+    chunk_args = ["--drive-chunk-size", "128M", "--drive-upload-cutoff", "128M"] if _gdrive_token() else []
     if need_thumbs:
         tmp_th = os.path.join(WORK, f"thumbs-bundle-{uuid.uuid4().hex[:8]}.tar")
         try:
             packed = await asyncio.to_thread(_pack_thumbs_tar, CLOUD_THUMB_DIR, tmp_th)
             if packed > 0:
-                rc_t, _ = await _rclone("copyto", tmp_th, f"proton:{folder}/thumbs.tar", "--retries", "2", timeout=900)
+                rc_t, _ = await _rclone("copyto", tmp_th, f"proton:{folder}/thumbs.tar", *chunk_args, "--retries", "2", timeout=900)
                 if rc_t == 0:
                     RESULTS_BUNDLE["thumbs"] = packed
                     out["thumbs_uploaded"] = packed
@@ -5006,7 +5019,7 @@ async def _update_lazy_bundles(folder: str, force: bool = False) -> dict:
             rpacked = await asyncio.to_thread(_pack_recent_tar, src, tmp_rec, rdays, rmb)
             need_rec = rpacked > 0 and (force or not rfiles.get("recent.tar") or abs(rpacked - RESULTS_BUNDLE.get("recent", 0)) >= 5)
             if need_rec:
-                rc_r, _ = await _rclone("copyto", tmp_rec, f"proton:{folder}/recent.tar", "--retries", "2", timeout=900)
+                rc_r, _ = await _rclone("copyto", tmp_rec, f"proton:{folder}/recent.tar", *chunk_args, "--retries", "2", timeout=900)
                 if rc_r == 0:
                     RESULTS_BUNDLE["recent"] = rpacked
                     out["recent_uploaded"] = rpacked
@@ -9493,7 +9506,7 @@ def _wave_maybe_compile(g: dict, model_ref: list, nid: str, env: dict, use_compi
 
 
 def _wave_is_compile_error(msg: str) -> bool:
-    return bool(re.search(r"torchcompile|inductor|triton|dynamo|compile", msg or "", re.I))
+    return bool(re.search(r"torchcompile|inductor|triton|dynamo|compile|fake tensor|plain tuple|castbiasweights|symbolic", msg or "", re.I))
 
 
 async def _wave_queue_and_wait(
