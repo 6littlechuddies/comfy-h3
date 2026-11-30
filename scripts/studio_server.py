@@ -6973,11 +6973,21 @@ async def _bg_fetch(job: dict, url: str, release, now: bool = False, sem=None):
         release()
 
 
+def _wave_civitai_priority_rank(rel: str) -> int:
+    """Download active Wave checkpoints & LoRAs first on fresh rentals before older/unused library files."""
+    base = os.path.basename(str(rel or "").replace("\\", "/")).lower()
+    if base in ("fineporn_v_fp8.safetensors", "bss_desirex2_int8_convrot.safetensors"):
+        return 0
+    if base in {os.path.basename(v).lower() for v in _WAVE_LORAS.values()}:
+        return 1
+    return 2
+
+
 def _fetch_missing_models(reg: dict, now: bool = False):
     """your own checkpoints from an imported checkpoint: downloaded again in the background — once each, however many
     times a restore or an import asks. Pass now=True for explicit user Retry/Download clicks."""
     started, skipped = [], []
-    for rel, info in reg.items():
+    for rel, info in sorted(reg.items(), key=lambda kv: (_wave_civitai_priority_rank(kv[0]), kv[0].lower())):
         vid = info.get("version_id")
         if not vid or os.path.isfile(os.path.join(MODELS, info.get("folder", "diffusion_models"), rel)):
             skipped.append(rel); continue
@@ -6996,7 +7006,7 @@ def _fetch_missing_models(reg: dict, now: bool = False):
 
 def _fetch_missing_loras(reg: dict, now: bool = False):
     """LoRAs from an imported checkpoint that aren't on this rental yet: download them in the background"""
-    for rel, info in reg.items():
+    for rel, info in sorted(reg.items(), key=lambda kv: (_wave_civitai_priority_rank(kv[0]), kv[0].lower())):
         if os.path.isfile(os.path.join(LORAS, rel)) or rel in _FETCHING: continue
         _FETCHING.add(rel)
         vid = info.get("version_id")
@@ -9147,10 +9157,10 @@ def _wave_detect_gpus() -> int:
 
 def _wave_chunk_size(gpus: int) -> int:
     """Rolling chunk size for the stage-batched wave engine.
-    On 1-3 GPUs, batch 2x GPUs (capped at 6) to amortize model swaps; on 4+ GPUs (e.g. 8x 5090),
-    match exact GPU count so every stage barrier (cutouts, krea2_turbo, FinePorn, SAM 3) keeps 100% of GPUs busy."""
+    Batch 2x GPUs (up to 16 chars on 8x GPUs) so every stage barrier keeps 100% of GPUs busy
+    while cutting 13 GB UNET reload swaps (FinePorn <-> Krea2 <-> SAM3) in half with zero quality change."""
     g = max(1, int(gpus or 1))
-    return max(2, g) if g >= 4 else max(1, min(6, g * 2))
+    return min(16, max(2, g * 2))
 
 
 def _wave_resolve_asset(want: str, installed: dict[str, str]) -> str | None:

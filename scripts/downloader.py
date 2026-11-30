@@ -315,6 +315,14 @@ def parse() -> list[dict]:
     except Exception as e:  # noqa: BLE001
         log("couldn't read your models:", e)
     if lib["files"]:
+        _WAVE_FIRST_MODELS = {
+            "fineporn_v_fp8.safetensors", "bss_desirex2_int8_convrot.safetensors",
+            "realcumk4.safetensors", "wetness_krea2_loraholic.safetensors", "snofs_krea_v1_5.safetensors",
+            "emotions_v1.safetensors", "thelook-krea2turbo.safetensors", "pawgk2.2.safetensors",
+            "cowgirl_position_krea2.safetensors", "nsfw_helper_slider_loraholic.safetensors",
+            "realisticsnapshotkrea2v2.safetensors", "hotshotkreaselfie_v1.safetensors", "realistic_nudes_krea2_v2.safetensors",
+        }
+        lib["files"].sort(key=lambda fl: (0 if fl["name"].lower() in _WAVE_FIRST_MODELS else 1, fl["name"].lower()))
         groups.insert(groups.index(first) + 1 if first in groups else 0, lib)
     # EXTRA_MODELS from the template:  folder|url|filename, folder|url, ...
     extra = os.environ.get("EXTRA_MODELS", "").strip()
