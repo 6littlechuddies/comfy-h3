@@ -11444,9 +11444,11 @@ async def qa_queue_sync_urgf(_req):
         if not char_name or not set_key:
             continue
         note = str(entry.get("review_note") or "").strip()
-        regen_items = entry.get("regen_items") or []
-        slots = [int(it["index"]) for it in regen_items if isinstance(it, dict) and str(it.get("index", "")).isdigit()]
+        regen_items = entry.get("flagged_items") or entry.get("regen_items") or []
+        slots = [int(it["index"]) for it in regen_items if isinstance(it, dict) and str(it.get("index", "")).isdigit() and int(it["index"]) > 0]
         item_notes = [str(it.get("regen_note") or "").strip() for it in regen_items if isinstance(it, dict) and it.get("regen_note")]
+        dropped = entry.get("dropped_items") or []
+        drop_reasons = [str(d.get("reason") or "").strip() for d in dropped if isinstance(d, dict) and d.get("reason")]
         reason = "; ".join([x for x in [note, *item_notes] if x]) or "Flagged needs_regen in UrGF /review"
         incoming.append({
             "char_name": char_name,
@@ -11454,7 +11456,7 @@ async def qa_queue_sync_urgf(_req):
             "set_id": entry.get("set_id"),
             "slots": slots,
             "reason": reason,
-            "defects": [str(r) for r in (entry.get("dropped_reasons") or []) if r],
+            "defects": sorted({*drop_reasons, *(str(r) for r in (entry.get("dropped_reasons") or []) if r)}),
             "source": "urgf_review",
         })
     async with _qa_lock():
