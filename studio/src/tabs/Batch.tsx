@@ -1,4 +1,6 @@
 import { LiveBatchPanel } from "../components/LiveBatch";
+import { WaveLauncherDrawer, WaveTopBar, WaveWorkspace, useWaveLauncher } from "../components/WaveLauncher";
+import { BUILTIN_WAVES } from "../lib/waves";
 import { useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { addGroups, clearWaiting, removeDuplicates, undoGroup, DEFAULT_REC, FRAMES, picturesToWrite, postCharacter, queueAll, rowProblem, useBatch, writePicturePrompts, writePrompts, type RecreatePrefs, type Row } from "../lib/batch";
@@ -38,8 +40,15 @@ export default function BatchTab() {
   const setCompact = (v: boolean) => { setCompactS(v); try { localStorage.setItem("h3.batch.compact", v ? "1" : "0"); } catch { /* */ } };
   const video = b.target === "video";
   // Pictures: one way at a time, so the sidebar only shows what that way uses
-  const [way, setWay] = useState<"recreate" | "swap" | "plan" | "recipes" | "cosplay" | "poses" | "live">(() => { try { return (localStorage.getItem("h3.batch.way") as "recreate") || "recreate"; } catch { return "recreate"; } });
+  const [way, setWay] = useState<"recreate" | "swap" | "plan" | "recipes" | "cosplay" | "poses" | "live" | "waves">(() => { try { return (localStorage.getItem("h3.batch.way") as "recreate") || "recreate"; } catch { return "recreate"; } });
   const pickWay = (v: typeof way) => { setWay(v); try { localStorage.setItem("h3.batch.way", v); } catch { /* */ } if (v === "swap") useBatch.getState().set({ take: useBatch.getState().take === "face" || useBatch.getState().take === "person" ? useBatch.getState().take : "swap" }); };
+  const openWave = (waveId?: string) => {
+    if (waveId) {
+      const p = BUILTIN_WAVES.find((x) => x.id === waveId);
+      if (p) useWaveLauncher.getState().selectPreset(p, chars);
+    }
+    pickWay("waves");
+  };
 
   useHandoffInto("batch", (items) => items.forEach(({ media }) => useBatch.getState().add({ imitate: media })));
   const addFiles = async (fs: FileList | null) => {
@@ -98,14 +107,14 @@ export default function BatchTab() {
   );
 
   return (
-    <Workspace needs={video ? "video" : "edit"} tab="batch" title="Batch" sub="many at once, runs while you're away" bar={bar}
+    <Workspace needs={video ? "video" : "edit"} tab="batch" title="Batch" sub="many at once, runs while you're away" bar={!video && way === "waves" ? <WaveTopBar /> : bar}
       drawer={<>
         <Seg label="Make" value={b.target} onChange={(v) => b.set({ target: v })} options={[{ value: "video", label: "Videos" }, { value: "image", label: "Pictures" }]} />
-        {!video && <Seg wrap label="How" value={way} onChange={pickWay} options={[{ value: "recreate", label: "Recreate" }, { value: "swap", label: "Swap in" }, { value: "plan", label: "Plan" }, { value: "recipes", label: "Recipes" }, { value: "cosplay", label: "Cosplay" }, { value: "poses", label: "Poses" }, { value: "live", label: "Live packs" }]} />}
+        {!video && <Seg wrap label="How" value={way} onChange={pickWay} options={[{ value: "recreate", label: "Recreate" }, { value: "swap", label: "Swap in" }, { value: "plan", label: "Plan" }, { value: "recipes", label: "Recipes" }, { value: "cosplay", label: "Cosplay" }, { value: "poses", label: "Poses" }, { value: "live", label: "Live packs" }, { value: "waves", label: "Waves" }]} />}
         {/* only what the chosen way uses: the prompt writer and the Star belong to videos and planned sets */}
         {(video || way === "plan" || way === "cosplay") && <WriterChoice />}
-        {!video && <BatchCheckpoint />}
-        {!video && <BatchKreaControls />}
+        {!video && way !== "waves" && <BatchCheckpoint />}
+        {!video && way !== "waves" && <BatchKreaControls />}
         {!video && way === "cosplay" && <CosplayOptions />}
         {(video || way === "plan") && <label className="flex flex-col gap-1.5"><span className="lbl">Star (optional)</span>
           <DropSelect value={b.characterId ?? ""} onChange={(e) => b.set({ characterId: e.target.value || null })} className="inset h-10 border px-2.5 text-[13.5px] focus:border-accent focus:outline-none">
@@ -137,11 +146,15 @@ export default function BatchTab() {
         {!video && way === "recipes" && <RecipePanel />}
         {!video && way === "poses" && <PosesPanel />}
         {!video && way === "live" && <LiveBatchPanel />}
-        {!video && way === "plan" && <ContentPlan />}
+        {!video && way === "waves" && <WaveLauncherDrawer />}
+        {!video && way === "plan" && <ContentPlan onOpenWave={openWave} />}
         {!video && way === "plan" && <p className="text-[12px] leading-relaxed text-dim">Rows with just words are made in Create's style with its LoRAs.</p>}
         <details className="border-t border-line pt-3 text-[13px]"><summary className="cursor-pointer text-muted hover:text-ink">Phone alerts</summary><div className="mt-2"><PhoneAlerts /></div></details>
       </>}>
       <div className="flex flex-col gap-2.5 pt-1">
+        {!video && way === "waves" ? (
+          <WaveWorkspace />
+        ) : (<>
         {!video && way === "cosplay" && <CosplayList />}
         <RowTools />
         <ChangeAll />
@@ -158,6 +171,7 @@ export default function BatchTab() {
         </button>
         {b.rows.some((r) => r.status === "queued") && <button onClick={b.clearDone} className="self-start text-[12px] text-muted hover:text-ink">Clear queued rows</button>}
         <div className="mt-4"><Feed tab="batch" allProjects empty={<span>Nothing made from the batch yet — press Queue above.</span>} /></div>
+        </>)}
       </div>
     </Workspace>
   );

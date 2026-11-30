@@ -304,6 +304,15 @@ loadState<Character[]>("characters").then((l) => {
   useCharacters.setState({ list, loaded: true, sel: list.some((x) => x.id === last) ? last : null });
 });
 
+/** pull the latest characters.json from the server (e.g. after a server-side Wave saves new site sets) */
+export async function reloadCharacters(): Promise<void> {
+  clearTimeout(timer);
+  const l = await loadState<Character[]>("characters").catch(() => null);
+  if (!Array.isArray(l)) return;
+  const list = settleTrainSets(withAge(l));
+  useCharacters.setState((s) => ({ list, loaded: true, sel: s.sel && list.some((x) => x.id === s.sel) ? s.sel : s.sel }));
+}
+
 /** download every character (or some) with all their pictures as one .zip — keep it, or drag it into any rental */
 export function exportCharacters(ids?: string[]) {
   const a = document.createElement("a");

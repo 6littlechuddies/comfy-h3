@@ -8,7 +8,7 @@
   GET     /studio-api/finish/<id>    job progress + result
   GET     /studio-api/cost           what this rental has cost so far (via the Vast API)
 """
-import asyncio, hashlib, html, json, os, re, shutil, subprocess, tarfile, time, uuid
+import asyncio, hashlib, html, json, os, random, re, shutil, subprocess, tarfile, time, uuid
 import aiohttp
 from urllib.parse import urlparse, quote, unquote
 from aiohttp import web
@@ -97,7 +97,7 @@ async def get_state(req):
 # when a machine happened to upload. A machine that restored an old copy uploads it with the old time, so it never wins.
 STAMP_FILE = os.path.join(STATE, "last_change.txt")
 WORK_STATE = {"characters", "scenes", "presets", "scene_presets", "lora_sets", "my_recipes", "settings", "styles", "loras", "models", "pose_blueprints",
-              "prefs", "edit_chats", "favorites", "inspo", "wordbank", "site_addr", "site_media", "speed", "plans", "chat_tests"}
+              "prefs", "edit_chats", "favorites", "inspo", "wordbank", "site_addr", "site_media", "speed", "plans", "chat_tests", "wave_presets"}
 
 
 def last_change() -> float:
@@ -5884,7 +5884,7 @@ def _import_extras(z, refused_ids: set | None = None, tick=None, pictures: bool 
     if isinstance(sc, list) and sc:
         have = _state_json("scenes", []) or []
         got["scenes"] = _merge_list(have, sc); _state_write("scenes", have)
-    for name in ("presets", "scene_presets", "lora_sets", "my_recipes", "favorites", "styles", "plans"):
+    for name in ("presets", "scene_presets", "lora_sets", "my_recipes", "favorites", "styles", "plans", "wave_presets"):
         d = rd(f"{name}.json") if f"{name}.json" in names else None
         if d is None: continue
         cur = _state_json(name)
@@ -7985,6 +7985,1055 @@ async def comfy_proxy(req):
         return web.Response(status=502, text="ComfyUI isn't running — open the ComfyUI app first, then reload this page.")
 
 
+# ------------------------------------------------------------------ manual wave launcher (Wave A / B / C / Custom bulk runner)
+WAVE_RUNS: dict[str, dict] = {}
+_WAVE_CHAR_LOCK: asyncio.Lock | None = None
+_WAVE_META_LOCK: asyncio.Lock | None = None
+
+_WAVE_KREA_UNET = "krea2_turbo_fp8_scaled.safetensors"
+_WAVE_FINEPORN_UNET = "civitai/FinePorn_V_fp8.safetensors"
+_WAVE_DESIREX_UNET = "civitai/BSS_DesireX2_INT8_ConvRot.safetensors"
+_WAVE_KREA_CLIP = "qwen3VL4BAbliteratedComfyui_v10_full_fp8.safetensors"
+_WAVE_KREA_VAE = "qwen_image_vae.safetensors"
+_WAVE_ID_V2 = "Krea2/krea2_identity_edit_v2.safetensors"
+_WAVE_GEN_V2 = "Krea2/krea2_general_edit_v2.safetensors"
+_WAVE_SAM3_CKPT = "sam3.1_multiplex_fp16.safetensors"
+
+_WAVE_LORAS = {
+    "snap_v2": "civitai/RealisticSnapshotKrea2V2.safetensors",
+    "hotshot": "civitai/hotShotKreaSelfie_v1.safetensors",
+    "nude": "civitai/realistic_nudes_krea2_v2.safetensors",
+    "wet": "civitai/wetness_krea2_loraholic.safetensors",
+    "pawg22": "civitai/PAWGK2.2.safetensors",
+    "snofs": "civitai/snofs_krea_v1_5.safetensors",
+    "cum": "civitai/realcumk4.safetensors",
+    "cowgirl": "civitai/Cowgirl_Position_Krea2.safetensors",
+    "nsfw_helper": "civitai/nsfw_helper_slider_loraholic.safetensors",
+    "look": "civitai/TheLook-Krea2Turbo.safetensors",
+    "emo": "civitai/Emotions_V1.safetensors",
+}
+
+_WAVE_MINOR_RE = re.compile(
+    r"\b(?:underage|preteen|pre-teen|child|children|toddler|infant|baby|loli|lolita|shota|kid|kids|"
+    r"schoolgirl|schoolboy|high\s*school(?:er)?|middle\s*school|elementary\s*school|junior\s*high|"
+    r"minor|minors|teenager|barely\s*legal|1[0-7]\s*(?:yo|y/o|years?\s*old))\b",
+    re.I,
+)
+
+_WAVE_DOMMY_HOURGLASS = {
+    "alcine", "tsuna", "rangi", "cantara", "eve", "kafra", "flory", "nox",
+    "oleane", "albado", "arle", "makia", "makime", "makina", "satsu", "mavi",
+    "nicolette", "namiko", "eulia", "felicity", "marla",
+}
+_WAVE_SLIM_THICK = {
+    "janey", "tiva", "bernie", "mika", "harleen", "ahry", "bulme", "ori",
+    "sylke", "elektre", "larissa", "jillian", "kaisa", "camila", "lumi", "lupe", "rin", "raven",
+}
+_WAVE_ATHLETIC_TONED = {
+    "mirka", "brigid", "brigitta", "wren", "natasha", "ito", "shea", "hale",
+    "pola", "sabra", "somra", "gwennie", "rova", "jube", "pura", "dell",
+}
+_WAVE_PETITE_SLENDER = {
+    "frier", "huta", "hatsu", "ruki", "amelie", "furine", "kobie", "momoko",
+    "pau", "bubbles", "shizu", "tohsake", "kasene", "fiona", "elin", "gwena",
+}
+_WAVE_DOM_ATTITUDE = {
+    "alcine", "makime", "makia", "makina", "arle", "eve", "kafra", "satsu",
+    "albado", "nox", "oleane", "flory", "mavi", "camila", "eulia", "cantara",
+}
+
+
+def _wave_locks():
+    global _WAVE_CHAR_LOCK, _WAVE_META_LOCK
+    if _WAVE_CHAR_LOCK is None:
+        _WAVE_CHAR_LOCK = asyncio.Lock()
+    if _WAVE_META_LOCK is None:
+        _WAVE_META_LOCK = asyncio.Lock()
+    return _WAVE_CHAR_LOCK, _WAVE_META_LOCK
+
+
+def _wave_detect_gpus() -> int:
+    bk = [x.strip() for x in os.environ.get("COMFY_BACKENDS", "").split(",") if x.strip()]
+    if bk:
+        return max(1, len(bk))
+    try:
+        out = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True, timeout=8).stdout
+        n = sum(1 for ln in out.splitlines() if ln.strip().startswith("GPU "))
+        if n >= 1:
+            return n
+    except Exception:  # noqa: BLE001
+        pass
+    return 1
+
+
+def _wave_resolve_asset(want: str, installed: dict[str, str]) -> str | None:
+    if not want:
+        return None
+    low = want.replace("\\", "/").lower()
+    if low in installed:
+        return installed[low]
+    base = low.split("/")[-1]
+    for k, v in installed.items():
+        if k.split("/")[-1] == base:
+            return v
+    return None
+
+
+def _wave_classify_dna(c: dict, use_body_dna: bool = True) -> dict:
+    s = c.get("site") or {}
+    nm = str(s.get("name") or c.get("name") or "").strip().lower()
+    body_raw = str(c.get("body") or "").lower()
+    src = str(c.get("source") or "").lower()
+    tags_s = " ".join(str(t) for t in (s.get("tags") or []) if t).lower()
+    pers = str(s.get("personality") or c.get("personality") or "").lower()
+    is_dom = nm in _WAVE_DOM_ATTITUDE or bool(re.search(r"\bdom|mommy|dominant|queen|mistress|aristocrat|sadist|vampire", f"{tags_s} {pers} {src}"))
+
+    if not use_body_dna:
+        tier = "image_faithful"
+        pawg_w = 0.0
+        body_desc = "her exact natural adult body proportions directly from the reference picture"
+        body_desc_front = body_desc
+    elif nm in _WAVE_DOMMY_HOURGLASS or "large bust" in body_raw or "large chest" in body_raw:
+        tier = "dommy_voluptuous_hourglass"
+        pawg_w = 0.45
+        body_desc = (
+            "tall statuesque voluptuous hourglass adult woman with large full heavy natural breasts, "
+            "flat tight cinched waist, shapely feminine hips, fit curvy thighs, and a full lifted round ass with pronounced lower curve"
+        )
+        body_desc_front = (
+            "tall statuesque voluptuous hourglass adult woman with large full heavy natural breasts, "
+            "flat tight cinched waist, and shapely feminine hips and toned thighs"
+        )
+    elif nm in _WAVE_SLIM_THICK or "hourglass" in body_raw:
+        tier = "slim_thick_curvy"
+        pawg_w = 0.48
+        body_desc = (
+            "fit slim-thick hourglass adult woman with a flat toned stomach, tight narrow pinched waist, "
+            "shapely hips, sculpted athletic thighs, and a full firm lifted round bubble ass with pronounced lower glute curve"
+        )
+        body_desc_front = (
+            "fit slim-thick hourglass adult woman with natural perky breasts, a flat toned stomach, "
+            "tight narrow pinched waist, shapely feminine hips, and sculpted athletic thighs"
+        )
+    elif nm in _WAVE_ATHLETIC_TONED or "athletic" in body_raw or "muscular" in body_raw:
+        tier = "athletic_toned"
+        pawg_w = 0.25
+        body_desc = (
+            "lean athletic toned adult woman with sculpted shoulders, flat defined toned stomach and subtle abs, "
+            "firm natural athletic breasts, narrow waist, and strong sculpted athletic thighs and lifted glutes"
+        )
+        body_desc_front = (
+            "lean athletic toned adult woman with sculpted shoulders, firm natural athletic breasts, "
+            "flat defined toned stomach and subtle abs, narrow waist, and strong sculpted thighs"
+        )
+    elif nm in _WAVE_PETITE_SLENDER or "petite" in body_raw:
+        tier = "petite_slender"
+        pawg_w = 0.0
+        body_desc = (
+            "compact petite slender adult woman with a delicate narrow frame, small perky natural breasts, "
+            "flat slim waist, delicate narrow hips, and slender legs"
+        )
+        body_desc_front = body_desc
+    else:
+        tier = "soft_classic_curvy"
+        pawg_w = 0.32
+        body_desc = (
+            "sleek classic curvy feminine adult woman with balanced full natural breasts, flat graceful waist, "
+            "shapely feminine hips, and smooth toned legs with natural rounded glutes"
+        )
+        body_desc_front = (
+            "sleek classic curvy feminine adult woman with balanced full natural breasts, flat graceful waist, "
+            "shapely feminine hips, and smooth toned thighs"
+        )
+
+    if nm in ("alcine", "ade", "arle", "makime", "makia", "makina", "mavi", "wren", "harleen"):
+        lingerie = "deep wine-red velvet and black-gold opaque lace lingerie with sheer black thigh-high stockings"
+    elif nm in ("cantara", "eve", "kafra", "somra", "sylke", "nox", "shizu"):
+        lingerie = "deep plum-violet and charcoal sheer-trimmed opaque lace lingerie with thigh-high stockings"
+    elif nm in ("frier", "sabina", "sabra", "albado", "emiliana", "peachie", "asune", "flory", "lumi"):
+        lingerie = "delicate ivory-white and pale-gold floral opaque lace lingerie with sheer white thigh-high stockings"
+    elif nm in ("mirka", "brigid", "brigitta", "natasha", "kaisa", "shea", "gwennie", "marla"):
+        lingerie = "crisp white-and-gold or charcoal strappy athletic mesh lingerie directly on bare skin"
+    elif nm in ("janey", "tiva", "bernie", "elektre", "larissa", "jillian", "satsu"):
+        lingerie = "charcoal-black and deep crimson strappy opaque lace lingerie with sheer thigh-high stockings"
+    else:
+        lingerie = "delicate burgundy-and-black lined opaque lace lingerie with sheer thigh-high stockings"
+
+    fx = s.get("facts") or {}
+    home = str(fx.get("home") or s.get("setting") or "").strip()
+    blob = f"{home} {tags_s} {src}".lower()
+    if re.search(r"palazzo|castle|manor|estate|goth|vampire|crypt|cathedral|belfry|clocktower|medieval|fortress|citadel", blob):
+        room = "her quiet moody stone-and-dark-wood bedroom chamber with heavy velvet drapery, dark rumpled sheets, and soft warm bedside lamp glow"
+        bath = "her dim vintage marble-and-dark-tile bathroom with warm brass vanity sconce lighting"
+    elif re.search(r"dojo|shrine|temple|kyoto|tatami|teahouse|bamboo|sakura|inazuma|liyue", blob):
+        room = "her calm minimalist dark-wood bedroom with soft woven bedding, warm shoji lantern light, and quiet uncluttered walls"
+        bath = "her serene warm cedar-and-stone soaking bathroom with soft natural vanity light"
+    elif re.search(r"penthouse|lab|ship|station|cyber|sci-?fi|high-?rise|tower|suite|container|garage|loft|mech", blob):
+        room = "her sleek quiet high-floor loft bedroom with rumpled charcoal cotton sheets, concrete-and-wood accents, and soft warm ambient window light"
+        bath = "her clean modern apartment bathroom with warm vanity mirror light and neutral stone tile"
+    else:
+        room = "her lived-in personal bedroom with messy rumpled sheets, calm uncluttered walls, and warm natural ambient room light"
+        bath = "her lived-in personal bathroom with warm mirror vanity light and neutral tile"
+
+    hair = re.sub(r"\bwet\b", "natural", str(c.get("hair") or "").strip(), flags=re.I) or "her exact hair color, hairstyle, and accessories from the reference picture"
+    attitude = (
+        "low-angle commanding presence looking slightly down her nose with a confident predatory dommy smirk"
+        if is_dom else "confident direct sultry eye contact straight into the lens"
+    )
+    return {
+        "tier": tier, "is_dom": is_dom, "pawg_weight": pawg_w,
+        "body_desc": body_desc, "body_desc_front": body_desc_front,
+        "lingerie": lingerie, "room": room, "bath": bath,
+        "hair": hair, "attitude": attitude,
+        "name": str(s.get("name") or c.get("name") or "her").strip(),
+    }
+
+
+def _wave_fill_tokens(text: str, dna: dict, is_rear: bool = False) -> str:
+    rep = {
+        "room": dna["room"],
+        "bath": dna["bath"],
+        "lingerie": dna["lingerie"],
+        "body": dna["body_desc"] if is_rear else dna["body_desc_front"],
+        "body_rear": dna["body_desc"],
+        "body_front": dna["body_desc_front"],
+        "hair": dna["hair"],
+        "attitude": dna["attitude"],
+        "name": dna["name"],
+    }
+    return re.sub(r"\{([a-z_]+)\}", lambda m: rep.get(m.group(1), m.group(0)), text or "")
+
+
+def _wave_to_input_local(ref: dict) -> str:
+    src = safe_join(folder(ref.get("type", "output")), ref.get("subfolder", ""), ref["filename"])
+    if not os.path.isfile(src):
+        raise FileNotFoundError(f"missing reference file: {ref.get('subfolder', '')}/{ref.get('filename', '')}")
+    if ref.get("type") == "input" and not ref.get("subfolder"):
+        return ref["filename"]
+    name = unique_input_name(ref["filename"])
+    os.makedirs(INPUT, exist_ok=True)
+    shutil.copy2(src, os.path.join(INPUT, name))
+    _remember_input(name, {"type": ref.get("type", "output"), "subfolder": ref.get("subfolder", ""), "filename": ref["filename"]})
+    return name
+
+
+def _wave_first_image(outputs: dict) -> dict | None:
+    for node_out in (outputs or {}).values():
+        imgs = (node_out or {}).get("images") or []
+        for im in imgs:
+            if im.get("type", "output") == "output":
+                return im
+        if imgs:
+            return imgs[0]
+    return None
+
+
+def _wave_first_text(outputs: dict) -> str:
+    for node_out in (outputs or {}).values():
+        txt = (node_out or {}).get("text")
+        if isinstance(txt, list) and txt:
+            return "\n".join(str(x) for x in txt)
+        if isinstance(txt, str) and txt:
+            return txt
+    return ""
+
+
+def _wave_parse_boxes(text: str) -> list[dict]:
+    out = []
+    for m in re.finditer(r"\{[^{}]*\}", text or ""):
+        vals = {}
+        for k in ("x", "y", "width", "height", "score"):
+            km = re.search(rf"""["']?{k}["']?\s*:\s*(-?\d+(?:\.\d+)?)""", m.group(0))
+            if km:
+                vals[k] = float(km.group(1))
+        if all(k in vals for k in ("x", "y", "width", "height")) and vals["width"] > 8 and vals["height"] > 8:
+            vals.setdefault("score", 1.0)
+            out.append(vals)
+    out.sort(key=lambda b: b["width"] * b["height"], reverse=True)
+    return out
+
+
+def _wave_face_window(b: dict, W: int, H: int, context: float = 2.1) -> dict:
+    side = int(round(min(min(W, H), max(256, max(b["width"], b["height"]) * context))))
+    x = int(round(min(max(0, b["x"] + b["width"] / 2.0 - side / 2.0), W - side)))
+    y = int(round(min(max(0, b["y"] + b["height"] / 2.0 - side / 2.0), H - side)))
+    return {"x": x, "y": y, "width": side, "height": side}
+
+
+async def _wave_comfy_info(session: aiohttp.ClientSession) -> dict:
+    loras: dict[str, str] = {}
+    unets: dict[str, str] = {}
+    has_sam3 = False
+    try:
+        async with session.get(f"{COMFY}/object_info/LoraLoader", timeout=aiohttp.ClientTimeout(total=15)) as r:
+            if r.status == 200:
+                d = await r.json()
+                for x in (d.get("LoraLoader", {}).get("input", {}).get("required", {}).get("lora_name", [[]])[0] or []):
+                    loras[str(x).replace("\\", "/").lower()] = str(x).replace("\\", "/")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        async with session.get(f"{COMFY}/object_info/UNETLoader", timeout=aiohttp.ClientTimeout(total=15)) as r:
+            if r.status == 200:
+                d = await r.json()
+                for x in (d.get("UNETLoader", {}).get("input", {}).get("required", {}).get("unet_name", [[]])[0] or []):
+                    unets[str(x).replace("\\", "/").lower()] = str(x).replace("\\", "/")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        async with session.get(f"{COMFY}/object_info/SAM3_Detect", timeout=aiohttp.ClientTimeout(total=10)) as r:
+            if r.status == 200:
+                d = await r.json()
+                has_sam3 = "SAM3_Detect" in (d or {})
+    except Exception:  # noqa: BLE001
+        pass
+    return {"loras": loras, "unets": unets, "has_sam3": has_sam3}
+
+
+async def _wave_queue_and_wait(session: aiohttp.ClientSession, graph: dict, run: dict, timeout: int = 360) -> dict:
+    if run.get("cancelled"):
+        raise asyncio.CancelledError("wave cancelled")
+    body = {"prompt": graph}
+    if _WIN:
+        body = _slashes(body, "\\")
+    if LOCAL:
+        _use_gguf(body)
+    async with session.post(f"{COMFY}/prompt", json=body, timeout=aiohttp.ClientTimeout(total=30)) as r:
+        if r.status != 200:
+            raise RuntimeError(f"ComfyUI refused job ({r.status}): {(await r.text())[:240]}")
+        res = await r.json()
+    pid = res.get("prompt_id")
+    if not pid:
+        raise RuntimeError(f"ComfyUI returned no prompt_id: {str(res)[:200]}")
+    run.setdefault("_pids", set()).add(pid)
+    deadline = time.time() + timeout
+    try:
+        while time.time() < deadline:
+            if run.get("cancelled"):
+                raise asyncio.CancelledError("wave cancelled")
+            await asyncio.sleep(1.1)
+            try:
+                async with session.get(f"{COMFY}/history/{pid}", timeout=aiohttp.ClientTimeout(total=20)) as r:
+                    if r.status != 200:
+                        continue
+                    h = await r.json()
+            except Exception:  # noqa: BLE001
+                continue
+            if isinstance(h, dict) and pid in h:
+                entry = h[pid]
+                st = entry.get("status") or {}
+                if st.get("status_str") == "error":
+                    raise RuntimeError(f"ComfyUI job failed: {json.dumps(st.get('messages'))[:280]}")
+                return entry.get("outputs") or {}
+        raise TimeoutError(f"ComfyUI job {pid} timed out after {timeout}s")
+    finally:
+        run.get("_pids", set()).discard(pid)
+
+
+def _wave_log(run: dict, msg: str) -> None:
+    stamp = time.strftime("%H:%M:%S")
+    line = f"[{stamp}] {msg}"
+    run["log"] = (run.get("log") or [])[-149:] + [line]
+    print(f"[WAVE {run['id']}] {msg}", flush=True)
+
+
+async def _wave_wait_if_paused(run: dict) -> None:
+    ev: asyncio.Event | None = run.get("_resume")
+    if ev is not None and not ev.is_set():
+        while not ev.is_set():
+            if run.get("cancelled"):
+                raise asyncio.CancelledError("wave cancelled")
+            await asyncio.sleep(0.5)
+
+
+async def _wave_build_cutouts(
+    session: aiohttp.ClientSession, gpu_sem: asyncio.Semaphore, run: dict,
+    base_inp: str, slug: str, dna: dict, env: dict, opts: dict, needs_nude: bool
+) -> tuple[str, str]:
+    reuse = opts.get("reuse_cutouts", True)
+    want_neutral = opts.get("neutral_cutout", True)
+    cut_inp = None
+    nude_inp = None
+
+    if reuse:
+        work_dir = os.path.join(OUTPUT, "studio", "_work")
+        def _newest_work(prefixes):
+            if not os.path.isdir(work_dir):
+                return None
+            for pref in prefixes:
+                head = f"{pref}_{slug}_"
+                hits = [fn for fn in os.listdir(work_dir) if fn.startswith(head) and fn.lower().endswith(".png")]
+                if hits:
+                    hits.sort(key=lambda fn: os.path.getmtime(os.path.join(work_dir, fn)), reverse=True)
+                    return hits[0]
+            return None
+        cut_prefixes = ("wave_neutral", "cosA_neutral", "wave_cut", "cosA_cut", "cosB_cut", "cosC_cut") if want_neutral else ("wave_cut", "cosA_cut", "cosB_cut", "cosC_cut")
+        hit_cut = _newest_work(cut_prefixes)
+        if hit_cut:
+            cut_inp = await asyncio.to_thread(_wave_to_input_local, {"filename": hit_cut, "subfolder": "studio/_work", "type": "output"})
+        if needs_nude:
+            hit_nude = _newest_work(("wave_nude", "cosA_nude", "cosB_nude", "cosC_nude"))
+            if hit_nude:
+                nude_inp = await asyncio.to_thread(_wave_to_input_local, {"filename": hit_nude, "subfolder": "studio/_work", "type": "output"})
+
+    krea_unet = _wave_resolve_asset(_WAVE_KREA_UNET, env["unets"]) or _WAVE_KREA_UNET
+    fineporn_unet = _wave_resolve_asset(_WAVE_FINEPORN_UNET, env["unets"]) or _wave_resolve_asset(_WAVE_DESIREX_UNET, env["unets"]) or krea_unet
+    id_v2 = _wave_resolve_asset(_WAVE_ID_V2, env["loras"]) or _WAVE_ID_V2
+    gen_v2 = _wave_resolve_asset(_WAVE_GEN_V2, env["loras"]) or _WAVE_GEN_V2
+
+    if not cut_inp:
+        await _wave_wait_if_paused(run)
+        cut_g = {
+            "1": {"class_type": "LoadImage", "inputs": {"image": base_inp}},
+            "2": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["1", 0], "upscale_method": "lanczos", "megapixels": 0.78, "resolution_steps": 16}},
+            "3": {"class_type": "BiRefNetRMBG", "inputs": {"image": ["2", 0], "model": "BiRefNet-HR-matting", "sensitivity": 1, "mask_blur": 0, "mask_offset": 0, "invert_output": False, "refine_foreground": True, "unload_model": False, "background": "Color", "background_color": "#808080"}},
+            "4": {"class_type": "SaveImage", "inputs": {"images": ["3", 0], "filename_prefix": f"studio/_work/wave_cut_{slug}"}},
+        }
+        async with gpu_sem:
+            cut_ref = _wave_first_image(await _wave_queue_and_wait(session, cut_g, run, 180))
+        if not cut_ref:
+            raise RuntimeError("BiRefNet cutout returned no image")
+        orig_cut_inp = await asyncio.to_thread(_wave_to_input_local, cut_ref)
+
+        if want_neutral:
+            await _wave_wait_if_paused(run)
+            neut_prompt = (
+                f"Straight-on neutral standing reference portrait from full head to mid-thigh of this exact adult woman facing forward "
+                f"on flat #808080 solid neutral grey background, relaxed natural posture with BOTH arms hanging comfortably straight down at her sides "
+                f"and empty relaxed bare open hands resting down beside her hips, calm slight smile, sculpted as a {dna['body_desc_front']}, "
+                f"keeping her exact face, eyes, makeup, hairstyle, exact outfit, and exact natural body proportions directly from the reference picture. Clean dry matte skin."
+            )
+            neut_g = {
+                "1": {"class_type": "UNETLoader", "inputs": {"unet_name": krea_unet, "weight_dtype": "default"}},
+                "2": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": id_v2, "strength_model": 1.0}},
+                "3": {"class_type": "ModelAttentionBackend", "inputs": {"model": ["2", 0], "attention": "comfy kitchen attention"}},
+                "4": {"class_type": "CLIPLoader", "inputs": {"clip_name": _WAVE_KREA_CLIP, "type": "krea2", "device": "default"}},
+                "5": {"class_type": "VAELoader", "inputs": {"vae_name": _WAVE_KREA_VAE}},
+                "6": {"class_type": "LoadImage", "inputs": {"image": orig_cut_inp}},
+                "7": {"class_type": "EmptyImage", "inputs": {"width": 768, "height": 1152, "batch_size": 1, "color": 8421504}},
+                "8": {"class_type": "VAEEncode", "inputs": {"pixels": ["7", 0], "vae": ["5", 0]}},
+                "9": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["6", 0], "upscale_method": "lanczos", "megapixels": 0.78, "resolution_steps": 16}},
+                "10": {"class_type": "VAEEncode", "inputs": {"pixels": ["9", 0], "vae": ["5", 0]}},
+                "11": {"class_type": "Krea2EditModelPatch", "inputs": {"model": ["3", 0], "source_latent": ["8", 0], "ref_boost": 1.45, "ref_boost_a": 1.0, "fit_mode": "fit", "vae": ["5", 0], "source_image": ["7", 0], "target_latent": ["8", 0], "source_latent_b": ["10", 0], "source_image_b": ["9", 0], "ref_position": "beside (right of target)", "ref_position_a": "aligned (trained)"}},
+                "12": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": neut_prompt, "grounding_px": 768, "system_prompt": "", "image": ["7", 0], "image_b": ["9", 0]}},
+                "13": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": "", "grounding_px": 768, "system_prompt": "", "image": ["7", 0], "image_b": ["9", 0]}},
+                "14": {"class_type": "KSampler", "inputs": {"model": ["11", 0], "seed": random.randint(1, 2**31 - 1), "steps": 8, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["12", 0], "negative": ["13", 0], "latent_image": ["8", 0], "denoise": 1.0}},
+                "15": {"class_type": "VAEDecode", "inputs": {"samples": ["14", 0], "vae": ["5", 0]}},
+                "16": {"class_type": "SaveImage", "inputs": {"images": ["15", 0], "filename_prefix": f"studio/_work/wave_neutral_{slug}"}},
+            }
+            async with gpu_sem:
+                neut_ref = _wave_first_image(await _wave_queue_and_wait(session, neut_g, run, 200))
+            cut_inp = await asyncio.to_thread(_wave_to_input_local, neut_ref) if neut_ref else orig_cut_inp
+        else:
+            cut_inp = orig_cut_inp
+
+    if needs_nude and not nude_inp:
+        await _wave_wait_if_paused(run)
+        nude_prompt = (
+            f"Completely naked bare skin head to toe, bare neck, bare shoulders, bare arms hanging relaxed straight down at her sides, "
+            f"empty bare hands and bare fingers resting beside her hips, bare breasts, bare stomach, bare hips and bare legs, "
+            f"sculpted as a {dna['body_desc']}, keeping her exact face, eyes, hair color, hairstyle, and skin tone on flat #808080 neutral grey background. Clean dry matte bare skin."
+        )
+        nude_g = {
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": fineporn_unet, "weight_dtype": "default"}},
+            "2": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": gen_v2, "strength_model": 1.0}},
+            "3": {"class_type": "ModelAttentionBackend", "inputs": {"model": ["2", 0], "attention": "comfy kitchen attention"}},
+            "4": {"class_type": "CLIPLoader", "inputs": {"clip_name": _WAVE_KREA_CLIP, "type": "krea2", "device": "default"}},
+            "5": {"class_type": "VAELoader", "inputs": {"vae_name": _WAVE_KREA_VAE}},
+            "6": {"class_type": "LoadImage", "inputs": {"image": cut_inp}},
+            "7": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["6", 0], "upscale_method": "lanczos", "megapixels": 1.0, "resolution_steps": 16}},
+            "8": {"class_type": "VAEEncode", "inputs": {"pixels": ["7", 0], "vae": ["5", 0]}},
+            "9": {"class_type": "Krea2EditModelPatch", "inputs": {"model": ["3", 0], "source_latent": ["8", 0], "ref_boost": 1.0, "ref_boost_a": 1.0, "fit_mode": "fit", "vae": ["5", 0], "source_image": ["7", 0], "target_latent": ["8", 0]}},
+            "10": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": nude_prompt, "grounding_px": 768, "system_prompt": "", "image": ["7", 0]}},
+            "11": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": "", "grounding_px": 768, "system_prompt": "", "image": ["7", 0]}},
+            "12": {"class_type": "KSampler", "inputs": {"model": ["9", 0], "seed": random.randint(1, 2**31 - 1), "steps": 8, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["10", 0], "negative": ["11", 0], "latent_image": ["8", 0], "denoise": 1.0}},
+            "13": {"class_type": "VAEDecode", "inputs": {"samples": ["12", 0], "vae": ["5", 0]}},
+            "14": {"class_type": "SaveImage", "inputs": {"images": ["13", 0], "filename_prefix": f"studio/_work/wave_nude_{slug}"}},
+        }
+        async with gpu_sem:
+            nude_ref = _wave_first_image(await _wave_queue_and_wait(session, nude_g, run, 200))
+        if not nude_ref:
+            raise RuntimeError("Nude cutout returned no image")
+        nude_inp = await asyncio.to_thread(_wave_to_input_local, nude_ref)
+
+    return cut_inp, (nude_inp or cut_inp)
+
+
+def _wave_build_shot_graph(
+    ref_inp: str, shot: dict, resolved_prompt: str, dna: dict, env: dict,
+    opts: dict, global_prefix: str, global_suffix: str, seed: int, prefix: str
+) -> dict:
+    mode = str(shot.get("mode") or "nude")
+    recipe = str(shot.get("recipe") or "auto")
+    is_rear = bool(shot.get("isRear"))
+    ftag = str(shot.get("ftag") or "").lower()
+    loras_map = env["loras"]
+    unets_map = env["unets"]
+
+    krea_unet = _wave_resolve_asset(_WAVE_KREA_UNET, unets_map) or _WAVE_KREA_UNET
+    fineporn_unet = _wave_resolve_asset(_WAVE_FINEPORN_UNET, unets_map) or _wave_resolve_asset(_WAVE_DESIREX_UNET, unets_map) or krea_unet
+    id_v2 = _wave_resolve_asset(_WAVE_ID_V2, loras_map) or _WAVE_ID_V2
+
+    def add_lora(lst: list, key: str, weight: float):
+        hit = _wave_resolve_asset(_WAVE_LORAS[key], loras_map)
+        if hit:
+            lst.append((hit, weight))
+
+    p1_loras: list[tuple[str, float]] = []
+    p2_loras: list[tuple[str, float]] = []
+
+    if recipe == "auto":
+        recipe = "nude_solo" if mode == "nude" else "sfw_snap"
+
+    if recipe in ("sfw_snap", "keyholder") or mode != "nude":
+        unet = krea_unet
+        p2_unet = krea_unet
+        rb = 1.42 if mode == "sfw_keep" else 1.32
+        p2_den = 0.18 if mode != "nude" else 0.14
+        if recipe == "sfw_snap":
+            add_lora(p1_loras, "snap_v2", 0.45)
+            add_lora(p1_loras, "hotshot", 0.40)
+            add_lora(p2_loras, "snap_v2", 0.35)
+    else:
+        unet = fineporn_unet
+        p2_unet = fineporn_unet
+        rb = 1.28
+        p2_den = 0.14
+        if recipe == "pov_cowgirl" or ("cowgirl" in ftag and recipe == "pov"):
+            add_lora(p1_loras, "cowgirl", 0.82)
+            add_lora(p1_loras, "nsfw_helper", 0.35)
+            add_lora(p1_loras, "wet", 0.25)
+        elif recipe in ("pov", "pov_doggy"):
+            add_lora(p1_loras, "snofs", 0.42 if is_rear else 0.36)
+            add_lora(p1_loras, "nude", 0.30)
+        elif recipe == "pov_cum":
+            add_lora(p1_loras, "snofs", 0.36)
+            add_lora(p1_loras, "cum", 0.55)
+            add_lora(p1_loras, "wet", 0.35)
+        elif recipe == "combo_c":
+            add_lora(p1_loras, "cum", 0.72)
+            add_lora(p1_loras, "wet", 0.45)
+            add_lora(p1_loras, "snofs", 0.35)
+            add_lora(p1_loras, "look", 0.30)
+        elif recipe == "solo_creampie":
+            add_lora(p1_loras, "cum", 0.60)
+            add_lora(p1_loras, "wet", 0.40)
+            add_lora(p1_loras, "nude", 0.30)
+        elif recipe == "clean_target":
+            add_lora(p1_loras, "look", 0.35)
+            add_lora(p1_loras, "emo", 0.30)
+            add_lora(p1_loras, "nude", 0.30)
+        elif recipe == "cuck_clean":
+            add_lora(p1_loras, "snofs", 0.35)
+            add_lora(p1_loras, "nude", 0.30)
+        else:  # nude_solo
+            add_lora(p1_loras, "nude", 0.35)
+            if "vibrator" in ftag or "fingering" in ftag or "wet" in ftag:
+                add_lora(p1_loras, "wet", 0.30)
+
+    # CRITICAL: PAWGK2.2 ONLY on true rear/doggy shots — NEVER on front-facing poses (prevents front-boobs + rear-butt anatomies!)
+    if is_rear and dna["pawg_weight"] > 0:
+        add_lora(p1_loras, "pawg22", dna["pawg_weight"])
+
+    bdesc = dna["body_desc"] if is_rear else dna["body_desc_front"]
+    if mode == "lingerie":
+        dress_clause = f"dressed SOLELY in {dna['lingerie']} worn directly against her bare skin (bare shoulders, bare midriff, bare back, bare hands)"
+    elif mode == "sfw_swap":
+        dress_clause = "completely dressed in the full solid opaque garment described below covering her chest, torso, and hips cleanly against her bare shoulders and bare hands"
+    elif mode == "sfw_keep":
+        dress_clause = "dressed in her exact outfit from the reference picture"
+    else:
+        dress_clause = "completely naked bare skin with bare arms and bare hands" if "topless" not in ftag else "topless bare breasts as described with bare arms and bare hands"
+
+    gp = (global_prefix or "").strip()
+    gs = (global_suffix or "").strip()
+    head = gp or "Crisp authentic candid modern iPhone 15 photograph filling the frame edge to edge"
+    body_text = f"{resolved_prompt.strip()} {gs}".strip() if gs else resolved_prompt.strip()
+    wrapped = (
+        f"{head} of this exact adult woman from the reference picture, "
+        f"keeping her exact face, eyes, makeup, {dna['hair']}, skin tone, and sculpted as a {bdesc}, {dress_clause}: {body_text} "
+        f"Calm low-noise background, accurate natural room color balance, realistic unretouched matte skin pores, natural bare hands and anatomy. Everyone is an adult."
+    )
+
+    g: dict = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": unet, "weight_dtype": "default"}},
+        "2": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": id_v2, "strength_model": 1.0}},
+    }
+    prev = ["2", 0]
+    nid = 30
+    for ln, ls in p1_loras:
+        g[str(nid)] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": prev, "lora_name": ln, "strength_model": ls}}
+        prev = [str(nid), 0]
+        nid += 1
+    g.update({
+        "3": {"class_type": "ModelAttentionBackend", "inputs": {"model": prev, "attention": "comfy kitchen attention"}},
+        "4": {"class_type": "CLIPLoader", "inputs": {"clip_name": _WAVE_KREA_CLIP, "type": "krea2", "device": "default"}},
+        "5": {"class_type": "VAELoader", "inputs": {"vae_name": _WAVE_KREA_VAE}},
+        "6": {"class_type": "LoadImage", "inputs": {"image": ref_inp}},
+        "7": {"class_type": "EmptyImage", "inputs": {"width": 832, "height": 1216, "batch_size": 1, "color": 16777215}},
+        "8": {"class_type": "VAEEncode", "inputs": {"pixels": ["7", 0], "vae": ["5", 0]}},
+        "9": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["6", 0], "upscale_method": "lanczos", "megapixels": 0.75, "resolution_steps": 16}},
+        "10": {"class_type": "VAEEncode", "inputs": {"pixels": ["9", 0], "vae": ["5", 0]}},
+        "11": {"class_type": "Krea2EditModelPatch", "inputs": {"model": ["3", 0], "source_latent": ["8", 0], "ref_boost": rb, "ref_boost_a": 1.0, "fit_mode": "fit", "vae": ["5", 0], "source_image": ["7", 0], "target_latent": ["8", 0], "source_latent_b": ["10", 0], "source_image_b": ["9", 0], "ref_position": "beside (right of target)", "ref_position_a": "aligned (trained)"}},
+        "12": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": wrapped, "grounding_px": 768, "system_prompt": "", "image": ["7", 0], "image_b": ["9", 0]}},
+        "13": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": "", "grounding_px": 768, "system_prompt": "", "image": ["7", 0], "image_b": ["9", 0]}},
+        "14": {"class_type": "KSampler", "inputs": {"model": ["11", 0], "seed": seed, "steps": 8, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["12", 0], "negative": ["13", 0], "latent_image": ["8", 0], "denoise": 1.0}},
+        "15": {"class_type": "VAEDecode", "inputs": {"samples": ["14", 0], "vae": ["5", 0]}},
+    })
+    if opts.get("body_polish", True):
+        g["16"] = {"class_type": "ImageScaleBy", "inputs": {"image": ["15", 0], "upscale_method": "lanczos", "scale_by": 1.4}}
+        g["17"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["16", 0], "vae": ["5", 0]}}
+        if p2_unet == unet:
+            p2 = ["1", 0]
+        else:
+            g["18"] = {"class_type": "UNETLoader", "inputs": {"unet_name": p2_unet, "weight_dtype": "default"}}
+            p2 = ["18", 0]
+        nid2 = 50
+        for ln, ls in p2_loras:
+            g[str(nid2)] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": p2, "lora_name": ln, "strength_model": ls}}
+            p2 = [str(nid2), 0]
+            nid2 += 1
+        g.update({
+            "19": {"class_type": "ModelAttentionBackend", "inputs": {"model": p2, "attention": "comfy kitchen attention"}},
+            "20": {"class_type": "CLIPTextEncode", "inputs": {"text": f"Crisp unedited modern iPhone 15 candid photo: {body_text} Accurate natural color balance, realistic dry matte skin pores, natural anatomy.", "clip": ["4", 0]}},
+            "21": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["20", 0]}},
+            "22": {"class_type": "KSampler", "inputs": {"model": ["19", 0], "seed": seed + 7, "steps": 4, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["20", 0], "negative": ["21", 0], "latent_image": ["17", 0], "denoise": p2_den}},
+            "23": {"class_type": "VAEDecode", "inputs": {"samples": ["22", 0], "vae": ["5", 0]}},
+            "24": {"class_type": "SaveImage", "inputs": {"images": ["23", 0], "filename_prefix": prefix}},
+        })
+    else:
+        g["24"] = {"class_type": "SaveImage", "inputs": {"images": ["15", 0], "filename_prefix": prefix}}
+    return g
+
+
+async def _wave_sam3_face_lock(
+    session: aiohttp.ClientSession, run: dict, shot_ref: dict, face_ref_inp: str, env: dict, seed: int, prefix: str
+) -> dict:
+    img_inp = await asyncio.to_thread(_wave_to_input_local, shot_ref)
+    src_path = safe_join(folder(shot_ref.get("type", "output")), shot_ref.get("subfolder", ""), shot_ref["filename"])
+    def _dim():
+        from PIL import Image  # noqa: PLC0415
+        with Image.open(src_path) as im:
+            return im.size
+    W, H = await asyncio.to_thread(_dim)
+    find_g = {
+        "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": _WAVE_SAM3_CKPT}},
+        "2": {"class_type": "LoadImage", "inputs": {"image": img_inp}},
+        "3": {"class_type": "CLIPTextEncode", "inputs": {"text": "woman face", "clip": ["1", 1]}},
+        "4": {"class_type": "SAM3_Detect", "inputs": {"model": ["1", 0], "image": ["2", 0], "conditioning": ["3", 0], "threshold": 0.35, "refine_iterations": 1, "individual_masks": False}},
+        "5": {"class_type": "PreviewAny", "inputs": {"source": ["4", 1]}},
+    }
+    boxes = [b for b in _wave_parse_boxes(_wave_first_text(await _wave_queue_and_wait(session, find_g, run, 90))) if b["score"] >= 0.35]
+    if not boxes:
+        return shot_ref
+    r = _wave_face_window(boxes[0], W, H, 2.1)
+    f = max(8, int(round(min(r["width"], r["height"]) * 0.12)))
+    krea_unet = _wave_resolve_asset(_WAVE_KREA_UNET, env["unets"]) or _WAVE_KREA_UNET
+    id_v2 = _wave_resolve_asset(_WAVE_ID_V2, env["loras"]) or _WAVE_ID_V2
+    inst = (
+        "Crisp modern iPhone close-up crop of this exact woman's face from the second picture: exact face shape, eyes, eyebrows, eyeliner, nose, lips, "
+        "clean natural unretouched matte skin, accurate room lighting. Preserve this crop's exact expression, head angle, gaze, and hair."
+    )
+    eg = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": krea_unet, "weight_dtype": "default"}},
+        "2": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": id_v2, "strength_model": 1.0}},
+        "3": {"class_type": "ModelAttentionBackend", "inputs": {"model": ["2", 0], "attention": "comfy kitchen attention"}},
+        "4": {"class_type": "CLIPLoader", "inputs": {"clip_name": _WAVE_KREA_CLIP, "type": "krea2", "device": "default"}},
+        "5": {"class_type": "VAELoader", "inputs": {"vae_name": _WAVE_KREA_VAE}},
+        "6": {"class_type": "LoadImage", "inputs": {"image": img_inp}},
+        "7": {"class_type": "LoadImage", "inputs": {"image": face_ref_inp}},
+        "8": {"class_type": "ImageCrop", "inputs": {"image": ["6", 0], "width": r["width"], "height": r["height"], "x": r["x"], "y": r["y"]}},
+        "9": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["8", 0], "upscale_method": "lanczos", "megapixels": 1.0, "resolution_steps": 16}},
+        "10": {"class_type": "VAEEncode", "inputs": {"pixels": ["9", 0], "vae": ["5", 0]}},
+        "11": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["7", 0], "upscale_method": "lanczos", "megapixels": 1.0, "resolution_steps": 16}},
+        "12": {"class_type": "VAEEncode", "inputs": {"pixels": ["11", 0], "vae": ["5", 0]}},
+        "13": {"class_type": "Krea2EditModelPatch", "inputs": {"model": ["3", 0], "source_latent": ["10", 0], "ref_boost": 1.48, "ref_boost_a": 1.0, "fit_mode": "fit", "vae": ["5", 0], "source_image": ["9", 0], "target_latent": ["10", 0], "source_latent_b": ["12", 0], "source_image_b": ["11", 0]}},
+        "14": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": inst, "grounding_px": 768, "system_prompt": "", "image": ["9", 0], "image_b": ["11", 0]}},
+        "15": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": "", "grounding_px": 768, "system_prompt": "", "image": ["9", 0], "image_b": ["11", 0]}},
+        "16": {"class_type": "KSampler", "inputs": {"model": ["13", 0], "seed": seed + 19, "steps": 6, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["14", 0], "negative": ["15", 0], "latent_image": ["10", 0], "denoise": 0.36}},
+        "17": {"class_type": "VAEDecode", "inputs": {"samples": ["16", 0], "vae": ["5", 0]}},
+        "18": {"class_type": "ImageScale", "inputs": {"image": ["17", 0], "upscale_method": "lanczos", "width": r["width"], "height": r["height"], "crop": "disabled"}},
+        "19": {"class_type": "SolidMask", "inputs": {"value": 1.0, "width": r["width"], "height": r["height"]}},
+        "20": {"class_type": "FeatherMask", "inputs": {"mask": ["19", 0], "left": f, "top": f, "right": f, "bottom": f}},
+        "21": {"class_type": "ImageCompositeMasked", "inputs": {"destination": ["6", 0], "source": ["18", 0], "x": r["x"], "y": r["y"], "resize_source": False, "mask": ["20", 0]}},
+        "22": {"class_type": "SaveImage", "inputs": {"images": ["21", 0], "filename_prefix": prefix}},
+    }
+    return _wave_first_image(await _wave_queue_and_wait(session, eg, run, 160)) or shot_ref
+
+
+async def _wave_tag_catalog(char_id: str, disp: str, ref: dict, label: str, prompt: str) -> None:
+    _, meta_lock = _wave_locks()
+    async with meta_lock:
+        meta = _state_json("catalog_meta", {}) or {}
+        k = f"{ref.get('subfolder', '')}/{ref['filename']}"
+        meta[k] = {"label": label[:200], "prompt": prompt[:800], "tab": "batch", "character": disp[:120], "project": char_id[:80], "at": int(time.time())}
+        _state_write("catalog_meta", meta)
+        _CAT["at"] = 0.0
+
+
+async def _wave_update_char_sets(char_id: str, by_set: dict, replace_existing: bool = True) -> None:
+    char_lock, _ = _wave_locks()
+    async with char_lock:
+        try:
+            chars = json.load(open(CHAR_FILE))
+        except (OSError, ValueError):
+            return
+        changed = False
+        for c in chars:
+            if isinstance(c, dict) and c.get("id") == char_id:
+                site = c.setdefault("site", {})
+                rkeys = {k.lower() for k in by_set.keys()}
+                existing = [s for s in (site.get("sets") or []) if isinstance(s, dict)]
+                if replace_existing:
+                    sets = [s for s in existing if str(s.get("set_key") or "").lower() not in rkeys]
+                else:
+                    sets = list(existing)
+                for sk, meta in by_set.items():
+                    sets.append({"set_key": sk, "title": meta["title"], "description": "", "tier": meta["tier"], "rating": meta["rating"], "items": meta["items"]})
+                site["sets"] = sets
+                c["updatedAt"] = int(time.time() * 1000)
+                changed = True
+                break
+        if changed:
+            with open(CHAR_FILE + ".tmp", "w") as f:
+                json.dump(chars, f)
+            os.replace(CHAR_FILE + ".tmp", CHAR_FILE)
+            set_last_change()
+
+
+async def _wave_run_task(run: dict):
+    opts = run["options"]
+    shots = run["shots"]
+    global_prefix = run["global_prefix"]
+    global_suffix = run["global_suffix"]
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as session:
+            env = await _wave_comfy_info(session)
+            use_sam3 = bool(opts.get("face_lock", True) and env["has_sam3"])
+            gpus = int(opts.get("gpus") or 0) or _wave_detect_gpus()
+            gpus = max(1, min(16, gpus))
+            run["gpus"] = gpus
+            gpu_sem = asyncio.Semaphore(gpus)
+            char_conc = max(1, min(4, max(1, gpus // 2))) if gpus > 1 else 1
+            needs_nude = any(str(s.get("mode") or "nude") != "sfw_keep" for s in shots)
+
+            _wave_log(run, f"Starting {run['wave_name']} · {len(run['chars'])} chars × {len(shots)} shots on {gpus} GPU(s) (SAM3={'on' if use_sam3 else 'off'}, nude_cutout={'on' if needs_nude else 'skip'})")
+
+            try:
+                all_chars = {c["id"]: c for c in json.load(open(CHAR_FILE)) if isinstance(c, dict) and c.get("id")}
+            except (OSError, ValueError):
+                all_chars = {}
+
+            async def run_one_char(entry: dict):
+                cid = entry["id"]
+                disp = entry["name"]
+                await _wave_wait_if_paused(run)
+                if run.get("cancelled"):
+                    entry["status"] = "cancelled"
+                    return
+                c = all_chars.get(cid)
+                if not c:
+                    entry.update(status="error", error="Character not found")
+                    run["failed_chars"] += 1
+                    return
+                age = c.get("age")
+                if not isinstance(age, (int, float)) or age < 21:
+                    entry.update(status="skipped", error="Age under 21")
+                    return
+                views = c.get("views") or {}
+                ref = views.get("front") or c.get("cover") or views.get("face")
+                if not isinstance(ref, dict) or not ref.get("filename"):
+                    entry.update(status="error", error="No front/cover picture")
+                    run["failed_chars"] += 1
+                    return
+
+                t0 = time.time()
+                entry.update(status="running", step="cutouts", done_shots=0)
+                slug = re.sub(r"[^a-z0-9]+", "_", disp.lower()).strip("_")[:32] or cid
+                dna = _wave_classify_dna(c, bool(opts.get("use_body_dna", True)))
+                try:
+                    base_inp = await asyncio.to_thread(_wave_to_input_local, ref)
+                    cut_inp, nude_inp = await _wave_build_cutouts(session, gpu_sem, run, base_inp, slug, dna, env, opts, needs_nude)
+                    entry["step"] = "shots"
+                    _wave_log(run, f"START {disp} ({dna['tier']}, pawg2.2={dna['pawg_weight']}, dom={dna['is_dom']}) · {len(shots)} shots")
+
+                    shot_results: list = [None] * len(shots)
+                    shot_sem = asyncio.Semaphore(min(4, gpus))
+
+                    async def run_one_shot(idx: int):
+                        sh = shots[idx]
+                        await _wave_wait_if_paused(run)
+                        if run.get("cancelled"):
+                            raise asyncio.CancelledError("wave cancelled")
+                        ftag = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(sh.get("ftag") or f"shot_{idx + 1}")).strip("_")[:48] or f"shot_{idx + 1}"
+                        mode = str(sh.get("mode") or "nude")
+                        is_rear = bool(sh.get("isRear"))
+                        ref_use = cut_inp if mode == "sfw_keep" else nude_inp
+                        resolved = _wave_fill_tokens(str(sh.get("prompt") or ""), dna, is_rear)
+                        seed = random.randint(1, 2**31 - 1)
+                        raw_pref = f"studio/_work/wave_raw_{slug}_{ftag}"
+                        fin_pref = f"studio/packs/{slug}/{disp}_{ftag}"
+                        g = _wave_build_shot_graph(ref_use, sh, resolved, dna, env, opts, global_prefix, global_suffix, seed, raw_pref if use_sam3 else fin_pref)
+                        async with shot_sem:
+                            async with gpu_sem:
+                                img_ref = _wave_first_image(await _wave_queue_and_wait(session, g, run, 360))
+                                if not img_ref:
+                                    raise RuntimeError(f"{ftag}: ComfyUI returned no image")
+                                if use_sam3:
+                                    try:
+                                        locked = await _wave_sam3_face_lock(session, run, img_ref, cut_inp, env, seed, fin_pref)
+                                    except asyncio.CancelledError:
+                                        raise
+                                    except Exception:  # noqa: BLE001
+                                        locked = img_ref
+                                else:
+                                    locked = img_ref
+                        clean_ref = {"filename": locked["filename"], "subfolder": locked.get("subfolder", ""), "type": locked.get("type", "output")}
+                        await _wave_tag_catalog(cid, disp, clean_ref, f"{run['wave_name']} · {disp} · {ftag}", resolved)
+                        item = {
+                            **clean_ref,
+                            "rating": str(sh.get("rating") or sh.get("setRating") or "explicit"),
+                            "tags": [str(t).strip() for t in (sh.get("tags") or []) if str(t).strip()],
+                            **({"shot_role": str(sh["shotRole"])} if sh.get("shotRole") else {}),
+                        }
+                        shot_results[idx] = (sh, item)
+                        entry["done_shots"] += 1
+                        run["done_shots"] += 1
+                        run["recent_outputs"] = (run.get("recent_outputs") or [])[-23:] + [{**clean_ref, "char": disp, "ftag": ftag, "set_key": sh.get("setKey", "")}]
+
+                    await asyncio.gather(*(run_one_shot(i) for i in range(len(shots))))
+
+                    by_set: dict = {}
+                    for sh, item in shot_results:
+                        sk = str(sh.get("setKey") or "v9-custom").strip()
+                        by_set.setdefault(sk, {
+                            "title": str(sh.get("setTitle") or sk),
+                            "tier": "free" if sh.get("tier") == "free" else "premium",
+                            "rating": str(sh.get("setRating") or "explicit"),
+                            "items": [],
+                        })["items"].append(item)
+                    await _wave_update_char_sets(cid, by_set, bool(opts.get("replace_existing", True)))
+
+                    pushed_ok = False
+                    push_err = None
+                    if opts.get("auto_push"):
+                        entry["step"] = "pushing"
+                        pjob = {"id": f"wave-{uuid.uuid4().hex[:8]}", "status": "running", "step": "starting", "done": 0, "total": 0}
+                        await _site_push(pjob, {"char_id": cid, "sets_only": True, "sets": list(by_set.keys()), "revision_if_live": True})
+                        if pjob.get("status") == "done":
+                            pushed_ok = True
+                            run["pushed_chars"] += 1
+                            _wave_log(run, f"PUSHED {disp} -> {', '.join(by_set.keys())}")
+                        else:
+                            push_err = str(pjob.get("error") or "push failed")[:220]
+                            _wave_log(run, f"PUSH FAIL {disp}: {push_err}")
+
+                    elapsed = round(time.time() - t0, 1)
+                    entry.update(status="done", step="done", elapsed_s=elapsed, pushed=pushed_ok, push_error=push_err)
+                    run["done_chars"] += 1
+                    _wave_log(run, f"DONE {disp}: {len(shots)} shots across {len(by_set)} sets in {elapsed}s ({run['done_chars']}/{run['total_chars']})")
+
+                    if opts.get("drive_backup", True) and _proton_on() and run["done_chars"] % 15 == 0:
+                        _spawn(proton_sync(full=True, force=True))
+                        _wave_log(run, "Triggered periodic Google Drive backup")
+                except asyncio.CancelledError:
+                    entry.update(status="cancelled", step="cancelled")
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    entry.update(status="error", step="error", error=str(e)[:260])
+                    run["failed_chars"] += 1
+                    _wave_log(run, f"FAIL {disp}: {str(e)[:220]}")
+
+            queue = list(run["chars"])
+            idx_box = [0]
+
+            async def worker():
+                while True:
+                    if run.get("cancelled"):
+                        return
+                    if idx_box[0] >= len(queue):
+                        return
+                    ent = queue[idx_box[0]]
+                    idx_box[0] += 1
+                    await run_one_char(ent)
+
+            await asyncio.gather(*(worker() for _ in range(char_conc)))
+            if run.get("cancelled"):
+                run["status"] = "cancelled"
+                _wave_log(run, f"Wave cancelled ({run['done_chars']}/{run['total_chars']} chars done)")
+            else:
+                run["status"] = "done"
+                _wave_log(run, f"Wave complete: {run['done_chars']}/{run['total_chars']} done, {run['failed_chars']} failed, {run['pushed_chars']} pushed")
+                if opts.get("drive_backup", True) and _proton_on() and run["done_chars"] > 0:
+                    _spawn(proton_sync(full=True, force=True))
+                    _wave_log(run, "Triggered final Google Drive backup")
+    except asyncio.CancelledError:
+        run["status"] = "cancelled"
+        _wave_log(run, "Wave cancelled")
+    except Exception as e:  # noqa: BLE001
+        run["status"] = "error"
+        run["error"] = str(e)[:300]
+        _wave_log(run, f"Wave error: {str(e)[:260]}")
+    finally:
+        run["ended_at"] = time.time()
+
+
+def _wave_public(run: dict, brief: bool = False) -> dict:
+    out = {k: v for k, v in run.items() if not k.startswith("_") and (not brief or k not in ("shots", "log"))}
+    if brief:
+        out["log_tail"] = (run.get("log") or [])[-4:]
+    return out
+
+
+async def waves_list(req):
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as s:
+        env = await _wave_comfy_info(s)
+    runs = sorted(WAVE_RUNS.values(), key=lambda r: -(r.get("started_at") or 0))[:15]
+    active = next((r["id"] for r in runs if r.get("status") in ("running", "paused")), None)
+    return web.json_response({
+        "runs": [_wave_public(r, brief=True) for r in runs],
+        "active_id": active,
+        "gpus": _wave_detect_gpus(),
+        "has_sam3": env["has_sam3"],
+        "models": {
+            "fineporn": bool(_wave_resolve_asset(_WAVE_FINEPORN_UNET, env["unets"])),
+            "desirex": bool(_wave_resolve_asset(_WAVE_DESIREX_UNET, env["unets"])),
+            "pawg22": bool(_wave_resolve_asset(_WAVE_LORAS["pawg22"], env["loras"])),
+            "cowgirl": bool(_wave_resolve_asset(_WAVE_LORAS["cowgirl"], env["loras"])),
+            "cum": bool(_wave_resolve_asset(_WAVE_LORAS["cum"], env["loras"])),
+            "snofs": bool(_wave_resolve_asset(_WAVE_LORAS["snofs"], env["loras"])),
+        },
+    })
+
+
+async def waves_start(req):
+    if any(r.get("status") in ("running", "paused") for r in WAVE_RUNS.values()):
+        return web.json_response({"error": "A wave is already running — pause/stop it first before launching another"}, status=409)
+    d = await req.json()
+    char_ids = [str(x) for x in (d.get("char_ids") or []) if str(x).strip()]
+    shots = [s for s in (d.get("shots") or []) if isinstance(s, dict) and str(s.get("prompt") or "").strip()]
+    if not char_ids:
+        return web.json_response({"error": "Pick at least one character to run"}, status=400)
+    if not shots:
+        return web.json_response({"error": "Add at least one shot prompt before launching"}, status=400)
+
+    # Adult-only content safety check across all prompts & modifiers
+    global_prefix = str(d.get("global_prefix") or "")
+    global_suffix = str(d.get("global_suffix") or "")
+    for txt in [global_prefix, global_suffix, *(str(s.get("prompt") or "") for s in shots)]:
+        m = _WAVE_MINOR_RE.search(txt)
+        if m:
+            return web.json_response({"error": f"Blocked: prompt contains disallowed minor/school word “{m.group(0)}” — adults 21+ only"}, status=400)
+
+    try:
+        all_chars = {c["id"]: c for c in json.load(open(CHAR_FILE)) if isinstance(c, dict) and c.get("id")}
+    except (OSError, ValueError):
+        all_chars = {}
+
+    opts = d.get("options") or {}
+    skip_existing = bool(opts.get("skip_existing_sets"))
+    wave_set_keys = {str(s.get("setKey") or "v9-custom").strip().lower() for s in shots}
+    entries = []
+    for cid in char_ids:
+        c = all_chars.get(cid)
+        if not c:
+            continue
+        disp = str((c.get("site") or {}).get("name") or c.get("name") or cid).strip()
+        if skip_existing:
+            have_keys = {str(st.get("set_key") or "").lower() for st in ((c.get("site") or {}).get("sets") or []) if isinstance(st, dict) and st.get("items")}
+            if wave_set_keys.issubset(have_keys):
+                continue
+        entries.append({"id": cid, "name": disp, "status": "waiting", "step": "queued", "done_shots": 0, "total_shots": len(shots), "pushed": False})
+
+    if not entries:
+        return web.json_response({"error": "Every selected character already has all sets in this wave (uncheck 'Skip characters that already have these sets' to re-run)"}, status=400)
+
+    wid = uuid.uuid4().hex[:10]
+    ev = asyncio.Event()
+    ev.set()
+    run = {
+        "id": wid,
+        "wave_id": str(d.get("wave_id") or "custom"),
+        "wave_name": str(d.get("wave_name") or "Custom Wave")[:80],
+        "status": "running",
+        "started_at": time.time(),
+        "ended_at": None,
+        "gpus": int(opts.get("gpus") or 0) or _wave_detect_gpus(),
+        "done_chars": 0,
+        "total_chars": len(entries),
+        "failed_chars": 0,
+        "pushed_chars": 0,
+        "done_shots": 0,
+        "total_shots": len(entries) * len(shots),
+        "chars": entries,
+        "shots": shots,
+        "global_prefix": global_prefix,
+        "global_suffix": global_suffix,
+        "options": opts,
+        "recent_outputs": [],
+        "log": [],
+        "cancelled": False,
+        "_resume": ev,
+        "_pids": set(),
+    }
+    WAVE_RUNS[wid] = run
+    run["_task"] = _spawn(_wave_run_task(run))
+    return web.json_response(_wave_public(run))
+
+
+async def waves_status(req):
+    r = WAVE_RUNS.get(req.match_info["id"])
+    if not r:
+        raise web.HTTPNotFound(text="no such wave run")
+    return web.json_response(_wave_public(r))
+
+
+async def waves_pause(req):
+    r = WAVE_RUNS.get(req.match_info["id"])
+    if not r:
+        raise web.HTTPNotFound(text="no such wave run")
+    if r.get("status") == "running":
+        r["_resume"].clear()
+        r["status"] = "paused"
+        _wave_log(r, "Paused by user (active GPU shots will finish, holding next shots)")
+    return web.json_response(_wave_public(r))
+
+
+async def waves_resume(req):
+    r = WAVE_RUNS.get(req.match_info["id"])
+    if not r:
+        raise web.HTTPNotFound(text="no such wave run")
+    if r.get("status") == "paused":
+        r["status"] = "running"
+        r["_resume"].set()
+        _wave_log(r, "Resumed by user")
+    return web.json_response(_wave_public(r))
+
+
+async def waves_cancel(req):
+    r = WAVE_RUNS.get(req.match_info["id"])
+    if not r:
+        raise web.HTTPNotFound(text="no such wave run")
+    r["cancelled"] = True
+    r["_resume"].set()
+    r["status"] = "cancelled"
+    t = r.get("_task")
+    if t and not t.done():
+        t.cancel()
+    pids = list(r.get("_pids") or [])
+    async def _abort_comfy():
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as s:
+                if pids:
+                    await s.post(f"{COMFY}/queue", json={"delete": pids})
+                await s.post(f"{COMFY}/interrupt", json={})
+        except Exception:  # noqa: BLE001
+            pass
+    _spawn(_abort_comfy())
+    _wave_log(r, f"Stop requested ({len(pids)} active ComfyUI job(s) interrupted)")
+    return web.json_response(_wave_public(r))
+
+
 def main():
     app = web.Application(client_max_size=2 * 1024 ** 3, middlewares=[show_errors])
     app.on_startup.append(on_start)
@@ -8001,6 +9050,8 @@ def main():
         web.get("/studio-api/state/{name}", get_state), web.put("/studio-api/state/{name}", put_state),
         web.post("/studio-api/upload", upload), web.post("/studio-api/to-input", to_input), web.post("/studio-api/inputs/ensure", inputs_ensure), web.post("/studio-api/fetch-image", fetch_image), web.route("*", "/studio-api/proton", proton_status), web.route("*", "/studio-api/save-end", save_end), web.route("*", "/studio-api/migrate", migrate_route), web.post("/studio-api/drive/keys", drive_keys), web.route("*", "/studio-api/deepseek", deepseek_status), web.route("*", "/studio-api/deepseek/graph", deepseek_graph), web.get("/studio-api/deepseek/log", deepseek_log), web.post("/studio-api/board", make_board), web.get("/studio-api/cosplay/lookup", cosplay_lookup), web.get("/studio-api/posewear-test", posewear_test), web.get("/studio-api/posewear/{lib}", posewear_list), web.post("/studio-api/trainset/zip", trainset_zip), web.post("/studio-api/files/zip", files_zip),
         web.post("/studio-api/train", train_start), web.get("/studio-api/train/{id}", train_status), web.post("/studio-api/train/{id}/cancel", train_cancel),
+        web.get("/studio-api/waves", waves_list), web.post("/studio-api/waves/start", waves_start), web.get("/studio-api/waves/{id}", waves_status),
+        web.post("/studio-api/waves/{id}/pause", waves_pause), web.post("/studio-api/waves/{id}/resume", waves_resume), web.post("/studio-api/waves/{id}/cancel", waves_cancel),
         web.get("/studio-api/recent", recent),
         web.post("/studio-api/finish", finish), web.get("/studio-api/finish/{id}", finish_status),
         web.get("/studio-api/cost", cost),
