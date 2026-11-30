@@ -3318,12 +3318,23 @@ async def _rclone(*args: str, timeout: int = 1800) -> tuple[int, str]:
 async def _proton_setup() -> None:
     """write the rclone remote once per rental (passwords obscured); rclone keeps the login it gets in this file, so later
     copies don't log in again"""
-    if os.path.isfile(PROTON_CONF): return
+    if os.path.isfile(PROTON_CONF):
+        if _gdrive_token():
+            try:
+                txt = open(PROTON_CONF).read()
+                if "chunk_size" not in txt:
+                    with open(PROTON_CONF, "a") as fh:
+                        fh.write("\nchunk_size = 128M\nupload_cutoff = 128M\n")
+            except OSError:
+                pass
+        return
     os.makedirs(os.path.dirname(PROTON_CONF), exist_ok=True)
     if _gdrive_token():  # Google Drive (the remote keeps the name "proton" so every path stays the same)
         # your own Google client (GDRIVE_CLIENT_ID / GDRIVE_CLIENT_SECRET): rclone's shared one is being retired by Google.
         # The token must have been made with the same client (Connect Google Drive.bat passes them to rclone authorize).
         own = [x for kv in (("client_id", _drive_key("GDRIVE_CLIENT_ID")), ("client_secret", _drive_key("GDRIVE_CLIENT_SECRET"))) if kv[1] for x in kv]
+        # 128M upload chunks cut a 600 MB export from ~76 rate-limited 8M API calls down to 5 calls (~30-60s vs 30m timeout)
+        chunk_opts = ["chunk_size", "128M", "upload_cutoff", "128M"]
         # A token only refreshes with the client it was made with. Which one that was is easy to get wrong (Connect Google
         # Drive.bat run once without the client, once with it; an old token pasted along with the new one), so every sign-in
         # in GDRIVE_TOKEN is tried with your client and then with rclone's own, and the first pair Google accepts is kept.
@@ -3332,7 +3343,7 @@ async def _proton_setup() -> None:
         for i, tok, cl in tries:
             try: os.remove(PROTON_CONF)
             except OSError: pass
-            rc, out = await _rclone("config", "create", "proton", "drive", "scope", "drive", *cl, "token", tok, "--non-interactive", timeout=120)
+            rc, out = await _rclone("config", "create", "proton", "drive", "scope", "drive", *chunk_opts, *cl, "token", tok, "--non-interactive", timeout=120)
             if rc != 0: last = out.replace(tok, "•••"); continue
             DRIVE_HOW["own"] = bool(cl)
             if len(tries) == 1: DRIVE_HOW["how"] = "sign-in 1, " + ("your client" if cl else "rclone's client"); return
@@ -3907,7 +3918,8 @@ async def proton_sync(full: bool = False, force: bool = False) -> None:
             stamp = last_change()
             path, name = await asyncio.to_thread(_build_export, set(), False)
             try:
-                rc, out = await _rclone("copyto", path, f"proton:{folder}/exports/{name}", "--retries", "3", timeout=1800)
+                chunk_args = ["--drive-chunk-size", "128M", "--drive-upload-cutoff", "128M"] if _gdrive_token() else []
+                rc, out = await _rclone("copyto", path, f"proton:{folder}/exports/{name}", *chunk_args, "--retries", "3", timeout=1800)
                 if rc == 0: PROTON["sent_change"] = stamp
                 else: _drive_signin_bad(out); err = ("YOUR DRIVE IS FULL — " if _full(out) else _why_drive(out)) + "saving your characters and settings failed: " + _redact(out)[-400:]
             finally:
@@ -4985,12 +4997,13 @@ async def _update_lazy_bundles(folder: str, force: bool = False) -> dict:
         return sum(1 for _, _, fs in os.walk(CLOUD_THUMB_DIR) for fn in fs if fn.endswith(".webp"))
     tn = await asyncio.to_thread(count_thumbs)
     need_thumbs = tn > 0 and (force or not rfiles.get("thumbs.tar") or (tn - RESULTS_BUNDLE.get("thumbs", 0)) >= 15)
+    chunk_args = ["--drive-chunk-size", "128M", "--drive-upload-cutoff", "128M"] if _gdrive_token() else []
     if need_thumbs:
         tmp_th = os.path.join(WORK, f"thumbs-bundle-{uuid.uuid4().hex[:8]}.tar")
         try:
             packed = await asyncio.to_thread(_pack_thumbs_tar, CLOUD_THUMB_DIR, tmp_th)
             if packed > 0:
-                rc_t, _ = await _rclone("copyto", tmp_th, f"proton:{folder}/thumbs.tar", "--retries", "2", timeout=900)
+                rc_t, _ = await _rclone("copyto", tmp_th, f"proton:{folder}/thumbs.tar", *chunk_args, "--retries", "2", timeout=900)
                 if rc_t == 0:
                     RESULTS_BUNDLE["thumbs"] = packed
                     out["thumbs_uploaded"] = packed
@@ -5006,7 +5019,7 @@ async def _update_lazy_bundles(folder: str, force: bool = False) -> dict:
             rpacked = await asyncio.to_thread(_pack_recent_tar, src, tmp_rec, rdays, rmb)
             need_rec = rpacked > 0 and (force or not rfiles.get("recent.tar") or abs(rpacked - RESULTS_BUNDLE.get("recent", 0)) >= 5)
             if need_rec:
-                rc_r, _ = await _rclone("copyto", tmp_rec, f"proton:{folder}/recent.tar", "--retries", "2", timeout=900)
+                rc_r, _ = await _rclone("copyto", tmp_rec, f"proton:{folder}/recent.tar", *chunk_args, "--retries", "2", timeout=900)
                 if rc_r == 0:
                     RESULTS_BUNDLE["recent"] = rpacked
                     out["recent_uploaded"] = rpacked
@@ -9131,6 +9144,14 @@ def _wave_detect_gpus() -> int:
     return 1
 
 
+def _wave_chunk_size(gpus: int) -> int:
+    """Rolling chunk size for the stage-batched wave engine.
+    On 1-3 GPUs, batch 2x GPUs (capped at 6) to amortize model swaps; on 4+ GPUs (e.g. 8x 5090),
+    match exact GPU count so every stage barrier (cutouts, krea2_turbo, FinePorn, SAM 3) keeps 100% of GPUs busy."""
+    g = max(1, int(gpus or 1))
+    return max(2, g) if g >= 4 else max(1, min(6, g * 2))
+
+
 def _wave_resolve_asset(want: str, installed: dict[str, str]) -> str | None:
     if not want:
         return None
@@ -9503,7 +9524,7 @@ def _wave_maybe_compile(g: dict, model_ref: list, nid: str, env: dict, use_compi
 
 
 def _wave_is_compile_error(msg: str) -> bool:
-    return bool(re.search(r"torchcompile|inductor|triton|dynamo|compile", msg or "", re.I))
+    return bool(re.search(r"torchcompile|inductor|triton|dynamo|compile|fake tensor|plain tuple|castbiasweights|symbolic", msg or "", re.I))
 
 
 async def _wave_queue_and_wait(
@@ -9741,6 +9762,73 @@ def _wave_shot_primary_unet(shot: dict, env: dict) -> str:
     return krea_unet if (recipe in ("sfw_snap", "keyholder") or mode != "nude") else fineporn_unet
 
 
+def _wave_expr_profile(shot: dict) -> dict | None:
+    """Zero-red-face 3-variation expression auto-mix matched per shot role:
+      - Var 2 (v2_eyesclosed): Eyes-Closed Moan on creampies, fingering/vibrator, missionary peak
+      - Var 3 (v3_sultry): Sultry Wicked Stare (TheLook) on cuckold, keyholder, voyeur, cowgirl
+      - Var 1 (v1_lipbite): Natural Lip-Bite / parted breathing lips on intimate POVs & solo candids
+      - tongue_ecstasy: preserves open-mouth tongue-out expression on facial target/finish shots
+    All profiles enforce natural even complexion matching the reference (zero sunburn/blush redness)."""
+    mode = str(shot.get("mode") or "nude")
+    recipe = str(shot.get("recipe") or "auto")
+    if recipe == "auto":
+        recipe = "nude_solo" if mode == "nude" else "sfw_snap"
+    if mode != "nude" and recipe != "keyholder":
+        return None
+    ftag = str(shot.get("ftag") or "").lower()
+    tags = {str(t).strip().lower() for t in (shot.get("tags") or [])}
+
+    if "tongue" in ftag or "tongue_out" in tags or "facial_target" in tags:
+        return {
+            "key": "tongue_ecstasy",
+            "p1_loras": [("emo", 0.38)],
+            "p3_lora": ("emo", 0.25),
+            "p3_denoise": 0.23,
+            "p3_rb": 1.30,
+            "trig": "Detailed Emotions and Expressions,",
+            "expr_lock": "mouth opened wide with glossy tongue sticking out cleanly, heavy-lidded bedroom eyes, exact natural even complexion matching the second picture cleanly",
+        }
+    if (
+        recipe == "solo_creampie"
+        or "creampie" in ftag or "creampie" in tags
+        or "fingering" in ftag or "fingering" in tags
+        or "vibrator" in ftag or "vibrator" in tags
+        or "missionary" in ftag or "missionary" in tags
+    ):
+        return {
+            "key": "v2_eyesclosed",
+            "p1_loras": [("emo", 0.45)],
+            "p3_lora": ("emo", 0.25),
+            "p3_denoise": 0.23,
+            "p3_rb": 1.30,
+            "trig": "Detailed Emotions and Expressions,",
+            "expr_lock": "eyes softly closed in peaceful pleasure, mouth parted open mid-moan showing upper teeth, relaxed brows, exact natural even skin tone matching the second picture cleanly",
+        }
+    if (
+        recipe in ("cuck_clean", "pov_cowgirl", "keyholder")
+        or "chastity" in ftag or "cuck_" in ftag or "cowgirl" in ftag
+        or ("cuckold_pov" in tags and "finish_" not in ftag)
+    ):
+        return {
+            "key": "v3_sultry",
+            "p1_loras": [("look", 0.35)] if recipe == "keyholder" else [("look", 0.46), ("emo", 0.22)],
+            "p3_lora": ("look", 0.25),
+            "p3_denoise": 0.26,
+            "p3_rb": 1.34,
+            "trig": "LookDaal," if recipe == "keyholder" else "LookDaal, Detailed Emotions and Expressions,",
+            "expr_lock": "intense hooded bedroom eyes locked on camera, wicked teasing parted lips with subtle breathy smirk, exact natural even skin tone matching the second picture cleanly",
+        }
+    return {
+        "key": "v1_lipbite",
+        "p1_loras": [("emo", 0.30), ("look", 0.25)],
+        "p3_lora": None,
+        "p3_denoise": 0.27,
+        "p3_rb": 1.36,
+        "trig": "Detailed Emotions and Expressions, LookDaal,",
+        "expr_lock": "softly parted breathing lips or biting lightly on her lower lip, relaxed heavy-lidded bedroom eyes, exact natural even skin tone matching the second picture cleanly",
+    }
+
+
 def _wave_build_shot_graph(
     ref_inp: str, shot: dict, resolved_prompt: str, dna: dict, env: dict,
     opts: dict, global_prefix: str, global_suffix: str, seed: int, prefix: str,
@@ -9759,11 +9847,12 @@ def _wave_build_shot_graph(
 
     def add_lora(lst: list, key: str, weight: float):
         hit = _wave_resolve_asset(_WAVE_LORAS[key], loras_map)
-        if hit:
+        if hit and not any(x[0] == hit for x in lst):
             lst.append((hit, weight))
 
     p1_loras: list[tuple[str, float]] = []
     p2_loras: list[tuple[str, float]] = []
+    expr = _wave_expr_profile(shot)
 
     if recipe == "auto":
         recipe = "nude_solo" if mode == "nude" else "sfw_snap"
@@ -9777,10 +9866,13 @@ def _wave_build_shot_graph(
             add_lora(p1_loras, "snap_v2", 0.45)
             add_lora(p1_loras, "hotshot", 0.40)
             add_lora(p2_loras, "snap_v2", 0.35)
+        elif expr:
+            for lk, lw in expr["p1_loras"]:
+                add_lora(p1_loras, lk, lw)
     else:
         unet = fineporn_unet
         p2_unet = fineporn_unet
-        rb = 1.28
+        rb = 1.24 if expr else 1.28
         p2_den = 0.14
         if recipe == "pov_cowgirl" or ("cowgirl" in ftag and recipe == "pov"):
             add_lora(p1_loras, "cowgirl", 0.82)
@@ -9788,7 +9880,6 @@ def _wave_build_shot_graph(
             add_lora(p1_loras, "wet", 0.25)
         elif recipe in ("pov", "pov_doggy"):
             add_lora(p1_loras, "snofs", 0.42 if is_rear else 0.36)
-            add_lora(p1_loras, "nude", 0.30)
         elif recipe == "pov_cum":
             add_lora(p1_loras, "snofs", 0.36)
             add_lora(p1_loras, "cum", 0.55)
@@ -9801,18 +9892,18 @@ def _wave_build_shot_graph(
         elif recipe == "solo_creampie":
             add_lora(p1_loras, "cum", 0.60)
             add_lora(p1_loras, "wet", 0.40)
-            add_lora(p1_loras, "nude", 0.30)
         elif recipe == "clean_target":
             add_lora(p1_loras, "look", 0.35)
-            add_lora(p1_loras, "emo", 0.30)
-            add_lora(p1_loras, "nude", 0.30)
+            add_lora(p1_loras, "emo", 0.35)
         elif recipe == "cuck_clean":
-            add_lora(p1_loras, "snofs", 0.35)
-            add_lora(p1_loras, "nude", 0.30)
+            add_lora(p1_loras, "snofs", 0.38)
         else:  # nude_solo
-            add_lora(p1_loras, "nude", 0.35)
+            add_lora(p1_loras, "nude", 0.30)
             if "vibrator" in ftag or "fingering" in ftag or "wet" in ftag:
                 add_lora(p1_loras, "wet", 0.30)
+        if expr:
+            for lk, lw in expr["p1_loras"]:
+                add_lora(p1_loras, lk, lw)
 
     # CRITICAL: PAWGK2.2 ONLY on true rear/doggy shots — NEVER on front-facing poses (prevents front-boobs + rear-butt anatomies!)
     if is_rear and dna["pawg_weight"] > 0:
@@ -9832,10 +9923,11 @@ def _wave_build_shot_graph(
     gs = (global_suffix or "").strip()
     head = gp or "Crisp authentic candid modern iPhone 15 photograph filling the frame edge to edge"
     body_text = f"{resolved_prompt.strip()} {gs}".strip() if gs else resolved_prompt.strip()
+    expr_trig = f"{expr['trig']} " if (expr and expr["trig"].split(",")[0] not in body_text) else ""
     wrapped = (
-        f"{head} of this exact adult woman from the reference picture, "
-        f"keeping her exact face, eyes, makeup, {dna['hair']}, skin tone, and sculpted as a {bdesc}, {dress_clause}: {body_text} "
-        f"Calm low-noise background, accurate natural room color balance, realistic unretouched matte skin pores, natural bare hands and anatomy. Everyone is an adult."
+        f"{expr_trig}{head} of this exact adult woman from the reference picture, "
+        f"keeping her exact face, eyes, makeup, {dna['hair']}, exact natural even skin tone, and sculpted as a {bdesc}, {dress_clause}: {body_text} "
+        f"Calm low-noise background, accurate neutral room white balance, natural unretouched matte skin pores matching her reference complexion, natural bare hands and anatomy. Everyone is an adult."
     )
 
     g: dict = {
@@ -9916,20 +10008,40 @@ async def _wave_sam3_detect_one(
 
 def _wave_build_sam3_edit_graph(
     img_inp: str, W: int, H: int, box: dict, face_ref_inp: str, env: dict, seed: int, prefix: str,
-    use_compile: bool = False
+    use_compile: bool = False, expr: dict | None = None
 ) -> dict:
     r = _wave_face_window(box, W, H, 2.1)
     f = max(8, int(round(min(r["width"], r["height"]) * 0.12)))
     krea_unet = _wave_resolve_asset(_WAVE_KREA_UNET, env["unets"]) or _WAVE_KREA_UNET
     id_v2 = _wave_resolve_asset(_WAVE_ID_V2, env["loras"]) or _WAVE_ID_V2
-    inst = (
-        "Crisp modern iPhone close-up crop of this exact woman's face from the second picture: exact face shape, eyes, eyebrows, eyeliner, nose, lips, "
-        "clean natural unretouched matte skin, accurate room lighting. Preserve this crop's exact expression, head angle, gaze, and hair."
-    )
+    if expr:
+        inst = (
+            f"{expr['trig']} crisp modern iPhone close-up crop of this exact woman's face from the second picture: "
+            f"lock her exact bone structure, eyes, nose, eyebrows, makeup, hair, and exact natural even complexion from the second picture "
+            f"while preserving this crop's expression — {expr['expr_lock']}, accurate neutral room lighting, clean unretouched natural skin."
+        )
+        rb_use = float(expr["p3_rb"])
+        den_use = float(expr["p3_denoise"])
+    else:
+        inst = (
+            "Crisp modern iPhone close-up crop of this exact woman's face from the second picture: exact face shape, eyes, eyebrows, eyeliner, nose, lips, "
+            "clean natural unretouched matte skin, accurate room lighting. Preserve this crop's exact expression, head angle, gaze, and hair."
+        )
+        rb_use = 1.48
+        den_use = 0.36
     eg = {
         "1": {"class_type": "UNETLoader", "inputs": {"unet_name": krea_unet, "weight_dtype": "default"}},
         "2": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": id_v2, "strength_model": 1.0}},
-        "3": {"class_type": "ModelAttentionBackend", "inputs": {"model": ["2", 0], "attention": "comfy kitchen attention"}},
+    }
+    mnode = ["2", 0]
+    if expr and expr.get("p3_lora"):
+        lk, lw = expr["p3_lora"]
+        hit = _wave_resolve_asset(_WAVE_LORAS[lk], env["loras"])
+        if hit:
+            eg["30"] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": mnode, "lora_name": hit, "strength_model": lw}}
+            mnode = ["30", 0]
+    eg.update({
+        "3": {"class_type": "ModelAttentionBackend", "inputs": {"model": mnode, "attention": "comfy kitchen attention"}},
         "4": {"class_type": "CLIPLoader", "inputs": {"clip_name": _WAVE_KREA_CLIP, "type": "krea2", "device": "default"}},
         "5": {"class_type": "VAELoader", "inputs": {"vae_name": _WAVE_KREA_VAE}},
         "6": {"class_type": "LoadImage", "inputs": {"image": img_inp}},
@@ -9939,13 +10051,13 @@ def _wave_build_sam3_edit_graph(
         "10": {"class_type": "VAEEncode", "inputs": {"pixels": ["9", 0], "vae": ["5", 0]}},
         "11": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["7", 0], "upscale_method": "lanczos", "megapixels": 1.0, "resolution_steps": 16}},
         "12": {"class_type": "VAEEncode", "inputs": {"pixels": ["11", 0], "vae": ["5", 0]}},
-    }
+    })
     mod = _wave_maybe_compile(eg, ["3", 0], "70", env, use_compile)
     eg.update({
-        "13": {"class_type": "Krea2EditModelPatch", "inputs": {"model": mod, "source_latent": ["10", 0], "ref_boost": 1.48, "ref_boost_a": 1.0, "fit_mode": "fit", "vae": ["5", 0], "source_image": ["9", 0], "target_latent": ["10", 0], "source_latent_b": ["12", 0], "source_image_b": ["11", 0]}},
+        "13": {"class_type": "Krea2EditModelPatch", "inputs": {"model": mod, "source_latent": ["10", 0], "ref_boost": rb_use, "ref_boost_a": 1.0, "fit_mode": "fit", "vae": ["5", 0], "source_image": ["9", 0], "target_latent": ["10", 0], "source_latent_b": ["12", 0], "source_image_b": ["11", 0]}},
         "14": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": inst, "grounding_px": 768, "system_prompt": "", "image": ["9", 0], "image_b": ["11", 0]}},
         "15": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": "", "grounding_px": 768, "system_prompt": "", "image": ["9", 0], "image_b": ["11", 0]}},
-        "16": {"class_type": "KSampler", "inputs": {"model": ["13", 0], "seed": seed + 19, "steps": 6, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["14", 0], "negative": ["15", 0], "latent_image": ["10", 0], "denoise": 0.36}},
+        "16": {"class_type": "KSampler", "inputs": {"model": ["13", 0], "seed": seed + 19, "steps": 6, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["14", 0], "negative": ["15", 0], "latent_image": ["10", 0], "denoise": den_use}},
         "17": {"class_type": "VAEDecode", "inputs": {"samples": ["16", 0], "vae": ["5", 0]}},
         "18": {"class_type": "ImageScale", "inputs": {"image": ["17", 0], "upscale_method": "lanczos", "width": r["width"], "height": r["height"], "crop": "disabled"}},
         "19": {"class_type": "SolidMask", "inputs": {"value": 1.0, "width": r["width"], "height": r["height"]}},
@@ -9958,12 +10070,12 @@ def _wave_build_sam3_edit_graph(
 
 async def _wave_sam3_face_lock(
     session: aiohttp.ClientSession, run: dict, shot_ref: dict, face_ref_inp: str, env: dict, seed: int, prefix: str,
-    ws: _WaveComfyWS | None = None, use_compile: bool = False
+    ws: _WaveComfyWS | None = None, use_compile: bool = False, expr: dict | None = None
 ) -> dict:
     img_inp, W, H, boxes = await _wave_sam3_detect_one(session, run, shot_ref, ws=ws)
     if not boxes:
         return shot_ref
-    eg = _wave_build_sam3_edit_graph(img_inp, W, H, boxes[0], face_ref_inp, env, seed, prefix, use_compile=use_compile)
+    eg = _wave_build_sam3_edit_graph(img_inp, W, H, boxes[0], face_ref_inp, env, seed, prefix, use_compile=use_compile, expr=expr)
     return _wave_first_image(await _wave_queue_and_wait(session, eg, run, 160, ws=ws)) or shot_ref
 
 
@@ -10153,7 +10265,7 @@ async def _wave_run_task(run: dict):
                 # ================================================================
                 krea_unet = _wave_resolve_asset(_WAVE_KREA_UNET, env["unets"]) or _WAVE_KREA_UNET
                 fineporn_unet = _wave_resolve_asset(_WAVE_FINEPORN_UNET, env["unets"]) or _wave_resolve_asset(_WAVE_DESIREX_UNET, env["unets"]) or krea_unet
-                chunk_size = max(1, min(6, gpus * 2))
+                chunk_size = _wave_chunk_size(gpus)
                 queue = list(run["chars"])
                 total_chunks = (len(queue) + chunk_size - 1) // chunk_size
 
@@ -10449,7 +10561,8 @@ async def _wave_run_task(run: dict):
                                         async with gpu_sem:
                                             outs = await _queue_with_compile_heal(
                                                 lambda uc: _wave_build_sam3_edit_graph(
-                                                    img_inp, W, H, boxes[0], ctx["cut_inp"], env, sj["seed"], sj["fin_pref"], use_compile=uc
+                                                    img_inp, W, H, boxes[0], ctx["cut_inp"], env, sj["seed"], sj["fin_pref"],
+                                                    use_compile=uc, expr=_wave_expr_profile(sj["eff_shot"]),
                                                 ),
                                                 160,
                                             )
@@ -10533,7 +10646,10 @@ async def _wave_run_task(run: dict):
                                         raise RuntimeError(f"{ftag}: ComfyUI returned no image")
                                     if use_sam3:
                                         try:
-                                            locked = await _wave_sam3_face_lock(session, run, img_ref, cut_inp, env, seed, fin_pref, ws=ws, use_compile=compile_state["on"])
+                                            locked = await _wave_sam3_face_lock(
+                                                session, run, img_ref, cut_inp, env, seed, fin_pref,
+                                                ws=ws, use_compile=compile_state["on"], expr=_wave_expr_profile(eff_shot),
+                                            )
                                         except asyncio.CancelledError:
                                             raise
                                         except Exception:  # noqa: BLE001

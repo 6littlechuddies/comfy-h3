@@ -105,6 +105,9 @@ interface WaveStore {
 
 const initialPreset = BUILTIN_WAVES.find((w) => w.id === "wave_c") ?? BUILTIN_WAVES[0];
 const cloneShots = (shots: WaveShotSpec[]) => shots.map((s, i) => ({ ...s, id: `ws_${Date.now().toString(36)}_${i}_${s.ftag}`, tags: [...s.tags] }));
+/** Named site character (skips unnamed/empty draft cards like "Wavy Red Hair · Black Leather" from 1-click wave pools) */
+const isNamedRosterChar = (c: Character) =>
+  Boolean(c.site?.name?.trim()) && ((c.site?.sets?.length ?? 0) > 0 || Boolean(c.site?.bio?.trim()));
 
 export const useWaveLauncher = create<WaveStore>((set, get) => ({
   waveId: initialPreset.id,
@@ -134,11 +137,12 @@ export const useWaveLauncher = create<WaveStore>((set, get) => ({
       : { ...DEFAULT_BULK_SET };
     let selectedIds = get().selectedIds;
     if (chars?.length && get().quickUploads.length === 0) {
+      const roster = chars.filter(isNamedRosterChar);
       const pool = preset.defaultTarget === "cosplay"
-        ? chars.filter(isCosplayChar)
+        ? roster.filter(isCosplayChar)
         : preset.defaultTarget === "realistic"
-          ? chars.filter(isRealisticNonCosplay)
-          : chars;
+          ? roster.filter(isRealisticNonCosplay)
+          : roster;
       const missing = pool.filter((c) => {
         const cov = waveSetCoverage(c, shots);
         return cov.total > 0 && cov.have < cov.total;
@@ -467,11 +471,12 @@ export function WaveLauncherDrawer() {
     }
   };
 
-  const cosplays = useMemo(() => chars.filter(isCosplayChar), [chars]);
-  const realistics = useMemo(() => chars.filter(isRealisticNonCosplay), [chars]);
+  const rosterChars = useMemo(() => chars.filter(isNamedRosterChar), [chars]);
+  const cosplays = useMemo(() => rosterChars.filter(isCosplayChar), [rosterChars]);
+  const realistics = useMemo(() => rosterChars.filter(isRealisticNonCosplay), [rosterChars]);
   const missingIds = useMemo(
-    () => chars.filter((c) => { const cov = waveSetCoverage(c, shots); return cov.total > 0 && cov.have < cov.total; }).map((c) => c.id),
-    [chars, shots],
+    () => rosterChars.filter((c) => { const cov = waveSetCoverage(c, shots); return cov.total > 0 && cov.have < cov.total; }).map((c) => c.id),
+    [rosterChars, shots],
   );
   const missingCosplayIds = useMemo(
     () => cosplays.filter((c) => { const cov = waveSetCoverage(c, shots); return cov.total > 0 && cov.have < cov.total; }).map((c) => c.id),
