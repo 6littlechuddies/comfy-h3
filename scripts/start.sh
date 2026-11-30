@@ -161,6 +161,45 @@ MIN_MBPS="$MIN_MBPS" KILL_MBPS="$KILL_MBPS" SPEED_CHECK_SECONDS="$SPEED_CHECK_SE
 DL_PID=$!
 
 # ---- 3. ComfyUI ------------------------------------------------------------------------------
+# Guard ComfyUI-RMBG against multi-GPU race: AILab_BiRefNet.py rewrites birefnet.py in-place on load,
+# which truncates birefnet.py to 0 bytes when 2+ GPU workers run BiRefNetRMBG at once. Patch to atomic write-if-changed.
+python - <<'PY' 2>/dev/null || true
+import os
+ap = os.path.join(os.environ.get("COMFY_DIR", "/opt/ComfyUI"), "custom_nodes/ComfyUI-RMBG/py/AILab_BiRefNet.py")
+if os.path.isfile(ap):
+    a = open(ap, "r", encoding="utf-8").read()
+    old = (
+        "                with open(model_path, 'r', encoding='utf-8') as f:\n"
+        "                    model_content = f.read()\n"
+        "                model_content = model_content.replace(\"from .BiRefNet_config\", \"from BiRefNet_config\")\n"
+        "                model_content = model_content.replace(\n"
+        "                    \"attn = attn.view(B_ // nW, nW, self.num_heads, N, N) + mask.unsqueeze(1).unsqueeze(0)\",\n"
+        "                    \"attn = attn.view(B_ // nW, nW, self.num_heads, N, N) + mask.to(attn.dtype).unsqueeze(1).unsqueeze(0)\"\n"
+        "                )\n"
+        "                with open(model_path, 'w', encoding='utf-8') as f:\n"
+        "                    f.write(model_content)"
+    )
+    new = (
+        "                with open(model_path, 'r', encoding='utf-8') as f:\n"
+        "                    orig_content = f.read()\n"
+        "                model_content = orig_content.replace(\"from .BiRefNet_config\", \"from BiRefNet_config\")\n"
+        "                model_content = model_content.replace(\n"
+        "                    \"attn = attn.view(B_ // nW, nW, self.num_heads, N, N) + mask.unsqueeze(1).unsqueeze(0)\",\n"
+        "                    \"attn = attn.view(B_ // nW, nW, self.num_heads, N, N) + mask.to(attn.dtype).unsqueeze(1).unsqueeze(0)\"\n"
+        "                )\n"
+        "                if model_content != orig_content and 'class BiRefNet' in model_content:\n"
+        "                    tmp_p = f\"{model_path}.{os.getpid()}.tmp\"\n"
+        "                    with open(tmp_p, 'w', encoding='utf-8') as f:\n"
+        "                        f.write(model_content)\n"
+        "                    os.replace(tmp_p, model_path)"
+    )
+    if old in a:
+        tmp = ap + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(a.replace(old, new, 1))
+        os.replace(tmp, ap)
+        print("patched AILab_BiRefNet.py for multi-GPU atomic write")
+PY
 # LoRA Manager reads its CivitAI key from CIVITAI_API_KEY; reuse the template's CIVITAI_TOKEN
 [[ -n "${CIVITAI_TOKEN:-}" && -z "${CIVITAI_API_KEY:-}" ]] && export CIVITAI_API_KEY="$CIVITAI_TOKEN"
 if [[ -n "$EXTRA_PID" ]]; then status loading "finishing extra custom nodes"; wait "$EXTRA_PID"; cat /var/log/extra-nodes.log; fi
