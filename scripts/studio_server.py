@@ -8321,6 +8321,7 @@ async def _site_push(job: dict, d: dict):
                             **({"duration_s": it["duration"]} if it.get("duration") else {}),
                             **({"tags": list(it["tags"])} if isinstance(it.get("tags"), list) and it["tags"] else {}),
                             **({"shot_role": str(it["shot_role"])} if it.get("shot_role") else {}),
+                            **({"studio_slot_id": str(it["studio_slot_id"])} if it.get("studio_slot_id") else {}),
                         }
                         items.append(entry)
                     return {"set_key": target_key, "title": title, "description": st_.get("description", ""), "tier": st_.get("tier", "free"),
@@ -10461,6 +10462,7 @@ async def _wave_run_task(run: dict):
                             "rating": str(sh.get("rating") or sh.get("setRating") or "explicit"),
                             "tags": [str(t).strip() for t in (sh.get("tags") or []) if str(t).strip()],
                             **({"shot_role": str(sh["shotRole"])} if sh.get("shotRole") else {}),
+                            **({"studio_slot_id": str(sj["ftag"])} if sj.get("ftag") else {}),
                         }
                         ctx["shot_results"][sj["idx"]] = (sh, item)
                         ctx["fin_done"] += 1
@@ -10666,6 +10668,7 @@ async def _wave_run_task(run: dict):
                                 "rating": str(sh.get("rating") or sh.get("setRating") or "explicit"),
                                 "tags": [str(t).strip() for t in (sh.get("tags") or []) if str(t).strip()],
                                 **({"shot_role": str(sh["shotRole"])} if sh.get("shotRole") else {}),
+                                **({"studio_slot_id": str(ftag)} if ftag else {}),
                             }
                             shot_results[idx] = (sh, item)
                             entry["done_shots"] += 1
@@ -11244,7 +11247,7 @@ def _qa_stitch_sample_sheet(
             with Image.open(path) as im:
                 im = ImageOps.exif_transpose(im).convert("RGB")
                 im.thumbnail((tw - 6, th - 6), Image.Resampling.LANCZOS)
-                canvas.paste(im, (x0 + (tw - im.width) // 2, y0 + (th - im.height) // 2))
+                canvas.paste(im, (x0 + (tw - im.width) // 2, y0 + 24 + (th - im.height) // 2))
         except Exception:
             pass
         draw.rectangle([(x0 + 4, y0 + 4), (x0 + 180, y0 + 24)], fill=(14, 116, 144) if is_ref else (22, 101, 52))
@@ -11466,6 +11469,7 @@ async def _qa_queue_drain_task(
                                 "rating": str(sh.get("rating") or "explicit"),
                                 "tags": [str(t).strip() for t in (sh.get("tags") or []) if str(t).strip()],
                                 **({"shot_role": str(sh["shotRole"])} if sh.get("shotRole") else {}),
+                                **({"studio_slot_id": str(ftag)} if ftag else {}),
                             })
                             entry["done_shots"] += 1
                             run["done_shots"] += 1
@@ -11562,6 +11566,11 @@ async def qa_queue_sync_urgf(_req):
         note = str(entry.get("review_note") or "").strip()
         regen_items = entry.get("flagged_items") or entry.get("regen_items") or []
         slots = [int(it["index"]) for it in regen_items if isinstance(it, dict) and str(it.get("index", "")).isdigit() and int(it["index"]) > 0]
+        ftags = list(dict.fromkeys(
+            str(it.get("studio_slot_id") or "").strip()
+            for it in [*regen_items, *(entry.get("dropped_items") or [])]
+            if isinstance(it, dict) and str(it.get("studio_slot_id") or "").strip()
+        ))
         item_notes = [str(it.get("regen_note") or "").strip() for it in regen_items if isinstance(it, dict) and it.get("regen_note")]
         dropped = entry.get("dropped_items") or []
         drop_reasons = [str(d.get("reason") or "").strip() for d in dropped if isinstance(d, dict) and d.get("reason")]
@@ -11571,6 +11580,7 @@ async def qa_queue_sync_urgf(_req):
             "set_key": set_key,
             "set_id": entry.get("set_id"),
             "slots": slots,
+            "ftags": ftags,
             "reason": reason,
             "defects": sorted({*drop_reasons, *(str(r) for r in (entry.get("dropped_reasons") or []) if r)}),
             "source": "urgf_review",
