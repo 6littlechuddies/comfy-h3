@@ -11,6 +11,7 @@ import { useJobs } from "../lib/jobs";
 import { isCosplayChar, isRealisticNonCosplay, masterPackRef } from "../lib/masterPack";
 import {
   BUILTIN_WAVES,
+  COSPLAY_BENCHMARK_NAMES,
   DEFAULT_BULK_SET,
   DEFAULT_WAVE_OPTIONS,
   WAVE_BODY_TIERS,
@@ -19,6 +20,7 @@ import {
   WAVE_RECIPES,
   addQaQueueItems,
   allBuiltinWaveShots,
+  approveQaQueueItem,
   cancelWave,
   clearDoneQaQueue,
   deleteQaQueueItem,
@@ -645,6 +647,22 @@ export function WaveLauncherDrawer() {
               All Cosplays ({cosplays.length})
             </button>
           )}
+          {(() => {
+            const benchSet = new Set(COSPLAY_BENCHMARK_NAMES.map((n) => n.toLowerCase()));
+            const benchIds = chars
+              .filter((c) => benchSet.has((c.site?.name || c.name || "").trim().toLowerCase()))
+              .map((c) => c.id);
+            return benchIds.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setSelectedIds(benchIds)}
+                className="press tag-btn !h-6 !px-2 !text-[11px] !border-purple-400/60 text-purple-300"
+                title={`Select the 9-character Cosplay Leitmotif & Ethnicity benchmark: ${COSPLAY_BENCHMARK_NAMES.join(", ")}`}
+              >
+                9-Char Motif Bench ({benchIds.length})
+              </button>
+            ) : null;
+          })()}
           {realistics.length > 0 && (
             <button type="button" onClick={() => setSelectedIds(realistics.map((c) => c.id))} className="press tag-btn !h-6 !px-2 !text-[11px]">
               Realistic ({realistics.length})
@@ -745,6 +763,12 @@ export function WaveLauncherDrawer() {
           <input type="checkbox" className="mt-0.5" checked={options.torch_compile} onChange={(e) => setOptions({ torch_compile: e.target.checked })} />
           <span>
             <b>torch.compile</b> <span className="text-dim">(+15–30% on 20+ shots · ~20s warmup{env?.has_torch_compile === false ? " · unavailable here" : ""})</span>
+          </span>
+        </label>
+        <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted" title="Non-destructive 8-step ethnic face re-cast on [REF] (e.g. Ade -> East Asian, Tiva -> Japanese) before cutouts — never overwrites saved character [REF]">
+          <input type="checkbox" className="mt-0.5" checked={!!options.recast_ethnicity} onChange={(e) => setOptions({ recast_ethnicity: e.target.checked })} />
+          <span>
+            <b>Ethnic Re-cast [REF]</b> <span className="text-dim">(benchmark: Ade → East Asian, Tiva → Japanese)</span>
           </span>
         </label>
         <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
@@ -1438,6 +1462,19 @@ export function WaveWorkspace() {
                 toast((e as Error).message, "bad", "batch");
               }
             }}
+            onApproveSample={async (itemId) => {
+              setQaBusy(true);
+              try {
+                const res = await approveQaQueueItem(itemId);
+                useWaveLauncher.setState({ qaQueue: res });
+                await reloadCharacters().catch(() => {});
+                toast(`Approved & swapped ${res.replaced} slot${res.replaced === 1 ? "" : "s"} in-place (+${res.appended} new) inside ${res.set_key}!`, "good", "batch");
+              } catch (e) {
+                toast((e as Error).message, "bad", "batch");
+              } finally {
+                setQaBusy(false);
+              }
+            }}
             onRunNow={async (sampleMode, itemIds) => {
               setQaBusy(true);
               try {
@@ -1468,7 +1505,7 @@ export function WaveWorkspace() {
 
 // ------------------------------------------------------------------ QA Fix Queue ("To Be Fixed on Queue") Panel
 function QaFixQueuePanel({
-  qaQueue, busy, fileRef, onSyncUrGF, onImportFile, onTogglePref, onPatchItem, onDeleteItem, onClearDone, onRunNow,
+  qaQueue, busy, fileRef, onSyncUrGF, onImportFile, onTogglePref, onPatchItem, onDeleteItem, onClearDone, onApproveSample, onRunNow,
 }: {
   qaQueue: QaFixQueueState | null;
   busy: boolean;
@@ -1479,6 +1516,7 @@ function QaFixQueuePanel({
   onPatchItem: (itemId: string, patch: Partial<Pick<QaFixItem, "status" | "rebuild_cutout" | "sample_mode">>) => Promise<void>;
   onDeleteItem: (itemId: string) => Promise<void>;
   onClearDone: () => Promise<void>;
+  onApproveSample: (itemId: string) => Promise<void>;
   onRunNow: (sampleMode: boolean, itemIds?: string[]) => Promise<void>;
 }) {
   const items = qaQueue?.items ?? [];
@@ -1593,14 +1631,26 @@ function QaFixQueuePanel({
                       </button>
                     )}
                     {it.status === "sample_ready" && (
-                      <button
-                        type="button"
-                        disabled={busy || !!qaQueue?.running}
-                        onClick={() => void onRunNow(false, [it.id])}
-                        className="press rounded bg-accent/20 px-2 py-0.5 text-[11px] font-semibold text-accent hover:bg-accent/30"
-                      >
-                        Approve &amp; Replace
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          disabled={busy || !!qaQueue?.running}
+                          onClick={() => void onApproveSample(it.id)}
+                          className="press rounded bg-good/20 px-2 py-0.5 text-[11px] font-semibold text-good hover:bg-good/30"
+                          title="Swap ONLY these exact approved sample photo(s) in-place inside the character's set (zero re-rolling)"
+                        >
+                          Approve &amp; Swap In-Place
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy || !!qaQueue?.running}
+                          onClick={() => void onRunNow(true, [it.id])}
+                          className="press rounded bg-accent/15 px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/25"
+                          title="Generate a fresh random seed sample for these slots"
+                        >
+                          Re-roll
+                        </button>
+                      </>
                     )}
                     {it.status !== "queued" && it.status !== "running" && (
                       <button

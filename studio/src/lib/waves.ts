@@ -4,8 +4,11 @@
 import { loadState, saveState, type FileRef } from "./api";
 import type { Character } from "./characters";
 
-export type WaveMode = "nude" | "lingerie" | "sfw_swap" | "sfw_keep";
+export type WaveMode = "nude" | "lingerie" | "sfw_swap" | "sfw_keep" | "cosplay_kink";
 export type WaveRefMode = "auto" | "nude" | "clothed";
+export const COSPLAY_BENCHMARK_NAMES = [
+  "Albado", "Janey", "Eve", "Lupe", "Mirka", "Cantara", "Wren", "Ade", "Tiva",
+] as const;
 export type WaveBodyTier =
   | "image_faithful"
   | "slim_thick_curvy"
@@ -91,6 +94,7 @@ export interface WaveOptions {
   auto_push: boolean;
   drive_backup: boolean;
   skip_existing_sets: boolean;
+  recast_ethnicity?: boolean; // optional non-destructive 8-step ethnic [REF] re-cast (e.g. Ade/Tiva benchmark)
 }
 
 export const DEFAULT_WAVE_OPTIONS: WaveOptions = {
@@ -107,6 +111,7 @@ export const DEFAULT_WAVE_OPTIONS: WaveOptions = {
   auto_push: false,
   drive_backup: true,
   skip_existing_sets: false,
+  recast_ethnicity: false,
 };
 
 export interface WaveCharProgress {
@@ -182,11 +187,15 @@ export const WAVE_PLACEHOLDERS: { token: string; label: string; hint: string }[]
   { token: "{body}", label: "{body}", hint: "5-tier Body DNA description (rear-safe on rear shots)" },
   { token: "{hair}", label: "{hair}", hint: "Character's exact hair color & style lock" },
   { token: "{attitude}", label: "{attitude}", hint: "Dommy smirk for dom characters, sultry gaze for others" },
+  { token: "{motifs}", label: "{motifs}", hint: "3-Layer Leitmotif keep_always anchors (horns, wings, ears, hairpins, pushed-up glasses, choker)" },
+  { token: "{costume_kink}", label: "{costume_kink}", hint: "Cosplay-On Kink description (dress hiked up / unzipped while keeping signature accessories)" },
+  { token: "{ethnicity}", label: "{ethnicity}", hint: "Character's canonical ethnicity / complexion anchor" },
   { token: "{name}", label: "{name}", hint: "Character's site display name" },
 ];
 
 export const WAVE_MODES: { value: WaveMode; label: string }[] = [
-  { value: "nude", label: "Nude (bare cutout)" },
+  { value: "nude", label: "Nude (motif-locked bare cutout)" },
+  { value: "cosplay_kink", label: "Cosplay Kink (half-on clothed cutout + FinePorn)" },
   { value: "lingerie", label: "Lingerie (bare cutout)" },
   { value: "sfw_swap", label: "SFW outfit swap (bare cutout)" },
   { value: "sfw_keep", label: "SFW keep outfit (clothed cutout)" },
@@ -279,9 +288,9 @@ export const BUILTIN_WAVES: WavePreset[] = [
         "Upfront cleavage tease candid in {room}: she leans lightly forward toward the lens resting her bare fingertips lightly along the delicate lined opaque neckline of her {lingerie} (full cup coverage) worn directly against her bare collarbone and shoulders, playful smirk."),
       mk("v9-lingerie_thighs", "Lingerie & Thighs Focus", "premium", "suggestive", "suggestive", "lingerie_4_rear_thong", "countdown_lace", ["lingerie", "thong", "stockings"], "lingerie", "sfw_snap",
         "Rear three-quarter bedroom candid in {room}: standing beside her bed glancing back over her bare shoulder wearing solely {lingerie} with cheeky thong and garter straps directly on bare skin, framing her narrow waist and lifted sculpted lower glute curve.", true),
-      // 4. v9-selfies (4)
+      // 4. v9-selfies (4 — opaque crew-neck on #1 prevents SFW nipple slips!)
       mk("v9-selfies", "Casual Selfies & Towel / Morning", "free", "sfw", "sfw", "selfie_1_kissy_pov", "selfie_casual", ["selfie", "kiss"], "sfw_swap", "sfw_snap",
-        "Close-up chest-up front-camera iPhone 15 selfie taken casually with one hand off to the side in {room} (camera slightly above eye level, asymmetric off-center framing): head tilted playfully 15 degrees to one side, ONE eye playfully winking closed and the other eye sparkling warmly at the lens, soft relaxed lips gently pursed blowing a cute flirty kiss, one shoulder dropped casually wearing an opaque slouchy cream ribbed off-the-shoulder knit sweater exposing one bare collarbone, warm golden side-window light across her face and hair."),
+        "Close-up chest-up front-camera iPhone 15 selfie taken casually with one hand off to the side in {room} (camera slightly above eye level, asymmetric off-center framing): head tilted playfully 15 degrees to one side, ONE eye playfully winking closed and the other eye sparkling warmly at the lens, soft relaxed lips gently pursed blowing a cute flirty kiss, wearing an opaque fitted cream ribbed crew-neck knit sweater covering her chest completely, warm golden side-window light across her face and hair."),
       mk("v9-selfies", "Casual Selfies & Towel / Morning", "free", "sfw", "sfw", "selfie_2_damp_towel_kiss", "flushed_mirror_debrief", ["selfie", "towel", "shower"], "sfw_swap", "sfw_snap",
         "Authentic arm's-length front-camera modern iPhone selfie in {bath}: leaning lightly toward the lens blowing a cute kiss, wrapped securely in a thick opaque white bath towel tucked high and snug across her upper chest covering her whole torso down to mid-thigh with slightly damp post-shower hair and glowing clean skin."),
       mk("v9-selfies", "Casual Selfies & Towel / Morning", "free", "sfw", "sfw", "selfie_3_morning_shirt", "gfe_morning_shirt", ["selfie", "morning_light", "gfe"], "sfw_swap", "sfw_snap",
@@ -315,9 +324,9 @@ export const BUILTIN_WAVES: WavePreset[] = [
       mk("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_2_rev_cowgirl_bbc", "partner_pov_sex", ["pov", "cowgirl_pov", "ass", "bbc"], "nude", "pov_cowgirl",
         `reverse cowgirl position, vaginal penetration, first-person lying-back male POV looking up from the bed in {room}: she squats completely naked facing away from the camera straddling the hips of ${BLACK_MAN} (deep dark-brown Black male hands gripping her bare hips), arching her back and glancing back over her bare shoulder at the lens as his thick dark brown Black cock penetrates upward into her wet pussy from beneath her lifted round ass.`, true),
       mk("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_3_cowgirl_white", "partner_pov_sex", ["pov", "cowgirl_pov", "white_partner"], "nude", "pov_cowgirl",
-        `cowgirl position, vaginal penetration, first-person lying-back male POV looking up from the bed in {room}: she squats completely naked mid-bounce directly over the pelvis of ${WHITE_MAN} with knees spread wide open, lifting her hips slightly so his glistening thick erect fair-skinned white cock visibly penetrates straight vertically upward into her wet spread pussy directly underneath her pelvis between her open inner thighs (anatomically accurate vaginal penetration), looking straight down into the lens with {attitude}.`),
+        `cowgirl position, vaginal penetration, first-person lying-back male POV looking up from the bed in {room}: she rides completely naked seated low and flush down onto the lap of ${WHITE_MAN} with knees spread wide open, his glistening thick erect fair-skinned white cock deeply buried inside her wet pussy (close hips-flush penetration contact, zero floating gap), looking straight down into the lens with {attitude}.`),
       mk("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_4_cowgirl_bbc", "partner_pov_sex", ["pov", "cowgirl_pov", "bbc"], "nude", "pov_cowgirl",
-        `cowgirl position, vaginal penetration, first-person lying-back male POV looking up from the bed in {room}: she squats completely naked mid-bounce directly over the pelvis of ${BLACK_MAN} with knees spread wide open, lifting her hips slightly so his glistening thick dark brown Black cock visibly penetrates straight vertically upward into her wet spread pussy directly underneath her pelvis between her open inner thighs (anatomically accurate vaginal penetration), looking straight down into the lens with {attitude}.`),
+        `cowgirl position, vaginal penetration, first-person lying-back male POV looking up from the bed in {room}: she rides completely naked seated low and flush down onto the lap of ${BLACK_MAN} with knees spread wide open, his glistening thick dark brown Black cock deeply buried inside her wet pussy (close hips-flush penetration contact, zero floating gap), looking straight down into the lens with {attitude}.`),
       mk("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_5_missionary_white", "partner_pov_sex", ["pov", "missionary_pov", "white_partner"], "nude", "pov",
         `Detailed Emotions and Expressions, First-person missionary POV on the bed in {room}: she lies completely naked on her back with legs wrapped wide around the waist of ${WHITE_MAN} as his thick erect fair-skinned white cock thrusts deep inside her wet pussy, bare hands gripping the sheets, head tilted back into the pillow with eyes softly closed in pure bliss and mouth parted open mid-moan showing upper teeth, natural even skin tone.`),
       mk("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_6_missionary_bbc", "partner_pov_sex", ["pov", "missionary_pov", "bbc"], "nude", "pov",
@@ -386,6 +395,26 @@ export const BUILTIN_WAVES: WavePreset[] = [
         `LookDaal, Detailed Emotions and Expressions, Bedroom spectator POV in {room}: she stands completely naked beside ${BLACK_MAN} next to the messy bed with one bare arm draped possessively over his broad bare dark-skinned human shoulder while her other bare hand dangles a tiny silver padlock key toward the camera, chin slightly tucked locking intense hooded bedroom eyes straight into the lens with a wicked teasing parted-lip half-smirk, natural even skin tone.`),
       mk("v9-chastity_cuck", "Chastity & Keyholder Cuckold", "premium", "explicit", "explicit", "chastity_4_denied_corner_voyeur", "cuckold_pov_glance", ["cuckold_pov", "chastity_keyholder", "doggy", "bbc"], "nude", "pov_doggy",
         `LookDaal, Detailed Emotions and Expressions, Strict side-angle rear doggy denied voyeur POV from beside the bed in {room}: across the rumpled bedsheets she is completely naked on all fours facing away with her back deeply arched getting fucked hard from behind doggy-style by ${BLACK_MAN} (deep dark-brown Black male hands gripping her bare hips tightly as his thick dark brown Black cock penetrates deep inside her wet pussy from behind), looking back over her bare shoulder locking intense hooded bedroom eyes straight into the viewer's camera with chin slightly tucked and a wicked teasing breathy half-smirk as her lips part slightly, natural even skin tone.`, true),
+    ],
+  },
+  {
+    id: "cosplay_motif_bench",
+    name: "Cosplay Motif & Ethnicity Test (9-Char Benchmark)",
+    badge: "Motif Test",
+    summary: "4 shots/char testing 3-Layer Leitmotifs (horns/wings/ears/pushed-up glasses), Costume-On Kink, and ethnicity anchoring (incl. optional Ade/Tiva re-cast)",
+    builtin: true,
+    defaultTarget: "cosplay",
+    globalPrefix: "",
+    globalSuffix: "",
+    shots: [
+      mk("v9-cosplay_strip", "Cosplay Motif & Half-On Kink", "premium", "explicit", "explicit", "bench_1_motif_nude_solo", "explicit_solo_peak", ["solo", "spread", "cosplay"], "nude", "nude_solo",
+        "Detailed Emotions and Expressions, LookDaal, Candid bedroom POV on her bed in {room}: she lies completely naked on her back with knees bent wide open showing her wet pussy cleanly, bare arms and bare hands with {motifs} clearly preserved, head propped on pillows softly biting her lower lip with relaxed heavy-lidded bedroom eyes, natural even skin tone."),
+      mk("v9-cosplay_strip", "Cosplay Motif & Half-On Kink", "premium", "explicit", "explicit", "bench_2_motif_doggy_pov", "partner_pov_sex", ["partnered", "pov", "doggy", "white_partner", "cosplay"], "nude", "pov_doggy",
+        "Detailed Emotions and Expressions, LookDaal, Strict rear-from-behind first-person doggy POV on the bed in {room}: she is completely naked on all fours facing away with {motifs} clearly preserved, fair-skinned white male hands gripping her bare hips while his thick erect fair-skinned white cock penetrates her wet pussy from behind, glancing back over her bare shoulder biting her lower lip with heavy-lidded bedroom eyes, natural even skin tone.", true),
+      mk("v9-cosplay_strip", "Cosplay Motif & Half-On Kink", "premium", "explicit", "explicit", "bench_3_costume_kink_explicit", "cosplay_explicit_finale", ["solo", "cosplay", "breasts_bare", "pussy"], "cosplay_kink", "nude_solo",
+        "Detailed Emotions and Expressions, LookDaal, Intimate candid bedroom POV in {room}: perched back on her messy bed with knees spread wide, wearing {costume_kink} so her iconic outfit stays unmistakably visible while her bare natural breasts and glistening wet pussy are fully exposed, bare hands lightly parting her clothes with sultry direct bedroom eye contact, natural even skin tone."),
+      mk("v9-cosplay_strip", "Cosplay Motif & Half-On Kink", "premium", "explicit", "sfw", "bench_4_world_selfie", "cosplay_unzipped", ["solo", "cosplay", "selfie", "clothed"], "sfw_keep", "sfw_snap",
+        "Casual arm's-length front-camera modern iPhone 15 selfie in {room}: wearing her exact iconic cosplay outfit from the reference picture with {motifs} clearly visible, warm authentic expression and relaxed eye contact straight into the lens, natural unretouched skin."),
     ],
   },
   {
@@ -745,16 +774,16 @@ export function resolveShotPreview(
   const resolved = shot.prompt.replace(/\{([a-z_]+)\}/g, (m, k) => rep[k] ?? m);
   const body = globalSuffix.trim() ? `${resolved.trim()} ${globalSuffix.trim()}` : resolved.trim();
   const effMode: WaveMode = refMode === "clothed" ? "sfw_keep" : shot.mode;
-  const recipe = shot.recipe === "auto" ? (effMode === "nude" ? "nude_solo" : "sfw_snap") : shot.recipe;
-  const unet = recipe === "sfw_snap" || recipe === "keyholder" || effMode !== "nude" ? "Krea 2 Turbo" : "FinePorn V fp8";
+  const recipe = shot.recipe === "auto" ? (effMode === "nude" || effMode === "cosplay_kink" ? "nude_solo" : "sfw_snap") : shot.recipe;
+  const unet = recipe === "sfw_snap" || recipe === "keyholder" || (effMode !== "nude" && effMode !== "cosplay_kink") ? "Krea 2 Turbo" : "FinePorn V fp8";
   const refCutout =
     refMode === "clothed"
       ? "Clothed Cutout (forced)"
       : refMode === "nude"
         ? "Bare-Skin Nude Cutout (forced)"
-        : shot.mode === "sfw_keep"
+        : shot.mode === "sfw_keep" || shot.mode === "cosplay_kink"
           ? "Clothed Cutout"
-          : "Bare-Skin Nude Cutout";
+          : "Motif-Locked Nude Cutout";
   const loras: string[] = ["Identity Edit V2 @1.0"];
   if (recipe === "sfw_snap") loras.push("SnapV2 @0.45", "HotShot @0.40");
   else if (recipe === "pov_cowgirl") loras.push("Cowgirl @0.82", "NSFW Helper @0.35", "Wet @0.25");
@@ -935,6 +964,16 @@ export const runQaQueueNow = (opts?: {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(opts ?? {}),
+    },
+  );
+
+export const approveQaQueueItem = (itemId: string) =>
+  apiJson<QaFixQueueState & { ok: boolean; char_id: string; set_key: string; replaced: number; appended: number }>(
+    "/studio-api/qa-queue/approve",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ item_id: itemId }),
     },
   );
 

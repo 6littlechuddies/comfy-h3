@@ -83,7 +83,7 @@ STRICT ANTI-HALLUCINATION & QUALITY RULES:
 - NEVER call a human partner's penis a dildo or vibrator; distinguish clear/realistic dildo vs wand vibrator.
 - ALWAYS tag specific cum placement when visible: cum_face, cum_mouth, cum_chest, cum_ass, creampie, facial_target, cum_finish.
 - animate_ready = true ONLY when score >= 8, face_match is exact/good, zero hand/limb artifacts, and clean framing suitable for MiniMax H3 video animation.
-- Flag extra_limbs, phantom_body_parts, mangled_hands, anatomy_melt, genital_artifact, animal_artifact, white_gloves, sfw_nipple_slip, wrong_theme, wrong_ears_or_prop, outfit_hallucination, garbled_text, face_drift.
+- Flag extra_limbs, phantom_body_parts, mangled_hands, anatomy_melt, genital_artifact, animal_artifact, white_gloves, black_gloves, sfw_nipple_slip, wrong_theme, wrong_ears_or_prop, missing_motif, outfit_hallucination, garbled_text, face_drift.
 - Verify folder match: v9-selfies/intro-images MUST have zero bare nipples; v9-chastity_cuck MUST show key/padlock/chastity or denied voyeur framing; v9-cum_finishes MUST show cum/tongue/creampie; v9-partner_pov = 2-person penetrative sex; v9-pov_oral_finish = blowjob/titjob/oral finish; v9-cuckold = 3-person/spectator cuckold POV.
 """
 
