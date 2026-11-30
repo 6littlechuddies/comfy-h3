@@ -9176,6 +9176,142 @@ def _wave_sanitize_lore(text: str) -> str:
     return out
 
 
+_WAVE_COSPLAY_MOTIFS: dict[str, dict[str, str]] = {
+    # 9-character Cosplay Leitmotif & Ethnicity Benchmark + key iconic roster entries
+    "albado": {
+        "ethnicity": "",
+        "keep_always": "curved white-and-black succubus horns on her head, black feathered waist wings, golden yellow eyes, and thin black-gold neck choker",
+        "costume_kink": "her white-and-gold armored gown unzipped and pulled open at the chest and hiked high around her waist with her black feathered waist wings and curved horns intact",
+    },
+    "janey": {
+        "ethnicity": "",
+        "keep_always": "short black bob with pink and blue streaks, round blue sunglasses pushed up resting on top of her head (eyes uncovered for clear eye contact), and dark neck choker",
+        "costume_kink": "her cropped jacket unzipped open over her bare breasts with shorts unbuttoned and pushed down, round blue sunglasses pushed up on her head",
+    },
+    "eve": {
+        "ethnicity": "",
+        "keep_always": "long magenta hair with bangs, yellow eyes, black curved horns, pointed ears, and black neck choker",
+        "costume_kink": "her black-and-purple spiked bodysuit unzipped down the front and pulled aside at the crotch, black horns, pointed ears, and choker still on",
+    },
+    "lupe": {
+        "ethnicity": "Japanese",
+        "keep_always": "long silver-white hair with red streaks, tall pointed wolf ears, and bright red eyes",
+        "costume_kink": "her red-trimmed cosplay wrap loosened off her shoulders and hiked up around her waist with her tall pointed wolf ears intact",
+    },
+    "mirka": {
+        "ethnicity": "dark-skinned Black athletic",
+        "keep_always": "tall white rabbit ears on top of her head, long straight white hair, bright red eyes, and rich deep dark-brown athletic skin",
+        "costume_kink": "her white-and-navy hero leotard pulled aside at her chest and crotch with her tall white rabbit ears still on",
+    },
+    "cantara": {
+        "ethnicity": "",
+        "keep_always": "long wavy lavender hair, purple eyes, and black lace choker with purple gem",
+        "costume_kink": "her black-and-gold corset unlaced open over bare breasts and black lace witch hat resting on her lavender hair",
+    },
+    "alcine": {
+        "ethnicity": "",
+        "keep_always": "black wavy bob, golden eyes, black lace choker, and classic white pearl necklace",
+        "costume_kink": "her cream satin gown hiked high around her hips and neckline pulled down below her bare breasts, pearl necklace and black lace choker still on",
+    },
+    "wren": {
+        "ethnicity": "",
+        "keep_always": "short red bob, green eyes, sleek black bat-ear headband pushed cleanly into her hair, and thin black bat choker",
+        "costume_kink": "her black-and-red armored batsuit unzipped down past her waist with her red-lined cape draped back over her bare shoulders",
+    },
+    "ade": {
+        "ethnicity": "Chinese-American East Asian",
+        "keep_always": "sharp short black bob with bangs, sleek black neck choker, and delicate East Asian facial features",
+        "costume_kink": "her red ribbed knit turtleneck dress hiked high around her waist with her black leather shoulder harness straps, black choker, and thigh-high stockings still on",
+        "recast_ethnicity": "stunning 23-year-old Chinese-American East Asian woman with refined East Asian facial bone structure, soft almond dark brown eyes, smooth warm ivory Asian skin",
+    },
+    "tiva": {
+        "ethnicity": "Japanese",
+        "keep_always": "long layered dark brown hair with bangs, delicate Japanese facial features, thin black choker with silver charm, and reddish-brown eyes",
+        "costume_kink": "her white cropped tank pulled up above her bare breasts and dark pleated mini-skirt hiked up with her suspender straps and black thigh-high stockings still on",
+        "recast_ethnicity": "stunning 23-year-old Japanese woman with delicate authentic Japanese facial features, expressive dark reddish-brown almond eyes, smooth natural warm Asian skin",
+    },
+    "ori": {
+        "ethnicity": "Japanese",
+        "keep_always": "long bright orange wavy hair, blue six-petal flower hairpin on her right temple, and orange sunglasses pushed up resting on top of her head",
+        "costume_kink": "her cream laced crop top pulled open and white draped skirt pushed down around her hips, blue flower hairpin and pushed-up sunglasses intact",
+    },
+    "frier": {
+        "ethnicity": "",
+        "keep_always": "long silver twin-tails tied with white ribbons, pointed elf ears, green eyes, and red drop earrings",
+        "costume_kink": "her white gold-trimmed mage cape and striped top pulled up above her bare chest with white thigh-high stockings and pointed elf ears intact",
+    },
+    "ahry": {
+        "ethnicity": "Korean",
+        "keep_always": "long flowing black hair, tall pointed black fox ears, golden yellow eyes, and thin gold-red choker",
+        "costume_kink": "her red-and-white gold-trimmed kimono dress parted open off her shoulders and hips with her black fox ears intact",
+    },
+    "tohsake": {
+        "ethnicity": "Japanese",
+        "keep_always": "long dark brown straight hair with bangs tied with twin black hair ribbons and purple eyes",
+        "costume_kink": "her red high-collar jacket unbuttoned open over bare breasts and black thigh-high stockings still on with twin black hair ribbons intact",
+    },
+    "saoirse": {
+        "ethnicity": "",
+        "keep_always": "long straight platinum blonde hair, light blue eyes, and subtle emerald-silver neck ribbon",
+        "costume_kink": "her white collared shirt unbuttoned and pleated skirt hiked up around her waist with her green-and-silver house tie still loosely knotted around her bare neck",
+    },
+    "claire": {
+        "ethnicity": "",
+        "keep_always": "long straight black hair with bangs, black choker with silver cross necklace, nose ring, and dark lipstick",
+        "costume_kink": "her black lace corset top pulled down below her bare breasts with her silver cross choker and dark thigh-high fishnets still on",
+    },
+    "somra": {
+        "ethnicity": "Latina",
+        "keep_always": "long black-and-purple side-shaved undercut hair, purple eyes, and warm Latina complexion",
+        "costume_kink": "her purple-and-black leather jacket open over her unzipped black bodysuit",
+    },
+}
+
+
+def _wave_extract_motifs(c: dict, nm: str) -> dict[str, str]:
+    """Resolve 3-layer leitmotif + ethnicity DNA from explicit character overrides, curated registry, or core_look."""
+    s = c.get("site") or {}
+    reg = _WAVE_COSPLAY_MOTIFS.get(nm, {})
+    custom = c.get("motifs") if isinstance(c.get("motifs"), dict) else {}
+    explicit_eth = str(c.get("ethnicity") or s.get("ethnicity") or "").strip()
+    ethnicity = explicit_eth or str(custom.get("ethnicity") or reg.get("ethnicity") or "").strip()
+    keep = str(custom.get("keep_always") or reg.get("keep_always") or "").strip()
+    costume_kink = str(custom.get("costume_kink") or reg.get("costume_kink") or "").strip()
+    recast_eth = str(custom.get("recast_ethnicity") or reg.get("recast_ethnicity") or "").strip()
+
+    if not keep:
+        look = " ".join(str(x or "") for x in (
+            c.get("hair"), c.get("eyes"), c.get("details"), c.get("wears"),
+            (s.get("sheet") or {}).get("appearance") if isinstance(s.get("sheet"), dict) else "",
+        )).lower()
+        found: list[str] = []
+        for pat, desc in (
+            (r"\bhorns?\b", "her signature horns on her head"),
+            (r"\b(?:black|white|feathered|demon|angel)\s+wings?\b|\bwings\b", "her signature feathered wings"),
+            (r"\b(?:rabbit|bunny)\s+ears?\b", "her tall rabbit ears"),
+            (r"\bfox\s+ears?\b", "her pointed fox ears"),
+            (r"\bwolf\s+ears?\b", "her tall pointed wolf ears"),
+            (r"\belf\s+ears?\b|\bpointed\s+ears?\b", "her pointed elf ears"),
+            (r"\bcat\s+ears?\b", "her cat ears"),
+            (r"\b(?:flower\s+)?hair\s*(?:pin|clip)\b", "her signature hairpin"),
+            (r"\b(?:white|black|red|pink)\s+(?:ribbons?|bows?)\b", "her signature hair ribbons"),
+            (r"\bchoker\b", "her signature neck choker"),
+            (r"\bforehead\s+gem\b", "her forehead gem"),
+            (r"\bsunglasses\b", "her sunglasses pushed up resting on top of her hair (eyes uncovered)"),
+        ):
+            if re.search(pat, look):
+                found.append(desc)
+        keep = ", ".join(found[:4])
+    if not costume_kink:
+        costume_kink = "her iconic outfit from the reference picture unzipped and pulled aside exposing her bare breasts and wet pussy while keeping her signature accessories and stockings on"
+    return {
+        "ethnicity": ethnicity,
+        "keep_always": keep,
+        "costume_kink": costume_kink,
+        "recast_ethnicity": recast_eth,
+    }
+
+
 def _wave_classify_dna(c: dict, use_body_dna: bool = True, tier_override: str = "") -> dict:
     s = c.get("site") or {}
     nm = str(s.get("name") or c.get("name") or "").strip().lower()
@@ -9285,11 +9421,16 @@ def _wave_classify_dna(c: dict, use_body_dna: bool = True, tier_override: str = 
         "low-angle commanding presence looking slightly down her nose with a confident predatory dommy smirk"
         if is_dom else "confident direct sultry eye contact straight into the lens"
     )
+    motifs = _wave_extract_motifs(c, nm)
     return {
         "tier": tier, "is_dom": is_dom, "pawg_weight": pawg_w,
         "body_desc": body_desc, "body_desc_front": body_desc_front,
         "lingerie": lingerie, "room": room, "bath": bath,
         "hair": hair, "attitude": attitude,
+        "ethnicity": motifs["ethnicity"],
+        "keep_always": motifs["keep_always"],
+        "costume_kink": motifs["costume_kink"],
+        "recast_ethnicity": motifs["recast_ethnicity"],
         "name": str(s.get("name") or c.get("name") or "her").strip(),
     }
 
@@ -9304,6 +9445,9 @@ def _wave_fill_tokens(text: str, dna: dict, is_rear: bool = False) -> str:
         "body_front": dna["body_desc_front"],
         "hair": dna["hair"],
         "attitude": dna["attitude"],
+        "ethnicity": dna.get("ethnicity") or "",
+        "motifs": dna.get("keep_always") or "",
+        "costume_kink": dna.get("costume_kink") or "",
         "name": dna["name"],
     }
     return _wave_sanitize_lore(re.sub(r"\{([a-z_]+)\}", lambda m: rep.get(m.group(1), m.group(0)), text or ""))
@@ -9668,14 +9812,53 @@ def _wave_neutral_cutout_graph(orig_cut_inp: str, slug: str, dna: dict, env: dic
     return g
 
 
+def _wave_recast_ref_graph(base_inp: str, slug: str, dna: dict, env: dict, use_compile: bool = False) -> dict:
+    """Optional non-destructive 8-step Krea 2 Edit V2 ethnic face re-cast keeping exact cosplay outfit, pose & world."""
+    krea_unet = _wave_resolve_asset(_WAVE_KREA_UNET, env["unets"]) or _WAVE_KREA_UNET
+    gen_v2 = _wave_resolve_asset(_WAVE_GEN_V2, env["loras"]) or _WAVE_GEN_V2
+    target_eth = dna.get("recast_ethnicity") or dna.get("ethnicity") or "authentic natural adult woman"
+    keep_note = f", keeping {dna['keep_always']} intact" if dna.get("keep_always") else ""
+    prompt = (
+        f"Edit ONLY her face and complexion into a {target_eth}, preserving her exact cosplay outfit, hair color, "
+        f"hairstyle, pose, camera framing, lighting, and background verbatim{keep_note}. Natural unretouched skin."
+    )
+    g = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": krea_unet, "weight_dtype": "default"}},
+        "2": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": gen_v2, "strength_model": 1.0}},
+        "3": {"class_type": "ModelAttentionBackend", "inputs": {"model": ["2", 0], "attention": "comfy kitchen attention"}},
+        "4": {"class_type": "CLIPLoader", "inputs": {"clip_name": _WAVE_KREA_CLIP, "type": "krea2", "device": "default"}},
+        "5": {"class_type": "VAELoader", "inputs": {"vae_name": _WAVE_KREA_VAE}},
+        "6": {"class_type": "LoadImage", "inputs": {"image": base_inp}},
+        "7": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["6", 0], "upscale_method": "lanczos", "megapixels": 1.0, "resolution_steps": 16}},
+        "8": {"class_type": "VAEEncode", "inputs": {"pixels": ["7", 0], "vae": ["5", 0]}},
+    }
+    mod = _wave_maybe_compile(g, ["3", 0], "70", env, use_compile)
+    g.update({
+        "9": {"class_type": "Krea2EditModelPatch", "inputs": {"model": mod, "source_latent": ["8", 0], "ref_boost": 1.0, "ref_boost_a": 1.0, "fit_mode": "fit", "vae": ["5", 0], "source_image": ["7", 0], "target_latent": ["8", 0]}},
+        "10": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": prompt, "grounding_px": 768, "system_prompt": "", "image": ["7", 0]}},
+        "11": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": "", "grounding_px": 768, "system_prompt": "", "image": ["7", 0]}},
+        "12": {"class_type": "KSampler", "inputs": {"model": ["9", 0], "seed": random.randint(1, 2**31 - 1), "steps": 8, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["10", 0], "negative": ["11", 0], "latent_image": ["8", 0], "denoise": 1.0}},
+        "13": {"class_type": "VAEDecode", "inputs": {"samples": ["12", 0], "vae": ["5", 0]}},
+        "14": {"class_type": "SaveImage", "inputs": {"images": ["13", 0], "filename_prefix": f"studio/_work/wave_recast_{slug}"}},
+    })
+    return g
+
+
 def _wave_nude_cutout_graph(cut_inp: str, slug: str, dna: dict, env: dict, use_compile: bool = False) -> dict:
     krea_unet = _wave_resolve_asset(_WAVE_KREA_UNET, env["unets"]) or _WAVE_KREA_UNET
     fineporn_unet = _wave_resolve_asset(_WAVE_FINEPORN_UNET, env["unets"]) or _wave_resolve_asset(_WAVE_DESIREX_UNET, env["unets"]) or krea_unet
     gen_v2 = _wave_resolve_asset(_WAVE_GEN_V2, env["loras"]) or _WAVE_GEN_V2
+    eth = str(dna.get("ethnicity") or "").strip()
+    eth_lead = f"{eth} adult woman, " if eth else ""
+    eth_skin = f"{eth} facial features and exact natural reference complexion" if eth else "exact natural reference skin tone"
+    keep_always = str(dna.get("keep_always") or "").strip()
+    neck_clause = "" if "choker" in keep_always.lower() or "necklace" in keep_always.lower() else "bare neck, "
+    motif_clause = f", explicitly preserving {keep_always}" if keep_always else ""
     nude_prompt = (
-        f"Completely naked bare skin head to toe, bare neck, bare shoulders, bare arms hanging relaxed straight down at her sides, "
+        f"Completely naked {eth_lead}bare skin head to toe, {neck_clause}bare shoulders, bare arms hanging relaxed straight down at her sides, "
         f"empty bare hands and bare fingers resting beside her hips, bare breasts, bare stomach, bare hips and bare legs, "
-        f"sculpted as a {dna['body_desc']}, keeping her exact face, eyes, hair color, hairstyle, and skin tone on flat #808080 neutral grey background. Clean dry matte bare skin."
+        f"sculpted as a {dna['body_desc']}, keeping her exact face, eyes, hair color, hairstyle, and {eth_skin}{motif_clause} "
+        f"on flat #808080 neutral grey background. Clean dry matte bare skin."
     )
     g = {
         "1": {"class_type": "UNETLoader", "inputs": {"unet_name": fineporn_unet, "weight_dtype": "default"}},
@@ -9704,12 +9887,20 @@ async def _wave_build_cutouts(
     base_inp: str, slug: str, dna: dict, env: dict, opts: dict, needs_nude: bool,
     ws: _WaveComfyWS | None = None
 ) -> tuple[str, str, dict | None, dict | None]:
-    reuse = opts.get("reuse_cutouts", True)
+    reuse = opts.get("reuse_cutouts", True) and not (opts.get("recast_ethnicity") and dna.get("recast_ethnicity"))
     want_neutral = opts.get("neutral_cutout", True)
     cut_inp = None
     nude_inp = None
     cut_out_ref = None
     nude_out_ref = None
+
+    if opts.get("recast_ethnicity") and dna.get("recast_ethnicity"):
+        await _wave_wait_if_paused(run)
+        async with gpu_sem:
+            recast_ref = _wave_first_image(await _wave_queue_and_wait(session, _wave_recast_ref_graph(base_inp, slug, dna, env), run, 200, ws=ws))
+        if recast_ref:
+            base_inp = await asyncio.to_thread(_wave_to_input_local, recast_ref)
+            _wave_log(run, f"ETHNIC RE-CAST [REF] {dna['name']} -> {dna['ethnicity']}")
 
     if reuse:
         hit_cut, hit_nude = _wave_find_cached_cutouts(slug, want_neutral, needs_nude)
@@ -9757,10 +9948,10 @@ def _wave_shot_primary_unet(shot: dict, env: dict) -> str:
     mode = str(shot.get("mode") or "nude")
     recipe = str(shot.get("recipe") or "auto")
     if recipe == "auto":
-        recipe = "nude_solo" if mode == "nude" else "sfw_snap"
+        recipe = "nude_solo" if mode in ("nude", "cosplay_kink") else "sfw_snap"
     krea_unet = _wave_resolve_asset(_WAVE_KREA_UNET, env["unets"]) or _WAVE_KREA_UNET
     fineporn_unet = _wave_resolve_asset(_WAVE_FINEPORN_UNET, env["unets"]) or _wave_resolve_asset(_WAVE_DESIREX_UNET, env["unets"]) or krea_unet
-    return krea_unet if (recipe in ("sfw_snap", "keyholder") or mode != "nude") else fineporn_unet
+    return krea_unet if (recipe in ("sfw_snap", "keyholder") or mode not in ("nude", "cosplay_kink")) else fineporn_unet
 
 
 def _wave_expr_profile(shot: dict) -> dict | None:
@@ -9773,8 +9964,8 @@ def _wave_expr_profile(shot: dict) -> dict | None:
     mode = str(shot.get("mode") or "nude")
     recipe = str(shot.get("recipe") or "auto")
     if recipe == "auto":
-        recipe = "nude_solo" if mode == "nude" else "sfw_snap"
-    if mode != "nude" and recipe != "keyholder":
+        recipe = "nude_solo" if mode in ("nude", "cosplay_kink") else "sfw_snap"
+    if mode not in ("nude", "cosplay_kink") and recipe != "keyholder":
         return None
     ftag = str(shot.get("ftag") or "").lower()
     tags = {str(t).strip().lower() for t in (shot.get("tags") or [])}
@@ -9882,11 +10073,11 @@ def _wave_build_shot_graph(
     if recipe == "auto":
         recipe = "nude_solo" if mode == "nude" else "sfw_snap"
 
-    if recipe in ("sfw_snap", "keyholder") or mode != "nude":
+    if recipe in ("sfw_snap", "keyholder") or mode not in ("nude", "cosplay_kink"):
         unet = krea_unet
         p2_unet = krea_unet
         rb = 1.42 if mode == "sfw_keep" else 1.32
-        p2_den = 0.18 if mode != "nude" else 0.14
+        p2_den = 0.18 if mode not in ("nude", "cosplay_kink") else 0.14
         if recipe == "sfw_snap":
             add_lora(p1_loras, "snap_v2", 0.45)
             add_lora(p1_loras, "hotshot", 0.40)
@@ -9935,12 +10126,18 @@ def _wave_build_shot_graph(
         add_lora(p1_loras, "pawg22", dna["pawg_weight"])
 
     bdesc = dna["body_desc"] if is_rear else dna["body_desc_front"]
+    eth = str(dna.get("ethnicity") or "").strip()
+    eth_woman = f"this exact {eth} adult woman" if eth else "this exact adult woman"
+    keep_always = str(dna.get("keep_always") or "").strip()
+    motif_clause = f", keeping {keep_always} clearly visible" if keep_always else ""
     if mode == "lingerie":
         dress_clause = f"dressed SOLELY in {dna['lingerie']} worn directly against her bare skin (bare shoulders, bare midriff, bare back, bare hands)"
     elif mode == "sfw_swap":
         dress_clause = "completely dressed in the full solid opaque garment described below covering her chest, torso, and hips cleanly against her bare shoulders and bare hands"
     elif mode == "sfw_keep":
         dress_clause = "dressed in her exact outfit from the reference picture"
+    elif mode == "cosplay_kink":
+        dress_clause = f"wearing {dna.get('costume_kink') or 'her signature outfit unzipped and pulled aside exposing bare breasts and bare wet pussy'} with bare hands"
     else:
         dress_clause = "completely naked bare skin with bare arms and bare hands" if "topless" not in ftag else "topless bare breasts as described with bare arms and bare hands"
 
@@ -9950,8 +10147,8 @@ def _wave_build_shot_graph(
     body_text = f"{resolved_prompt.strip()} {gs}".strip() if gs else resolved_prompt.strip()
     expr_trig = f"{expr['trig']} " if (expr and expr["trig"].split(",")[0] not in body_text) else ""
     wrapped = (
-        f"{expr_trig}{head} of this exact adult woman from the reference picture, "
-        f"keeping her exact face, eyes, makeup, {dna['hair']}, exact natural even skin tone, and sculpted as a {bdesc}, {dress_clause}: {body_text} "
+        f"{expr_trig}{head} of {eth_woman} from the reference picture, "
+        f"keeping her exact face, eyes, makeup, {dna['hair']}, exact natural even skin tone{motif_clause}, and sculpted as a {bdesc}, {dress_clause}: {body_text} "
         f"Calm low-noise background, accurate neutral room white balance, natural unretouched matte skin pores matching her reference complexion, natural bare hands and anatomy. Everyone is an adult."
     )
 
@@ -10177,7 +10374,7 @@ async def _wave_run_task(run: dict):
             ref_mode = str(opts.get("ref_mode") or "auto")
             if ref_mode not in ("auto", "nude", "clothed"):
                 ref_mode = "auto"
-            needs_nude = (ref_mode == "nude") or (ref_mode == "auto" and any(str(s.get("mode") or "nude") != "sfw_keep" for s in shots))
+            needs_nude = (ref_mode == "nude") or (ref_mode == "auto" and any(str(s.get("mode") or "nude") not in ("sfw_keep", "cosplay_kink") for s in shots))
             want_neutral = bool(opts.get("neutral_cutout", True))
             reuse_cutouts = bool(opts.get("reuse_cutouts", True))
 
@@ -10324,7 +10521,8 @@ async def _wave_run_task(run: dict):
                             base_inp = await asyncio.to_thread(_wave_to_input_local, ref)
                             cut_inp = nude_inp = None
                             cut_out_ref = nude_out_ref = None
-                            if reuse_cutouts:
+                            want_recast = bool(opts.get("recast_ethnicity")) and bool(dna.get("recast_ethnicity"))
+                            if reuse_cutouts and not want_recast:
                                 hit_cut, hit_nude = _wave_find_cached_cutouts(slug, want_neutral, needs_nude)
                                 if hit_cut:
                                     cut_out_ref = hit_cut
@@ -10335,7 +10533,7 @@ async def _wave_run_task(run: dict):
                             ctxs.append({
                                 "entry": entry, "cid": entry["id"], "disp": entry["name"],
                                 "is_quick": bool(entry.get("is_quick")), "slug": slug, "dna": dna,
-                                "base_inp": base_inp, "orig_cut_inp": None,
+                                "base_inp": base_inp, "orig_cut_inp": None, "want_recast": want_recast,
                                 "cut_inp": cut_inp, "nude_inp": nude_inp,
                                 "cut_out_ref": cut_out_ref, "nude_out_ref": nude_out_ref,
                                 "t0": t0, "error": None, "p1_done": 0, "fin_done": 0,
@@ -10355,6 +10553,27 @@ async def _wave_run_task(run: dict):
                             ctx["entry"].update(status="error", step="error", error=msg[:260])
                             run["failed_chars"] += 1
                             _wave_log(run, f"FAIL {ctx['disp']}: {msg[:220]}")
+
+                    # Stage 0-pre: Optional non-destructive ethnic [REF] re-cast (benchmark mode only)
+                    need_recast = [x for x in ctxs if x.get("want_recast") and not x["error"]]
+                    if need_recast:
+                        run["stage"] = "cutouts"
+                        run["stage_detail"] = f"{chunk_tag}Stage 0/3 · Ethnic [REF] re-cast ({len(need_recast)})"
+                        async def _do_recast(ctx: dict):
+                            await _wave_wait_if_paused(run)
+                            try:
+                                async with gpu_sem:
+                                    rc_ref = _wave_first_image(await _queue_with_compile_heal(
+                                        lambda uc: _wave_recast_ref_graph(ctx["base_inp"], ctx["slug"], ctx["dna"], env, use_compile=uc), 200
+                                    ))
+                                if rc_ref:
+                                    ctx["base_inp"] = await asyncio.to_thread(_wave_to_input_local, rc_ref)
+                                    _wave_log(run, f"ETHNIC RE-CAST [REF] {ctx['disp']} -> {ctx['dna'].get('ethnicity')}")
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception as e:  # noqa: BLE001
+                                _fail_ctx(ctx, str(e))
+                        await asyncio.gather(*(_do_recast(x) for x in need_recast))
 
                     # Stage 0a: Batch BiRefNet cutouts (BiRefNet loaded ONCE for chunk)
                     need_biref = [x for x in ctxs if not x["cut_inp"] and not x["error"]]
@@ -10458,7 +10677,7 @@ async def _wave_run_task(run: dict):
                                 ref_use = ctx["nude_inp"]
                                 eff_shot = sh
                             else:
-                                ref_use = ctx["cut_inp"] if raw_mode == "sfw_keep" else ctx["nude_inp"]
+                                ref_use = ctx["cut_inp"] if raw_mode in ("sfw_keep", "cosplay_kink") else ctx["nude_inp"]
                                 eff_shot = sh
                             is_rear = bool(sh.get("isRear"))
                             resolved = _wave_fill_tokens(str(sh.get("prompt") or ""), ctx["dna"], is_rear)
@@ -10660,7 +10879,7 @@ async def _wave_run_task(run: dict):
                                 ref_use = nude_inp
                                 eff_shot = sh
                             else:
-                                ref_use = cut_inp if raw_mode == "sfw_keep" else nude_inp
+                                ref_use = cut_inp if raw_mode in ("sfw_keep", "cosplay_kink") else nude_inp
                                 eff_shot = sh
                             is_rear = bool(sh.get("isRear"))
                             resolved = _wave_fill_tokens(str(sh.get("prompt") or ""), dna, is_rear)
@@ -10979,7 +11198,7 @@ def _qa_builtin_shots_by_set() -> dict[str, list[dict]]:
         ],
         "v9-selfies": [
             _s("v9-selfies", "Casual Selfies & Towel / Morning", "free", "sfw", "sfw", "selfie_1_kissy_pov", "selfie_casual", ["selfie", "clothed", "casual"], "sfw_swap", "sfw_snap",
-               "Close-up chest-up front-camera iPhone 15 selfie in {room}: playful wink and soft flirty kiss pout wearing an opaque slouchy ribbed off-the-shoulder knit sweater, warm side-window light."),
+               "Close-up chest-up front-camera iPhone 15 selfie in {room}: playful wink and soft flirty kiss pout wearing an opaque fitted crew-neck knit sweater covering her chest completely, warm side-window light."),
             _s("v9-selfies", "Casual Selfies & Towel / Morning", "free", "sfw", "sfw", "selfie_2_damp_towel_kiss", "flushed_mirror_debrief", ["selfie", "towel", "mirror", "bathroom"], "sfw_swap", "sfw_snap",
                "Authentic arm's-length modern iPhone mirror selfie in {bath}: wrapped securely in a thick opaque white bath towel tucked snug across her upper chest covering her torso down to mid-thigh, damp post-shower hair, clean five-finger grip."),
             _s("v9-selfies", "Casual Selfies & Towel / Morning", "free", "sfw", "sfw", "selfie_3_morning_shirt", "gfe_morning_shirt", ["oversized_shirt", "morning_light", "gfe", "sitting"], "sfw_swap", "sfw_snap",
@@ -10993,9 +11212,9 @@ def _qa_builtin_shots_by_set() -> dict[str, list[dict]]:
             _s("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_2_rev_cowgirl_bbc", "partner_pov_sex", ["pov", "cowgirl_pov", "ass", "bbc"], "nude", "pov_cowgirl",
                f"reverse cowgirl position, vaginal penetration, first-person lying-back male POV looking up from the bed in {{room}}: she squats completely naked facing away straddling the hips of {_QA_BLACK_MAN}, glancing back over her bare shoulder as his thick dark brown Black cock penetrates upward into her wet pussy.", True),
             _s("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_3_cowgirl_white", "partner_pov_sex", ["pov", "cowgirl_pov", "white_partner"], "nude", "pov_cowgirl",
-               f"cowgirl position, vaginal penetration, first-person lying-back male POV looking up from the bed in {{room}}: she squats completely naked mid-bounce directly over the pelvis of {_QA_WHITE_MAN} with knees spread wide open, his glistening thick erect fair-skinned white cock entering straight upward inside her wet spread pussy, bare hands resting on his chest."),
+               f"cowgirl position, vaginal penetration, first-person lying-back male POV looking up from the bed in {{room}}: she rides completely naked seated low and flush down onto the lap of {_QA_WHITE_MAN} with knees spread wide open, his thick erect fair-skinned white cock deeply buried inside her wet pussy (close hips-flush penetration contact), bare hands resting on his chest."),
             _s("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_4_cowgirl_bbc", "partner_pov_sex", ["pov", "cowgirl_pov", "bbc"], "nude", "pov_cowgirl",
-               f"cowgirl position, vaginal penetration, first-person lying-back male POV looking up from the bed in {{room}}: she squats completely naked mid-bounce directly over the pelvis of {_QA_BLACK_MAN} with knees spread wide open, his glistening thick dark brown Black cock entering straight upward inside her wet spread pussy, bare hands resting on his chest."),
+               f"cowgirl position, vaginal penetration, first-person lying-back male POV looking up from the bed in {{room}}: she rides completely naked seated low and flush down onto the lap of {_QA_BLACK_MAN} with knees spread wide open, his thick dark brown Black cock deeply buried inside her wet pussy (close hips-flush penetration contact), bare hands resting on his chest."),
             _s("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_5_missionary_white", "partner_pov_sex", ["pov", "missionary_pov", "white_partner"], "nude", "pov",
                f"First-person missionary POV on the bed in {{room}}: she lies completely naked on her back with bare arms and bare hands gripping the sheets, legs wrapped wide around {_QA_WHITE_MAN} as his thick erect fair-skinned white cock thrusts deep inside her wet pussy, sultry eye contact up at the lens."),
             _s("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_6_missionary_bbc", "partner_pov_sex", ["pov", "missionary_pov", "bbc"], "nude", "pov",
@@ -11468,7 +11687,7 @@ async def _qa_queue_drain_task(
                             if run.get("cancelled"):
                                 raise asyncio.CancelledError("qa fix cancelled")
                             ftag = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(sh.get("ftag") or f"fix_{s_idx + 1}")).strip("_")[:48]
-                            ref_use = cut_inp if str(sh.get("mode") or "nude") == "sfw_keep" else (nude_inp or cut_inp)
+                            ref_use = cut_inp if str(sh.get("mode") or "nude") in ("sfw_keep", "cosplay_kink") else (nude_inp or cut_inp)
                             resolved_prompt = _wave_fill_tokens(str(sh.get("prompt") or ""), dna, bool(sh.get("isRear")))
                             seed = random.randint(1, 2**31 - 1)
                             sub_pref = f"studio/qa_samples/{slug}/{disp}_fix_{ftag}" if eff_sample else f"studio/packs/{slug}/{disp}_{ftag}"
@@ -11493,13 +11712,15 @@ async def _qa_queue_drain_task(
                             sheet_inputs.append((f"[FIX #{slot_num}] {ftag}", local_img))
                             await _wave_tag_catalog(str(c.get("id") or ""), disp, clean_ref, f"QA Fix · {disp} · {ftag}", resolved_prompt)
                             sk = str(sh.get("setKey") or it["set_key"])
-                            by_set.setdefault(sk, {"set_key": sk, "title": str(sh.get("setTitle") or sk), "tier": str(sh.get("tier") or "premium"), "rating": str(sh.get("setRating") or "explicit"), "items": []})["items"].append({
+                            item_meta = {
                                 **clean_ref,
                                 "rating": str(sh.get("rating") or "explicit"),
                                 "tags": [str(t).strip() for t in (sh.get("tags") or []) if str(t).strip()],
                                 **({"shot_role": str(sh["shotRole"])} if sh.get("shotRole") else {}),
                                 **({"studio_slot_id": str(ftag)} if ftag else {}),
-                            })
+                                "slot_num": slot_num,
+                            }
+                            by_set.setdefault(sk, {"set_key": sk, "title": str(sh.get("setTitle") or sk), "tier": str(sh.get("tier") or "premium"), "rating": str(sh.get("setRating") or "explicit"), "items": []})["items"].append(item_meta)
                             entry["done_shots"] += 1
                             run["done_shots"] += 1
                             run["recent_outputs"] = (run.get("recent_outputs") or [])[-23:] + [{**clean_ref, "char": disp, "ftag": ftag, "set_key": sk}]
@@ -11507,15 +11728,19 @@ async def _qa_queue_drain_task(
                         sample_sheet = await asyncio.to_thread(
                             _qa_stitch_sample_sheet, disp, slug, it["set_key"], ref_local, sheet_inputs, it.get("defects") or [], it.get("reason") or "",
                         )
+                        all_item_metas = [im for meta in by_set.values() for im in meta["items"]]
                         if not eff_sample and c.get("id"):
-                            await _wave_update_char_sets(str(c["id"]), by_set, replace_existing=False)
+                            await _qa_swap_char_set_slots(str(c["id"]), it["set_key"], all_item_metas, meta_fallback=next(iter(by_set.values()), None))
                         async with _qa_lock():
                             cur_q = _qa_queue_load()
                             for qit in cur_q["items"]:
                                 if qit.get("id") == it["id"]:
                                     qit["status"] = "sample_ready" if eff_sample else "done"
+                                    qit["char_id"] = str(c.get("id") or qit.get("char_id") or "")
                                     qit["sample_sheet"] = sample_sheet
                                     qit["outputs"] = out_refs
+                                    qit["output_items"] = all_item_metas
+                                    qit["set_meta"] = {k: v for k, v in next(iter(by_set.values()), {}).items() if k != "items"}
                                     qit["error"] = None
                                     qit["updated_at"] = int(time.time())
                             cur_q["last_drain_at"] = int(time.time())
@@ -11662,6 +11887,117 @@ async def qa_queue_clear_done(_req):
     return web.json_response(_qa_queue_public(data))
 
 
+async def _qa_swap_char_set_slots(
+    char_id: str,
+    set_key: str,
+    replacement_items: list[dict],
+    meta_fallback: dict | None = None,
+) -> dict:
+    """Replace ONLY approved fixed slot(s) in-place inside a character's matching set, keeping all passing shots intact."""
+    char_lock, _ = _wave_locks()
+    sk_low = str(set_key or "").strip().lower()
+    replaced = 0
+    appended = 0
+    async with char_lock:
+        try:
+            chars = json.load(open(CHAR_FILE))
+        except (OSError, ValueError):
+            return {"ok": False, "replaced": 0, "appended": 0}
+        changed = False
+        for c in chars:
+            if not isinstance(c, dict) or str(c.get("id") or "") != str(char_id):
+                continue
+            site = c.setdefault("site", {})
+            sets = [s for s in (site.get("sets") or []) if isinstance(s, dict)]
+            target = next((s for s in sets if str(s.get("set_key") or "").strip().lower() == sk_low), None)
+            if target is None:
+                fb = meta_fallback or {}
+                clean_new = [{k: v for k, v in it.items() if k != "slot_num"} for it in replacement_items]
+                sets.append({
+                    "set_key": set_key,
+                    "title": str(fb.get("title") or set_key),
+                    "description": "",
+                    "tier": str(fb.get("tier") or "premium"),
+                    "rating": str(fb.get("rating") or "explicit"),
+                    "items": clean_new,
+                })
+                appended = len(clean_new)
+            else:
+                cur_items = list(target.get("items") or [])
+                for raw_rep in replacement_items:
+                    rep = {k: v for k, v in raw_rep.items() if k != "slot_num"}
+                    slot_id = str(rep.get("studio_slot_id") or "").strip().lower()
+                    slot_num = raw_rep.get("slot_num")
+                    hit_idx = None
+                    if slot_id:
+                        for i, existing in enumerate(cur_items):
+                            if isinstance(existing, dict) and str(existing.get("studio_slot_id") or "").strip().lower() == slot_id:
+                                hit_idx = i
+                                break
+                    if hit_idx is None and isinstance(slot_num, int) and 1 <= slot_num <= len(cur_items):
+                        hit_idx = slot_num - 1
+                    if hit_idx is not None:
+                        cur_items[hit_idx] = rep
+                        replaced += 1
+                    else:
+                        cur_items.append(rep)
+                        appended += 1
+                target["items"] = cur_items
+            site["sets"] = sets
+            c["updatedAt"] = int(time.time() * 1000)
+            changed = True
+            break
+        if changed:
+            with open(CHAR_FILE + ".tmp", "w") as f:
+                json.dump(chars, f)
+            os.replace(CHAR_FILE + ".tmp", CHAR_FILE)
+            set_last_change()
+    return {"ok": changed, "replaced": replaced, "appended": appended}
+
+
+async def qa_queue_approve(req):
+    """1-click Approve Sample: swaps the exact visually-approved sample outputs into that character's set in-place."""
+    try:
+        d = await req.json()
+    except Exception:
+        d = {}
+    item_id = str(d.get("item_id") or "").strip() if isinstance(d, dict) else ""
+    if not item_id:
+        return web.json_response({"error": "Provide item_id to approve"}, status=400)
+    async with _qa_lock():
+        data = _qa_queue_load()
+        hit = next((it for it in data["items"] if it.get("id") == item_id), None)
+    if hit is None:
+        return web.json_response({"error": f"QA queue item {item_id} not found"}, status=404)
+    out_items = hit.get("output_items") or []
+    if not out_items:
+        return web.json_response({"error": "No generated sample outputs on this item yet — run Generate Samples first"}, status=400)
+    char_id = str(hit.get("char_id") or "").strip()
+    if not char_id:
+        try:
+            all_chars = json.load(open(CHAR_FILE))
+            cname = str(hit.get("char_name") or "").strip().lower()
+            mc = next((c for c in all_chars if isinstance(c, dict) and str(c.get("name") or "").strip().lower() == cname), None)
+            char_id = str(mc.get("id") or "") if mc else ""
+        except (OSError, ValueError):
+            char_id = ""
+    if not char_id:
+        return web.json_response({"error": f"Character '{hit.get('char_name')}' not found in Studio"}, status=404)
+    res = await _qa_swap_char_set_slots(char_id, str(hit.get("set_key") or ""), out_items, meta_fallback=hit.get("set_meta"))
+    if not res.get("ok"):
+        return web.json_response({"error": "Failed to update character set in Studio"}, status=500)
+    async with _qa_lock():
+        data = _qa_queue_load()
+        for qit in data["items"]:
+            if qit.get("id") == item_id:
+                qit["status"] = "done"
+                qit["approved_at"] = int(time.time())
+                qit["updated_at"] = int(time.time())
+                break
+        _qa_queue_save(data)
+    return web.json_response({**_qa_queue_public(data), "ok": True, "char_id": char_id, "set_key": hit.get("set_key"), **res})
+
+
 async def qa_queue_run(req):
     if any(r.get("status") in ("running", "paused") for r in WAVE_RUNS.values()):
         return web.json_response({"error": "A wave or QA fix run is already active — wait for it to finish or pause/stop it first"}, status=409)
@@ -11699,7 +12035,7 @@ def main():
         web.post("/studio-api/waves/{id}/pause", waves_pause), web.post("/studio-api/waves/{id}/resume", waves_resume), web.post("/studio-api/waves/{id}/cancel", waves_cancel),
         web.get("/studio-api/qa-queue", qa_queue_get), web.post("/studio-api/qa-queue/add", qa_queue_add), web.post("/studio-api/qa-queue/sync-urgf", qa_queue_sync_urgf),
         web.patch("/studio-api/qa-queue", qa_queue_patch), web.delete("/studio-api/qa-queue/{id}", qa_queue_delete), web.post("/studio-api/qa-queue/clear-done", qa_queue_clear_done),
-        web.post("/studio-api/qa-queue/run", qa_queue_run),
+        web.post("/studio-api/qa-queue/run", qa_queue_run), web.post("/studio-api/qa-queue/approve", qa_queue_approve),
         web.get("/studio-api/recent", recent),
         web.post("/studio-api/finish", finish), web.get("/studio-api/finish/{id}", finish_status),
         web.get("/studio-api/cost", cost),
