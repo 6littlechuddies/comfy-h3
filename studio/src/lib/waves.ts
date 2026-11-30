@@ -85,6 +85,8 @@ export interface WaveOptions {
   neutral_cutout: boolean;
   body_polish: boolean;
   face_lock: boolean;
+  stage_batch: boolean; // group cutouts / UNETs / SAM3 detect / face-lock per rolling chunk (~2-2.5x faster, same quality)
+  torch_compile: boolean; // optional ComfyUI TorchCompileModel (+15-30% on 20+ shots; auto-heals if unsupported)
   replace_existing: boolean;
   auto_push: boolean;
   drive_backup: boolean;
@@ -99,6 +101,8 @@ export const DEFAULT_WAVE_OPTIONS: WaveOptions = {
   neutral_cutout: true,
   body_polish: true,
   face_lock: true,
+  stage_batch: true,
+  torch_compile: false,
   replace_existing: true,
   auto_push: false,
   drive_backup: true,
@@ -136,6 +140,9 @@ export interface WaveRunStatus {
   wave_id: string;
   wave_name: string;
   status: "running" | "paused" | "done" | "error" | "cancelled";
+  stage?: string;
+  stage_detail?: string;
+  speed_badges?: string[];
   started_at: number;
   ended_at: number | null;
   gpus: number;
@@ -157,6 +164,7 @@ export interface WaveEnvInfo {
   active_id: string | null;
   gpus: number;
   has_sam3: boolean;
+  has_torch_compile?: boolean;
   models: {
     fineporn: boolean;
     desirex: boolean;

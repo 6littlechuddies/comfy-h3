@@ -698,6 +698,18 @@ export function WaveLauncherDrawer() {
           <input type="checkbox" className="mt-0.5" checked={options.face_lock} onChange={(e) => setOptions({ face_lock: e.target.checked })} />
           <span>Pass 3 · SAM 3 1024px Gen-0 Face Lock</span>
         </label>
+        <label className="flex cursor-pointer items-start gap-2 rounded border border-good/35 bg-good/[.06] p-2 text-[12px] text-ink">
+          <input type="checkbox" className="mt-0.5" checked={options.stage_batch} onChange={(e) => setOptions({ stage_batch: e.target.checked })} />
+          <span>
+            <b>Stage-Batched VRAM + WS + Pre-queue 2×</b> <span className="text-dim">(~2–2.5× faster, exact same pixels — groups UNETs &amp; SAM 3 per rolling chunk)</span>
+          </span>
+        </label>
+        <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted" title={env?.has_torch_compile === false ? "TorchCompileModel node not installed on this rental" : "Compiles Krea 2 UNET once (~20s warmup) for +15-30% faster sampling on 20+ shots (auto-disables cleanly if unsupported)"}>
+          <input type="checkbox" className="mt-0.5" checked={options.torch_compile} onChange={(e) => setOptions({ torch_compile: e.target.checked })} />
+          <span>
+            <b>torch.compile</b> <span className="text-dim">(+15–30% on 20+ shots · ~20s warmup{env?.has_torch_compile === false ? " · unavailable here" : ""})</span>
+          </span>
+        </label>
         <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
           <input type="checkbox" className="mt-0.5" checked={options.replace_existing} onChange={(e) => setOptions({ replace_existing: e.target.checked })} />
           <span>Replace older local sets with the same <code>set_key</code></span>
@@ -737,6 +749,7 @@ export function WaveLauncherDrawer() {
             {([
               ["FinePorn", env.models.fineporn],
               ["SAM 3", env.has_sam3],
+              ["Compile", !!env.has_torch_compile],
               ["PAWG2.2", env.models.pawg22],
               ["Cowgirl", env.models.cowgirl],
               ["Cum", env.models.cum],
@@ -1336,13 +1349,25 @@ function WaveMonitorCard({
         </span>
       </div>
 
-      {/* Progress Bar */}
+      {/* Progress Bar + Live Stage Telemetry */}
       <div className="h-2 w-full overflow-hidden rounded-full bg-black/40">
         <div
           className={cx("h-full transition-all duration-300", run.status === "done" ? "bg-good" : run.status === "error" ? "bg-bad" : "bg-accent")}
           style={{ width: `${pct}%` }}
         />
       </div>
+      {(run.stage_detail || (run.speed_badges && run.speed_badges.length > 0)) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <span className="font-mono text-muted">{run.stage_detail || ""}</span>
+          {run.speed_badges && run.speed_badges.length > 0 && (
+            <span className="flex flex-wrap gap-1 font-mono text-[10px]">
+              {run.speed_badges.map((b) => (
+                <span key={b} className="rounded border border-good/35 bg-good/10 px-1.5 py-0.5 text-good">⚡ {b}</span>
+              ))}
+            </span>
+          )}
+        </div>
+      )}
 
       {run.error && <div className="rounded border border-bad/50 bg-bad/10 px-2.5 py-1.5 text-[12px] text-bad">{run.error}</div>}
 

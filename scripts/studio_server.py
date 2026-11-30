@@ -6425,10 +6425,16 @@ def _state_json(name: str, default=None):
         return default
 
 
+_STATE_WRITE_LOCK = __import__("threading").Lock()
+
+
 def _state_write(name: str, data):
+    os.makedirs(STATE, exist_ok=True)
     p = os.path.join(STATE, name + ".json")
-    with open(p + ".tmp", "w") as f: json.dump(data, f)
-    os.replace(p + ".tmp", p)
+    tmp = f"{p}.{uuid.uuid4().hex[:6]}.tmp"
+    with _STATE_WRITE_LOCK:
+        with open(tmp, "w") as f: json.dump(data, f)
+        os.replace(tmp, p)
 
 
 async def characters_export(req):
@@ -9287,6 +9293,8 @@ async def _wave_comfy_info(session: aiohttp.ClientSession) -> dict:
     loras: dict[str, str] = {}
     unets: dict[str, str] = {}
     has_sam3 = False
+    has_torch_compile = False
+    torch_compile_inputs: dict = {"backend": "inductor"}
     try:
         async with session.get(f"{COMFY}/object_info/LoraLoader", timeout=aiohttp.ClientTimeout(total=15)) as r:
             if r.status == 200:
@@ -9310,13 +9318,148 @@ async def _wave_comfy_info(session: aiohttp.ClientSession) -> dict:
                 has_sam3 = "SAM3_Detect" in (d or {})
     except Exception:  # noqa: BLE001
         pass
-    return {"loras": loras, "unets": unets, "has_sam3": has_sam3}
+    try:
+        async with session.get(f"{COMFY}/object_info/TorchCompileModel", timeout=aiohttp.ClientTimeout(total=10)) as r:
+            if r.status == 200:
+                d = await r.json()
+                spec = (d or {}).get("TorchCompileModel")
+                if isinstance(spec, dict):
+                    has_torch_compile = True
+                    req = (spec.get("input") or {}).get("required") or {}
+                    defaults: dict = {}
+                    for k, v in req.items():
+                        if k == "model":
+                            continue
+                        if isinstance(v, list) and v:
+                            if isinstance(v[0], list) and v[0]:
+                                defaults[k] = "inductor" if "inductor" in v[0] else v[0][0]
+                            elif len(v) > 1 and isinstance(v[1], dict) and "default" in v[1]:
+                                defaults[k] = v[1]["default"]
+                    if defaults:
+                        torch_compile_inputs = defaults
+    except Exception:  # noqa: BLE001
+        pass
+    return {
+        "loras": loras,
+        "unets": unets,
+        "has_sam3": has_sam3,
+        "has_torch_compile": has_torch_compile,
+        "torch_compile_inputs": torch_compile_inputs,
+    }
 
 
-async def _wave_queue_and_wait(session: aiohttp.ClientSession, graph: dict, run: dict, timeout: int = 360) -> dict:
+class _WaveComfyWS:
+    """Persistent ComfyUI WebSocket listener for 0-ms job handoff (with resilient /history fallback if WS drops)."""
+
+    def __init__(self, session: aiohttp.ClientSession, client_id: str):
+        self.session = session
+        self.client_id = client_id
+        self.connected = False
+        self._closed = False
+        self._task: asyncio.Task | None = None
+        self._ws = None
+        self._events: dict[str, asyncio.Event] = {}
+        self._outputs: dict[str, dict] = {}
+        self._errors: dict[str, str] = {}
+
+    def start(self):
+        if self._task is None:
+            self._task = asyncio.get_running_loop().create_task(self._loop())
+
+    async def close(self):
+        self._closed = True
+        if self._ws is not None:
+            try: await self._ws.close()
+            except Exception: pass  # noqa: BLE001
+        if self._task and not self._task.done():
+            self._task.cancel()
+            try: await self._task
+            except (asyncio.CancelledError, Exception): pass  # noqa: BLE001
+
+    def _ws_url(self) -> str:
+        base = COMFY.rstrip("/")
+        if base.startswith("https://"): base = "wss://" + base[8:]
+        elif base.startswith("http://"): base = "ws://" + base[7:]
+        return f"{base}/ws?clientId={quote(self.client_id, safe='')}"
+
+    def _ev(self, pid: str) -> asyncio.Event:
+        ev = self._events.get(pid)
+        if ev is None:
+            ev = asyncio.Event()
+            self._events[pid] = ev
+        return ev
+
+    async def _loop(self):
+        while not self._closed:
+            try:
+                async with self.session.ws_connect(self._ws_url(), heartbeat=20, timeout=15) as ws:
+                    self._ws = ws
+                    self.connected = True
+                    async for msg in ws:
+                        if self._closed:
+                            break
+                        if msg.type != aiohttp.WSMsgType.TEXT:
+                            continue
+                        try:
+                            pkt = json.loads(msg.data)
+                        except ValueError:
+                            continue
+                        mtype = pkt.get("type")
+                        data = pkt.get("data") if isinstance(pkt.get("data"), dict) else {}
+                        pid = str(data.get("prompt_id") or "")
+                        if not pid:
+                            continue
+                        if mtype == "executed":
+                            node = str(data.get("node") or "")
+                            out = data.get("output")
+                            if node and isinstance(out, dict):
+                                self._outputs.setdefault(pid, {})[node] = out
+                        elif mtype == "executing" and data.get("node") is None:
+                            self._ev(pid).set()
+                        elif mtype == "execution_error":
+                            em = data.get("exception_message") or data.get("exception_type") or "ComfyUI execution error"
+                            nt = data.get("node_type") or ""
+                            self._errors[pid] = f"{nt}: {em}" if nt else str(em)
+                            self._ev(pid).set()
+                        elif mtype == "execution_interrupted":
+                            self._errors[pid] = "ComfyUI job interrupted"
+                            self._ev(pid).set()
+            except asyncio.CancelledError:
+                break
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                self.connected = False
+                self._ws = None
+            if not self._closed:
+                await asyncio.sleep(1.5)
+
+    def clear_pid(self, pid: str):
+        self._events.pop(pid, None)
+        self._outputs.pop(pid, None)
+        self._errors.pop(pid, None)
+
+
+def _wave_maybe_compile(g: dict, model_ref: list, nid: str, env: dict, use_compile: bool) -> list:
+    if not (use_compile and env.get("has_torch_compile")):
+        return model_ref
+    inp = {"model": model_ref, **(env.get("torch_compile_inputs") or {"backend": "inductor"})}
+    g[nid] = {"class_type": "TorchCompileModel", "inputs": inp}
+    return [nid, 0]
+
+
+def _wave_is_compile_error(msg: str) -> bool:
+    return bool(re.search(r"torchcompile|inductor|triton|dynamo|compile", msg or "", re.I))
+
+
+async def _wave_queue_and_wait(
+    session: aiohttp.ClientSession, graph: dict, run: dict, timeout: int = 360, ws: _WaveComfyWS | None = None
+) -> dict:
     if run.get("cancelled"):
         raise asyncio.CancelledError("wave cancelled")
-    body = {"prompt": graph}
+    body: dict = {"prompt": graph}
+    if ws is not None:
+        body["client_id"] = ws.client_id
     if _WIN:
         body = _slashes(body, "\\")
     if LOCAL:
@@ -9329,12 +9472,25 @@ async def _wave_queue_and_wait(session: aiohttp.ClientSession, graph: dict, run:
     if not pid:
         raise RuntimeError(f"ComfyUI returned no prompt_id: {str(res)[:200]}")
     run.setdefault("_pids", set()).add(pid)
+    ev = ws._ev(pid) if ws is not None else None
     deadline = time.time() + timeout
     try:
         while time.time() < deadline:
             if run.get("cancelled"):
                 raise asyncio.CancelledError("wave cancelled")
-            await asyncio.sleep(1.1)
+            if ev is not None:
+                wait_s = 1.5 if ws.connected else 0.5
+                try:
+                    await asyncio.wait_for(ev.wait(), timeout=min(wait_s, max(0.05, deadline - time.time())))
+                except asyncio.TimeoutError:
+                    pass
+                if ev.is_set():
+                    if ws._errors.get(pid):
+                        raise RuntimeError(f"ComfyUI job failed: {ws._errors[pid][:280]}")
+                    if ws._outputs.get(pid):
+                        return ws._outputs[pid]
+            else:
+                await asyncio.sleep(0.6)
             try:
                 async with session.get(f"{COMFY}/history/{pid}", timeout=aiohttp.ClientTimeout(total=20)) as r:
                     if r.status != 200:
@@ -9351,6 +9507,8 @@ async def _wave_queue_and_wait(session: aiohttp.ClientSession, graph: dict, run:
         raise TimeoutError(f"ComfyUI job {pid} timed out after {timeout}s")
     finally:
         run.get("_pids", set()).discard(pid)
+        if ws is not None:
+            ws.clear_pid(pid)
 
 
 def _wave_log(run: dict, msg: str) -> None:
@@ -9369,9 +9527,106 @@ async def _wave_wait_if_paused(run: dict) -> None:
             await asyncio.sleep(0.5)
 
 
+def _wave_find_cached_cutouts(slug: str, want_neutral: bool, needs_nude: bool) -> tuple[dict | None, dict | None]:
+    work_dir = os.path.join(OUTPUT, "studio", "_work")
+    if not os.path.isdir(work_dir):
+        return None, None
+    def _newest_work(prefixes):
+        for pref in prefixes:
+            head = f"{pref}_{slug}_"
+            hits = [fn for fn in os.listdir(work_dir) if fn.startswith(head) and fn.lower().endswith(".png")]
+            if hits:
+                hits.sort(key=lambda fn: os.path.getmtime(os.path.join(work_dir, fn)), reverse=True)
+                return hits[0]
+        return None
+    cut_prefixes = ("wave_neutral", "cosA_neutral", "wave_cut", "cosA_cut", "cosB_cut", "cosC_cut") if want_neutral else ("wave_cut", "cosA_cut", "cosB_cut", "cosC_cut")
+    hit_cut = _newest_work(cut_prefixes)
+    cut_ref = {"filename": hit_cut, "subfolder": "studio/_work", "type": "output"} if hit_cut else None
+    nude_ref = None
+    if needs_nude:
+        hit_nude = _newest_work(("wave_nude", "cosA_nude", "cosB_nude", "cosC_nude"))
+        if hit_nude:
+            nude_ref = {"filename": hit_nude, "subfolder": "studio/_work", "type": "output"}
+    return cut_ref, nude_ref
+
+
+def _wave_birefnet_graph(base_inp: str, slug: str) -> dict:
+    return {
+        "1": {"class_type": "LoadImage", "inputs": {"image": base_inp}},
+        "2": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["1", 0], "upscale_method": "lanczos", "megapixels": 0.78, "resolution_steps": 16}},
+        "3": {"class_type": "BiRefNetRMBG", "inputs": {"image": ["2", 0], "model": "BiRefNet-HR-matting", "sensitivity": 1, "mask_blur": 0, "mask_offset": 0, "invert_output": False, "refine_foreground": True, "unload_model": False, "background": "Color", "background_color": "#808080"}},
+        "4": {"class_type": "SaveImage", "inputs": {"images": ["3", 0], "filename_prefix": f"studio/_work/wave_cut_{slug}"}},
+    }
+
+
+def _wave_neutral_cutout_graph(orig_cut_inp: str, slug: str, dna: dict, env: dict, use_compile: bool = False) -> dict:
+    krea_unet = _wave_resolve_asset(_WAVE_KREA_UNET, env["unets"]) or _WAVE_KREA_UNET
+    id_v2 = _wave_resolve_asset(_WAVE_ID_V2, env["loras"]) or _WAVE_ID_V2
+    neut_prompt = (
+        f"Straight-on neutral standing reference portrait from full head to mid-thigh of this exact adult woman facing forward "
+        f"on flat #808080 solid neutral grey background, relaxed natural posture with BOTH arms hanging comfortably straight down at her sides "
+        f"and empty relaxed bare open hands resting down beside her hips, calm slight smile, sculpted as a {dna['body_desc_front']}, "
+        f"keeping her exact face, eyes, makeup, hairstyle, exact outfit, and exact natural body proportions directly from the reference picture. Clean dry matte skin."
+    )
+    g = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": krea_unet, "weight_dtype": "default"}},
+        "2": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": id_v2, "strength_model": 1.0}},
+        "3": {"class_type": "ModelAttentionBackend", "inputs": {"model": ["2", 0], "attention": "comfy kitchen attention"}},
+        "4": {"class_type": "CLIPLoader", "inputs": {"clip_name": _WAVE_KREA_CLIP, "type": "krea2", "device": "default"}},
+        "5": {"class_type": "VAELoader", "inputs": {"vae_name": _WAVE_KREA_VAE}},
+        "6": {"class_type": "LoadImage", "inputs": {"image": orig_cut_inp}},
+        "7": {"class_type": "EmptyImage", "inputs": {"width": 768, "height": 1152, "batch_size": 1, "color": 8421504}},
+        "8": {"class_type": "VAEEncode", "inputs": {"pixels": ["7", 0], "vae": ["5", 0]}},
+        "9": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["6", 0], "upscale_method": "lanczos", "megapixels": 0.78, "resolution_steps": 16}},
+        "10": {"class_type": "VAEEncode", "inputs": {"pixels": ["9", 0], "vae": ["5", 0]}},
+    }
+    mod = _wave_maybe_compile(g, ["3", 0], "70", env, use_compile)
+    g.update({
+        "11": {"class_type": "Krea2EditModelPatch", "inputs": {"model": mod, "source_latent": ["8", 0], "ref_boost": 1.45, "ref_boost_a": 1.0, "fit_mode": "fit", "vae": ["5", 0], "source_image": ["7", 0], "target_latent": ["8", 0], "source_latent_b": ["10", 0], "source_image_b": ["9", 0], "ref_position": "beside (right of target)", "ref_position_a": "aligned (trained)"}},
+        "12": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": neut_prompt, "grounding_px": 768, "system_prompt": "", "image": ["7", 0], "image_b": ["9", 0]}},
+        "13": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": "", "grounding_px": 768, "system_prompt": "", "image": ["7", 0], "image_b": ["9", 0]}},
+        "14": {"class_type": "KSampler", "inputs": {"model": ["11", 0], "seed": random.randint(1, 2**31 - 1), "steps": 8, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["12", 0], "negative": ["13", 0], "latent_image": ["8", 0], "denoise": 1.0}},
+        "15": {"class_type": "VAEDecode", "inputs": {"samples": ["14", 0], "vae": ["5", 0]}},
+        "16": {"class_type": "SaveImage", "inputs": {"images": ["15", 0], "filename_prefix": f"studio/_work/wave_neutral_{slug}"}},
+    })
+    return g
+
+
+def _wave_nude_cutout_graph(cut_inp: str, slug: str, dna: dict, env: dict, use_compile: bool = False) -> dict:
+    krea_unet = _wave_resolve_asset(_WAVE_KREA_UNET, env["unets"]) or _WAVE_KREA_UNET
+    fineporn_unet = _wave_resolve_asset(_WAVE_FINEPORN_UNET, env["unets"]) or _wave_resolve_asset(_WAVE_DESIREX_UNET, env["unets"]) or krea_unet
+    gen_v2 = _wave_resolve_asset(_WAVE_GEN_V2, env["loras"]) or _WAVE_GEN_V2
+    nude_prompt = (
+        f"Completely naked bare skin head to toe, bare neck, bare shoulders, bare arms hanging relaxed straight down at her sides, "
+        f"empty bare hands and bare fingers resting beside her hips, bare breasts, bare stomach, bare hips and bare legs, "
+        f"sculpted as a {dna['body_desc']}, keeping her exact face, eyes, hair color, hairstyle, and skin tone on flat #808080 neutral grey background. Clean dry matte bare skin."
+    )
+    g = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": fineporn_unet, "weight_dtype": "default"}},
+        "2": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": gen_v2, "strength_model": 1.0}},
+        "3": {"class_type": "ModelAttentionBackend", "inputs": {"model": ["2", 0], "attention": "comfy kitchen attention"}},
+        "4": {"class_type": "CLIPLoader", "inputs": {"clip_name": _WAVE_KREA_CLIP, "type": "krea2", "device": "default"}},
+        "5": {"class_type": "VAELoader", "inputs": {"vae_name": _WAVE_KREA_VAE}},
+        "6": {"class_type": "LoadImage", "inputs": {"image": cut_inp}},
+        "7": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["6", 0], "upscale_method": "lanczos", "megapixels": 1.0, "resolution_steps": 16}},
+        "8": {"class_type": "VAEEncode", "inputs": {"pixels": ["7", 0], "vae": ["5", 0]}},
+    }
+    mod = _wave_maybe_compile(g, ["3", 0], "70", env, use_compile)
+    g.update({
+        "9": {"class_type": "Krea2EditModelPatch", "inputs": {"model": mod, "source_latent": ["8", 0], "ref_boost": 1.0, "ref_boost_a": 1.0, "fit_mode": "fit", "vae": ["5", 0], "source_image": ["7", 0], "target_latent": ["8", 0]}},
+        "10": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": nude_prompt, "grounding_px": 768, "system_prompt": "", "image": ["7", 0]}},
+        "11": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": "", "grounding_px": 768, "system_prompt": "", "image": ["7", 0]}},
+        "12": {"class_type": "KSampler", "inputs": {"model": ["9", 0], "seed": random.randint(1, 2**31 - 1), "steps": 8, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["10", 0], "negative": ["11", 0], "latent_image": ["8", 0], "denoise": 1.0}},
+        "13": {"class_type": "VAEDecode", "inputs": {"samples": ["12", 0], "vae": ["5", 0]}},
+        "14": {"class_type": "SaveImage", "inputs": {"images": ["13", 0], "filename_prefix": f"studio/_work/wave_nude_{slug}"}},
+    })
+    return g
+
+
 async def _wave_build_cutouts(
     session: aiohttp.ClientSession, gpu_sem: asyncio.Semaphore, run: dict,
-    base_inp: str, slug: str, dna: dict, env: dict, opts: dict, needs_nude: bool
+    base_inp: str, slug: str, dna: dict, env: dict, opts: dict, needs_nude: bool,
+    ws: _WaveComfyWS | None = None
 ) -> tuple[str, str, dict | None, dict | None]:
     reuse = opts.get("reuse_cutouts", True)
     want_neutral = opts.get("neutral_cutout", True)
@@ -9381,43 +9636,18 @@ async def _wave_build_cutouts(
     nude_out_ref = None
 
     if reuse:
-        work_dir = os.path.join(OUTPUT, "studio", "_work")
-        def _newest_work(prefixes):
-            if not os.path.isdir(work_dir):
-                return None
-            for pref in prefixes:
-                head = f"{pref}_{slug}_"
-                hits = [fn for fn in os.listdir(work_dir) if fn.startswith(head) and fn.lower().endswith(".png")]
-                if hits:
-                    hits.sort(key=lambda fn: os.path.getmtime(os.path.join(work_dir, fn)), reverse=True)
-                    return hits[0]
-            return None
-        cut_prefixes = ("wave_neutral", "cosA_neutral", "wave_cut", "cosA_cut", "cosB_cut", "cosC_cut") if want_neutral else ("wave_cut", "cosA_cut", "cosB_cut", "cosC_cut")
-        hit_cut = _newest_work(cut_prefixes)
+        hit_cut, hit_nude = _wave_find_cached_cutouts(slug, want_neutral, needs_nude)
         if hit_cut:
-            cut_out_ref = {"filename": hit_cut, "subfolder": "studio/_work", "type": "output"}
+            cut_out_ref = hit_cut
             cut_inp = await asyncio.to_thread(_wave_to_input_local, cut_out_ref)
-        if needs_nude:
-            hit_nude = _newest_work(("wave_nude", "cosA_nude", "cosB_nude", "cosC_nude"))
-            if hit_nude:
-                nude_out_ref = {"filename": hit_nude, "subfolder": "studio/_work", "type": "output"}
-                nude_inp = await asyncio.to_thread(_wave_to_input_local, nude_out_ref)
-
-    krea_unet = _wave_resolve_asset(_WAVE_KREA_UNET, env["unets"]) or _WAVE_KREA_UNET
-    fineporn_unet = _wave_resolve_asset(_WAVE_FINEPORN_UNET, env["unets"]) or _wave_resolve_asset(_WAVE_DESIREX_UNET, env["unets"]) or krea_unet
-    id_v2 = _wave_resolve_asset(_WAVE_ID_V2, env["loras"]) or _WAVE_ID_V2
-    gen_v2 = _wave_resolve_asset(_WAVE_GEN_V2, env["loras"]) or _WAVE_GEN_V2
+        if hit_nude:
+            nude_out_ref = hit_nude
+            nude_inp = await asyncio.to_thread(_wave_to_input_local, nude_out_ref)
 
     if not cut_inp:
         await _wave_wait_if_paused(run)
-        cut_g = {
-            "1": {"class_type": "LoadImage", "inputs": {"image": base_inp}},
-            "2": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["1", 0], "upscale_method": "lanczos", "megapixels": 0.78, "resolution_steps": 16}},
-            "3": {"class_type": "BiRefNetRMBG", "inputs": {"image": ["2", 0], "model": "BiRefNet-HR-matting", "sensitivity": 1, "mask_blur": 0, "mask_offset": 0, "invert_output": False, "refine_foreground": True, "unload_model": False, "background": "Color", "background_color": "#808080"}},
-            "4": {"class_type": "SaveImage", "inputs": {"images": ["3", 0], "filename_prefix": f"studio/_work/wave_cut_{slug}"}},
-        }
         async with gpu_sem:
-            cut_ref = _wave_first_image(await _wave_queue_and_wait(session, cut_g, run, 180))
+            cut_ref = _wave_first_image(await _wave_queue_and_wait(session, _wave_birefnet_graph(base_inp, slug), run, 180, ws=ws))
         if not cut_ref:
             raise RuntimeError("BiRefNet cutout returned no image")
         orig_cut_inp = await asyncio.to_thread(_wave_to_input_local, cut_ref)
@@ -9425,32 +9655,8 @@ async def _wave_build_cutouts(
 
         if want_neutral:
             await _wave_wait_if_paused(run)
-            neut_prompt = (
-                f"Straight-on neutral standing reference portrait from full head to mid-thigh of this exact adult woman facing forward "
-                f"on flat #808080 solid neutral grey background, relaxed natural posture with BOTH arms hanging comfortably straight down at her sides "
-                f"and empty relaxed bare open hands resting down beside her hips, calm slight smile, sculpted as a {dna['body_desc_front']}, "
-                f"keeping her exact face, eyes, makeup, hairstyle, exact outfit, and exact natural body proportions directly from the reference picture. Clean dry matte skin."
-            )
-            neut_g = {
-                "1": {"class_type": "UNETLoader", "inputs": {"unet_name": krea_unet, "weight_dtype": "default"}},
-                "2": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": id_v2, "strength_model": 1.0}},
-                "3": {"class_type": "ModelAttentionBackend", "inputs": {"model": ["2", 0], "attention": "comfy kitchen attention"}},
-                "4": {"class_type": "CLIPLoader", "inputs": {"clip_name": _WAVE_KREA_CLIP, "type": "krea2", "device": "default"}},
-                "5": {"class_type": "VAELoader", "inputs": {"vae_name": _WAVE_KREA_VAE}},
-                "6": {"class_type": "LoadImage", "inputs": {"image": orig_cut_inp}},
-                "7": {"class_type": "EmptyImage", "inputs": {"width": 768, "height": 1152, "batch_size": 1, "color": 8421504}},
-                "8": {"class_type": "VAEEncode", "inputs": {"pixels": ["7", 0], "vae": ["5", 0]}},
-                "9": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["6", 0], "upscale_method": "lanczos", "megapixels": 0.78, "resolution_steps": 16}},
-                "10": {"class_type": "VAEEncode", "inputs": {"pixels": ["9", 0], "vae": ["5", 0]}},
-                "11": {"class_type": "Krea2EditModelPatch", "inputs": {"model": ["3", 0], "source_latent": ["8", 0], "ref_boost": 1.45, "ref_boost_a": 1.0, "fit_mode": "fit", "vae": ["5", 0], "source_image": ["7", 0], "target_latent": ["8", 0], "source_latent_b": ["10", 0], "source_image_b": ["9", 0], "ref_position": "beside (right of target)", "ref_position_a": "aligned (trained)"}},
-                "12": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": neut_prompt, "grounding_px": 768, "system_prompt": "", "image": ["7", 0], "image_b": ["9", 0]}},
-                "13": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": "", "grounding_px": 768, "system_prompt": "", "image": ["7", 0], "image_b": ["9", 0]}},
-                "14": {"class_type": "KSampler", "inputs": {"model": ["11", 0], "seed": random.randint(1, 2**31 - 1), "steps": 8, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["12", 0], "negative": ["13", 0], "latent_image": ["8", 0], "denoise": 1.0}},
-                "15": {"class_type": "VAEDecode", "inputs": {"samples": ["14", 0], "vae": ["5", 0]}},
-                "16": {"class_type": "SaveImage", "inputs": {"images": ["15", 0], "filename_prefix": f"studio/_work/wave_neutral_{slug}"}},
-            }
             async with gpu_sem:
-                neut_ref = _wave_first_image(await _wave_queue_and_wait(session, neut_g, run, 200))
+                neut_ref = _wave_first_image(await _wave_queue_and_wait(session, _wave_neutral_cutout_graph(orig_cut_inp, slug, dna, env), run, 200, ws=ws))
             if neut_ref:
                 cut_inp = await asyncio.to_thread(_wave_to_input_local, neut_ref)
                 cut_out_ref = {"filename": neut_ref["filename"], "subfolder": neut_ref.get("subfolder", ""), "type": neut_ref.get("type", "output")}
@@ -9461,29 +9667,8 @@ async def _wave_build_cutouts(
 
     if needs_nude and not nude_inp:
         await _wave_wait_if_paused(run)
-        nude_prompt = (
-            f"Completely naked bare skin head to toe, bare neck, bare shoulders, bare arms hanging relaxed straight down at her sides, "
-            f"empty bare hands and bare fingers resting beside her hips, bare breasts, bare stomach, bare hips and bare legs, "
-            f"sculpted as a {dna['body_desc']}, keeping her exact face, eyes, hair color, hairstyle, and skin tone on flat #808080 neutral grey background. Clean dry matte bare skin."
-        )
-        nude_g = {
-            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": fineporn_unet, "weight_dtype": "default"}},
-            "2": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": gen_v2, "strength_model": 1.0}},
-            "3": {"class_type": "ModelAttentionBackend", "inputs": {"model": ["2", 0], "attention": "comfy kitchen attention"}},
-            "4": {"class_type": "CLIPLoader", "inputs": {"clip_name": _WAVE_KREA_CLIP, "type": "krea2", "device": "default"}},
-            "5": {"class_type": "VAELoader", "inputs": {"vae_name": _WAVE_KREA_VAE}},
-            "6": {"class_type": "LoadImage", "inputs": {"image": cut_inp}},
-            "7": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["6", 0], "upscale_method": "lanczos", "megapixels": 1.0, "resolution_steps": 16}},
-            "8": {"class_type": "VAEEncode", "inputs": {"pixels": ["7", 0], "vae": ["5", 0]}},
-            "9": {"class_type": "Krea2EditModelPatch", "inputs": {"model": ["3", 0], "source_latent": ["8", 0], "ref_boost": 1.0, "ref_boost_a": 1.0, "fit_mode": "fit", "vae": ["5", 0], "source_image": ["7", 0], "target_latent": ["8", 0]}},
-            "10": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": nude_prompt, "grounding_px": 768, "system_prompt": "", "image": ["7", 0]}},
-            "11": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": "", "grounding_px": 768, "system_prompt": "", "image": ["7", 0]}},
-            "12": {"class_type": "KSampler", "inputs": {"model": ["9", 0], "seed": random.randint(1, 2**31 - 1), "steps": 8, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["10", 0], "negative": ["11", 0], "latent_image": ["8", 0], "denoise": 1.0}},
-            "13": {"class_type": "VAEDecode", "inputs": {"samples": ["12", 0], "vae": ["5", 0]}},
-            "14": {"class_type": "SaveImage", "inputs": {"images": ["13", 0], "filename_prefix": f"studio/_work/wave_nude_{slug}"}},
-        }
         async with gpu_sem:
-            nude_ref = _wave_first_image(await _wave_queue_and_wait(session, nude_g, run, 200))
+            nude_ref = _wave_first_image(await _wave_queue_and_wait(session, _wave_nude_cutout_graph(cut_inp, slug, dna, env), run, 200, ws=ws))
         if not nude_ref:
             raise RuntimeError("Nude cutout returned no image")
         nude_inp = await asyncio.to_thread(_wave_to_input_local, nude_ref)
@@ -9492,9 +9677,20 @@ async def _wave_build_cutouts(
     return cut_inp, (nude_inp or cut_inp), cut_out_ref, nude_out_ref
 
 
+def _wave_shot_primary_unet(shot: dict, env: dict) -> str:
+    mode = str(shot.get("mode") or "nude")
+    recipe = str(shot.get("recipe") or "auto")
+    if recipe == "auto":
+        recipe = "nude_solo" if mode == "nude" else "sfw_snap"
+    krea_unet = _wave_resolve_asset(_WAVE_KREA_UNET, env["unets"]) or _WAVE_KREA_UNET
+    fineporn_unet = _wave_resolve_asset(_WAVE_FINEPORN_UNET, env["unets"]) or _wave_resolve_asset(_WAVE_DESIREX_UNET, env["unets"]) or krea_unet
+    return krea_unet if (recipe in ("sfw_snap", "keyholder") or mode != "nude") else fineporn_unet
+
+
 def _wave_build_shot_graph(
     ref_inp: str, shot: dict, resolved_prompt: str, dna: dict, env: dict,
-    opts: dict, global_prefix: str, global_suffix: str, seed: int, prefix: str
+    opts: dict, global_prefix: str, global_suffix: str, seed: int, prefix: str,
+    use_compile: bool = False
 ) -> dict:
     mode = str(shot.get("mode") or "nude")
     recipe = str(shot.get("recipe") or "auto")
@@ -9607,7 +9803,10 @@ def _wave_build_shot_graph(
         "8": {"class_type": "VAEEncode", "inputs": {"pixels": ["7", 0], "vae": ["5", 0]}},
         "9": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["6", 0], "upscale_method": "lanczos", "megapixels": 0.75, "resolution_steps": 16}},
         "10": {"class_type": "VAEEncode", "inputs": {"pixels": ["9", 0], "vae": ["5", 0]}},
-        "11": {"class_type": "Krea2EditModelPatch", "inputs": {"model": ["3", 0], "source_latent": ["8", 0], "ref_boost": rb, "ref_boost_a": 1.0, "fit_mode": "fit", "vae": ["5", 0], "source_image": ["7", 0], "target_latent": ["8", 0], "source_latent_b": ["10", 0], "source_image_b": ["9", 0], "ref_position": "beside (right of target)", "ref_position_a": "aligned (trained)"}},
+    })
+    p1_mod = _wave_maybe_compile(g, ["3", 0], "70", env, use_compile)
+    g.update({
+        "11": {"class_type": "Krea2EditModelPatch", "inputs": {"model": p1_mod, "source_latent": ["8", 0], "ref_boost": rb, "ref_boost_a": 1.0, "fit_mode": "fit", "vae": ["5", 0], "source_image": ["7", 0], "target_latent": ["8", 0], "source_latent_b": ["10", 0], "source_image_b": ["9", 0], "ref_position": "beside (right of target)", "ref_position_a": "aligned (trained)"}},
         "12": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": wrapped, "grounding_px": 768, "system_prompt": "", "image": ["7", 0], "image_b": ["9", 0]}},
         "13": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": "", "grounding_px": 768, "system_prompt": "", "image": ["7", 0], "image_b": ["9", 0]}},
         "14": {"class_type": "KSampler", "inputs": {"model": ["11", 0], "seed": seed, "steps": 8, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["12", 0], "negative": ["13", 0], "latent_image": ["8", 0], "denoise": 1.0}},
@@ -9626,11 +9825,12 @@ def _wave_build_shot_graph(
             g[str(nid2)] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": p2, "lora_name": ln, "strength_model": ls}}
             p2 = [str(nid2), 0]
             nid2 += 1
+        g["19"] = {"class_type": "ModelAttentionBackend", "inputs": {"model": p2, "attention": "comfy kitchen attention"}}
+        p2_mod = _wave_maybe_compile(g, ["19", 0], "71", env, use_compile)
         g.update({
-            "19": {"class_type": "ModelAttentionBackend", "inputs": {"model": p2, "attention": "comfy kitchen attention"}},
             "20": {"class_type": "CLIPTextEncode", "inputs": {"text": f"Crisp unedited modern iPhone 15 candid photo: {body_text} Accurate natural color balance, realistic dry matte skin pores, natural anatomy.", "clip": ["4", 0]}},
             "21": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["20", 0]}},
-            "22": {"class_type": "KSampler", "inputs": {"model": ["19", 0], "seed": seed + 7, "steps": 4, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["20", 0], "negative": ["21", 0], "latent_image": ["17", 0], "denoise": p2_den}},
+            "22": {"class_type": "KSampler", "inputs": {"model": p2_mod, "seed": seed + 7, "steps": 4, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["20", 0], "negative": ["21", 0], "latent_image": ["17", 0], "denoise": p2_den}},
             "23": {"class_type": "VAEDecode", "inputs": {"samples": ["22", 0], "vae": ["5", 0]}},
             "24": {"class_type": "SaveImage", "inputs": {"images": ["23", 0], "filename_prefix": prefix}},
         })
@@ -9639,9 +9839,9 @@ def _wave_build_shot_graph(
     return g
 
 
-async def _wave_sam3_face_lock(
-    session: aiohttp.ClientSession, run: dict, shot_ref: dict, face_ref_inp: str, env: dict, seed: int, prefix: str
-) -> dict:
+async def _wave_sam3_detect_one(
+    session: aiohttp.ClientSession, run: dict, shot_ref: dict, ws: _WaveComfyWS | None = None
+) -> tuple[str, int, int, list[dict]]:
     img_inp = await asyncio.to_thread(_wave_to_input_local, shot_ref)
     src_path = safe_join(folder(shot_ref.get("type", "output")), shot_ref.get("subfolder", ""), shot_ref["filename"])
     def _dim():
@@ -9656,10 +9856,15 @@ async def _wave_sam3_face_lock(
         "4": {"class_type": "SAM3_Detect", "inputs": {"model": ["1", 0], "image": ["2", 0], "conditioning": ["3", 0], "threshold": 0.35, "refine_iterations": 1, "individual_masks": False}},
         "5": {"class_type": "PreviewAny", "inputs": {"source": ["4", 1]}},
     }
-    boxes = [b for b in _wave_parse_boxes(_wave_first_text(await _wave_queue_and_wait(session, find_g, run, 90))) if b["score"] >= 0.35]
-    if not boxes:
-        return shot_ref
-    r = _wave_face_window(boxes[0], W, H, 2.1)
+    boxes = [b for b in _wave_parse_boxes(_wave_first_text(await _wave_queue_and_wait(session, find_g, run, 90, ws=ws))) if b["score"] >= 0.35]
+    return img_inp, W, H, boxes
+
+
+def _wave_build_sam3_edit_graph(
+    img_inp: str, W: int, H: int, box: dict, face_ref_inp: str, env: dict, seed: int, prefix: str,
+    use_compile: bool = False
+) -> dict:
+    r = _wave_face_window(box, W, H, 2.1)
     f = max(8, int(round(min(r["width"], r["height"]) * 0.12)))
     krea_unet = _wave_resolve_asset(_WAVE_KREA_UNET, env["unets"]) or _WAVE_KREA_UNET
     id_v2 = _wave_resolve_asset(_WAVE_ID_V2, env["loras"]) or _WAVE_ID_V2
@@ -9680,7 +9885,10 @@ async def _wave_sam3_face_lock(
         "10": {"class_type": "VAEEncode", "inputs": {"pixels": ["9", 0], "vae": ["5", 0]}},
         "11": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["7", 0], "upscale_method": "lanczos", "megapixels": 1.0, "resolution_steps": 16}},
         "12": {"class_type": "VAEEncode", "inputs": {"pixels": ["11", 0], "vae": ["5", 0]}},
-        "13": {"class_type": "Krea2EditModelPatch", "inputs": {"model": ["3", 0], "source_latent": ["10", 0], "ref_boost": 1.48, "ref_boost_a": 1.0, "fit_mode": "fit", "vae": ["5", 0], "source_image": ["9", 0], "target_latent": ["10", 0], "source_latent_b": ["12", 0], "source_image_b": ["11", 0]}},
+    }
+    mod = _wave_maybe_compile(eg, ["3", 0], "70", env, use_compile)
+    eg.update({
+        "13": {"class_type": "Krea2EditModelPatch", "inputs": {"model": mod, "source_latent": ["10", 0], "ref_boost": 1.48, "ref_boost_a": 1.0, "fit_mode": "fit", "vae": ["5", 0], "source_image": ["9", 0], "target_latent": ["10", 0], "source_latent_b": ["12", 0], "source_image_b": ["11", 0]}},
         "14": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": inst, "grounding_px": 768, "system_prompt": "", "image": ["9", 0], "image_b": ["11", 0]}},
         "15": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": "", "grounding_px": 768, "system_prompt": "", "image": ["9", 0], "image_b": ["11", 0]}},
         "16": {"class_type": "KSampler", "inputs": {"model": ["13", 0], "seed": seed + 19, "steps": 6, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["14", 0], "negative": ["15", 0], "latent_image": ["10", 0], "denoise": 0.36}},
@@ -9690,8 +9898,19 @@ async def _wave_sam3_face_lock(
         "20": {"class_type": "FeatherMask", "inputs": {"mask": ["19", 0], "left": f, "top": f, "right": f, "bottom": f}},
         "21": {"class_type": "ImageCompositeMasked", "inputs": {"destination": ["6", 0], "source": ["18", 0], "x": r["x"], "y": r["y"], "resize_source": False, "mask": ["20", 0]}},
         "22": {"class_type": "SaveImage", "inputs": {"images": ["21", 0], "filename_prefix": prefix}},
-    }
-    return _wave_first_image(await _wave_queue_and_wait(session, eg, run, 160)) or shot_ref
+    })
+    return eg
+
+
+async def _wave_sam3_face_lock(
+    session: aiohttp.ClientSession, run: dict, shot_ref: dict, face_ref_inp: str, env: dict, seed: int, prefix: str,
+    ws: _WaveComfyWS | None = None, use_compile: bool = False
+) -> dict:
+    img_inp, W, H, boxes = await _wave_sam3_detect_one(session, run, shot_ref, ws=ws)
+    if not boxes:
+        return shot_ref
+    eg = _wave_build_sam3_edit_graph(img_inp, W, H, boxes[0], face_ref_inp, env, seed, prefix, use_compile=use_compile)
+    return _wave_first_image(await _wave_queue_and_wait(session, eg, run, 160, ws=ws)) or shot_ref
 
 
 async def _wave_tag_catalog(char_id: str, disp: str, ref: dict, label: str, prompt: str) -> None:
@@ -9739,36 +9958,64 @@ async def _wave_run_task(run: dict):
     shots = run["shots"]
     global_prefix = run["global_prefix"]
     global_suffix = run["global_suffix"]
+    ws: _WaveComfyWS | None = None
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as session:
             env = await _wave_comfy_info(session)
+            ws = _WaveComfyWS(session, f"wave_{run['id']}")
+            ws.start()
             use_sam3 = bool(opts.get("face_lock", True) and env["has_sam3"])
+            stage_batch = bool(opts.get("stage_batch", True))
+            compile_state = {"on": bool(opts.get("torch_compile", False) and env.get("has_torch_compile"))}
             gpus = int(opts.get("gpus") or 0) or _wave_detect_gpus()
             gpus = max(1, min(16, gpus))
+            prequeue = max(2, gpus * 2)
             run["gpus"] = gpus
-            gpu_sem = asyncio.Semaphore(gpus)
-            char_conc = max(1, min(4, max(1, gpus // 2))) if gpus > 1 else 1
+            run["speed_badges"] = [
+                *([f"Stage-Batched"] if stage_batch else ["Per-Shot"]),
+                "WS Handoff",
+                f"Pre-queue {prequeue}×",
+                *(["torch.compile"] if compile_state["on"] else []),
+            ]
+            gpu_sem = asyncio.Semaphore(prequeue)
             ref_mode = str(opts.get("ref_mode") or "auto")
             if ref_mode not in ("auto", "nude", "clothed"):
                 ref_mode = "auto"
             needs_nude = (ref_mode == "nude") or (ref_mode == "auto" and any(str(s.get("mode") or "nude") != "sfw_keep" for s in shots))
+            want_neutral = bool(opts.get("neutral_cutout", True))
+            reuse_cutouts = bool(opts.get("reuse_cutouts", True))
 
-            _wave_log(run, f"Starting {run['wave_name']} · {len(run['chars'])} target(s) × {len(shots)} shots on {gpus} GPU(s) (ref_mode={ref_mode}, SAM3={'on' if use_sam3 else 'off'}, nude_cutout={'on' if needs_nude else 'skip'})")
+            _wave_log(
+                run,
+                f"Starting {run['wave_name']} · {len(run['chars'])} target(s) × {len(shots)} shots on {gpus} GPU(s) "
+                f"[{' · '.join(run['speed_badges'])}] (ref_mode={ref_mode}, SAM3={'on' if use_sam3 else 'off'}, nude_cutout={'on' if needs_nude else 'skip'})",
+            )
 
             try:
                 all_chars = {c["id"]: c for c in json.load(open(CHAR_FILE)) if isinstance(c, dict) and c.get("id")}
             except (OSError, ValueError):
                 all_chars = {}
 
-            async def run_one_char(entry: dict):
+            async def _queue_with_compile_heal(build_graph_fn, timeout: int):
+                """Run a graph with optional torch.compile; if host Triton/Inductor errors, auto-disable and retry once cleanly."""
+                used_c = compile_state["on"]
+                try:
+                    return await _wave_queue_and_wait(session, build_graph_fn(used_c), run, timeout, ws=ws)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    if used_c and _wave_is_compile_error(str(e)):
+                        if compile_state["on"]:
+                            compile_state["on"] = False
+                            run["speed_badges"] = [b for b in run.get("speed_badges") or [] if b != "torch.compile"]
+                            _wave_log(run, f"torch.compile hit a host driver error ({str(e)[:120]}) — auto-disabled for rest of wave; retrying shot")
+                        return await _wave_queue_and_wait(session, build_graph_fn(False), run, timeout, ws=ws)
+                    raise
+
+            def _prep_char_meta(entry: dict) -> tuple[dict | None, dict | None, str, str]:
                 cid = entry["id"]
                 disp = entry["name"]
-                is_quick = bool(entry.get("is_quick"))
-                await _wave_wait_if_paused(run)
-                if run.get("cancelled"):
-                    entry["status"] = "cancelled"
-                    return
-                if is_quick:
+                if entry.get("is_quick"):
                     img_name = str(entry.get("image") or "")
                     c = {
                         "id": cid, "name": disp, "age": 25, "hair": "", "body": "", "source": "",
@@ -9780,107 +10027,43 @@ async def _wave_run_task(run: dict):
                     tier_ov = str(entry.get("body_tier") or "image_faithful")
                     slug_base = re.sub(r"[^a-z0-9]+", "_", disp.lower()).strip("_")[:22] or "upload"
                     h_short = hashlib.sha1(img_name.encode()).hexdigest()[:6]
-                    slug = f"q_{slug_base}_{h_short}"
-                else:
-                    c = all_chars.get(cid)
-                    if not c:
-                        entry.update(status="error", error="Character not found")
-                        run["failed_chars"] += 1
-                        return
-                    age = c.get("age")
-                    if not isinstance(age, (int, float)) or age < 21:
-                        entry.update(status="skipped", error="Age under 21")
-                        return
-                    views = c.get("views") or {}
-                    ref = views.get("front") or c.get("cover") or views.get("face")
-                    if not isinstance(ref, dict) or not ref.get("filename"):
-                        entry.update(status="error", error="No front/cover picture")
-                        run["failed_chars"] += 1
-                        return
-                    tier_ov = ""
-                    slug = re.sub(r"[^a-z0-9]+", "_", disp.lower()).strip("_")[:32] or cid
+                    return c, ref, tier_ov, f"q_{slug_base}_{h_short}"
+                c = all_chars.get(cid)
+                if not c:
+                    entry.update(status="error", error="Character not found")
+                    run["failed_chars"] += 1
+                    return None, None, "", ""
+                age = c.get("age")
+                if not isinstance(age, (int, float)) or age < 21:
+                    entry.update(status="skipped", error="Age under 21")
+                    return None, None, "", ""
+                views = c.get("views") or {}
+                ref = views.get("front") or c.get("cover") or views.get("face")
+                if not isinstance(ref, dict) or not ref.get("filename"):
+                    entry.update(status="error", error="No front/cover picture")
+                    run["failed_chars"] += 1
+                    return None, None, "", ""
+                slug = re.sub(r"[^a-z0-9]+", "_", disp.lower()).strip("_")[:32] or cid
+                return c, ref, "", slug
 
-                t0 = time.time()
-                entry.update(status="running", step="cutouts", done_shots=0)
-                dna = _wave_classify_dna(c, bool(opts.get("use_body_dna", True)), tier_ov)
-                try:
-                    await _cloud_ensure_ref(ref)
-                    base_inp = await asyncio.to_thread(_wave_to_input_local, ref)
-                    cut_inp, nude_inp, cut_out_ref, nude_out_ref = await _wave_build_cutouts(session, gpu_sem, run, base_inp, slug, dna, env, opts, needs_nude)
-                    entry["cutout_clothed"] = cut_out_ref
-                    entry["cutout_nude"] = nude_out_ref
-                    entry["step"] = "shots"
-                    _wave_log(run, f"START {disp}{' (quick upload)' if is_quick else ''} ({dna['tier']}, pawg2.2={dna['pawg_weight']}, dom={dna['is_dom']}, ref_mode={ref_mode}) · {len(shots)} shots")
+            push_tasks: list[asyncio.Task] = []
 
-                    shot_results: list = [None] * len(shots)
-                    shot_sem = asyncio.Semaphore(min(4, gpus))
+            async def _finalize_char(entry: dict, cid: str, disp: str, is_quick: bool, t0: float, shot_results: list):
+                by_set: dict = {}
+                for sh, item in shot_results:
+                    if not sh or not item:
+                        continue
+                    sk = str(sh.get("setKey") or "v9-custom").strip()
+                    by_set.setdefault(sk, {
+                        "title": str(sh.get("setTitle") or sk),
+                        "tier": "free" if sh.get("tier") == "free" else "premium",
+                        "rating": str(sh.get("setRating") or "explicit"),
+                        "items": [],
+                    })["items"].append(item)
+                if not is_quick:
+                    await _wave_update_char_sets(cid, by_set, bool(opts.get("replace_existing", True)))
 
-                    async def run_one_shot(idx: int):
-                        sh = shots[idx]
-                        await _wave_wait_if_paused(run)
-                        if run.get("cancelled"):
-                            raise asyncio.CancelledError("wave cancelled")
-                        ftag = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(sh.get("ftag") or f"shot_{idx + 1}")).strip("_")[:48] or f"shot_{idx + 1}"
-                        raw_mode = str(sh.get("mode") or "nude")
-                        if ref_mode == "clothed":
-                            ref_use = cut_inp
-                            eff_shot = {**sh, "mode": "sfw_keep"}
-                        elif ref_mode == "nude":
-                            ref_use = nude_inp
-                            eff_shot = sh
-                        else:
-                            ref_use = cut_inp if raw_mode == "sfw_keep" else nude_inp
-                            eff_shot = sh
-                        is_rear = bool(sh.get("isRear"))
-                        resolved = _wave_fill_tokens(str(sh.get("prompt") or ""), dna, is_rear)
-                        seed = random.randint(1, 2**31 - 1)
-                        raw_pref = f"studio/_work/wave_raw_{slug}_{ftag}"
-                        fin_pref = f"studio/packs/{slug}/{disp}_{ftag}"
-                        g = _wave_build_shot_graph(ref_use, eff_shot, resolved, dna, env, opts, global_prefix, global_suffix, seed, raw_pref if use_sam3 else fin_pref)
-                        async with shot_sem:
-                            async with gpu_sem:
-                                img_ref = _wave_first_image(await _wave_queue_and_wait(session, g, run, 360))
-                                if not img_ref:
-                                    raise RuntimeError(f"{ftag}: ComfyUI returned no image")
-                                if use_sam3:
-                                    try:
-                                        locked = await _wave_sam3_face_lock(session, run, img_ref, cut_inp, env, seed, fin_pref)
-                                    except asyncio.CancelledError:
-                                        raise
-                                    except Exception:  # noqa: BLE001
-                                        locked = img_ref
-                                    if locked is not img_ref and img_ref.get("subfolder") == "studio/_work":
-                                        try: os.remove(safe_join(OUTPUT, img_ref["subfolder"], img_ref["filename"]))
-                                        except (OSError, web.HTTPException): pass
-                                else:
-                                    locked = img_ref
-                        clean_ref = {"filename": locked["filename"], "subfolder": locked.get("subfolder", ""), "type": locked.get("type", "output")}
-                        await _wave_tag_catalog("" if is_quick else cid, disp, clean_ref, f"{run['wave_name']} · {disp} · {ftag}", resolved)
-                        item = {
-                            **clean_ref,
-                            "rating": str(sh.get("rating") or sh.get("setRating") or "explicit"),
-                            "tags": [str(t).strip() for t in (sh.get("tags") or []) if str(t).strip()],
-                            **({"shot_role": str(sh["shotRole"])} if sh.get("shotRole") else {}),
-                        }
-                        shot_results[idx] = (sh, item)
-                        entry["done_shots"] += 1
-                        run["done_shots"] += 1
-                        run["recent_outputs"] = (run.get("recent_outputs") or [])[-23:] + [{**clean_ref, "char": disp, "ftag": ftag, "set_key": sh.get("setKey", "")}]
-
-                    await asyncio.gather(*(run_one_shot(i) for i in range(len(shots))))
-
-                    by_set: dict = {}
-                    for sh, item in shot_results:
-                        sk = str(sh.get("setKey") or "v9-custom").strip()
-                        by_set.setdefault(sk, {
-                            "title": str(sh.get("setTitle") or sk),
-                            "tier": "free" if sh.get("tier") == "free" else "premium",
-                            "rating": str(sh.get("setRating") or "explicit"),
-                            "items": [],
-                        })["items"].append(item)
-                    if not is_quick:
-                        await _wave_update_char_sets(cid, by_set, bool(opts.get("replace_existing", True)))
-
+                async def _do_push_and_finish():
                     pushed_ok = False
                     push_err = None
                     if opts.get("auto_push") and not is_quick:
@@ -9894,54 +10077,479 @@ async def _wave_run_task(run: dict):
                         else:
                             push_err = str(pjob.get("error") or "push failed")[:220]
                             _wave_log(run, f"PUSH FAIL {disp}: {push_err}")
-
                     elapsed = round(time.time() - t0, 1)
                     entry.update(status="done", step="done", elapsed_s=elapsed, pushed=pushed_ok, push_error=push_err)
                     run["done_chars"] += 1
                     _wave_log(run, f"DONE {disp}: {len(shots)} shots{' (saved to Catalog)' if is_quick else f' across {len(by_set)} sets'} in {elapsed}s ({run['done_chars']}/{run['total_chars']})")
-
                     if opts.get("drive_backup", True) and _proton_on() and run["done_chars"] % 15 == 0:
                         _spawn(proton_sync(full=True, force=True))
                         _wave_log(run, "Triggered periodic Google Drive backup")
-                except asyncio.CancelledError:
-                    entry.update(status="cancelled", step="cancelled")
-                    raise
-                except Exception as e:  # noqa: BLE001
-                    entry.update(status="error", step="error", error=str(e)[:260])
-                    run["failed_chars"] += 1
-                    _wave_log(run, f"FAIL {disp}: {str(e)[:220]}")
 
-            queue = list(run["chars"])
-            idx_box = [0]
+                if stage_batch and opts.get("auto_push") and not is_quick:
+                    # Push to UrGF in background so GPUs immediately advance to the next rolling chunk with zero upload stall
+                    push_tasks.append(asyncio.get_running_loop().create_task(_do_push_and_finish()))
+                else:
+                    await _do_push_and_finish()
 
-            async def worker():
-                while True:
+            if stage_batch:
+                # ================================================================
+                # STAGE-BATCHED ROLLING CHUNK ENGINE (~2-2.5x faster, exact quality)
+                # Keeps BiRefNet, FinePorn_V, Krea2 Turbo, and SAM3 hot in VRAM
+                # across all shots in a chunk instead of reloading 40-60x per char.
+                # ================================================================
+                krea_unet = _wave_resolve_asset(_WAVE_KREA_UNET, env["unets"]) or _WAVE_KREA_UNET
+                fineporn_unet = _wave_resolve_asset(_WAVE_FINEPORN_UNET, env["unets"]) or _wave_resolve_asset(_WAVE_DESIREX_UNET, env["unets"]) or krea_unet
+                chunk_size = max(1, min(6, gpus * 2))
+                queue = list(run["chars"])
+                total_chunks = (len(queue) + chunk_size - 1) // chunk_size
+
+                for ci in range(0, len(queue), chunk_size):
+                    await _wave_wait_if_paused(run)
                     if run.get("cancelled"):
-                        return
-                    if idx_box[0] >= len(queue):
-                        return
-                    ent = queue[idx_box[0]]
-                    idx_box[0] += 1
-                    await run_one_char(ent)
+                        break
+                    chunk_entries = queue[ci : ci + chunk_size]
+                    chunk_idx = ci // chunk_size + 1
+                    chunk_tag = f"Chunk {chunk_idx}/{total_chunks} · " if total_chunks > 1 else ""
 
-            await asyncio.gather(*(worker() for _ in range(char_conc)))
+                    # 0) Prepare metadata & check cached cutouts for this chunk
+                    ctxs: list[dict] = []
+                    for entry in chunk_entries:
+                        if run.get("cancelled"):
+                            entry["status"] = "cancelled"
+                            continue
+                        c, ref, tier_ov, slug = _prep_char_meta(entry)
+                        if not c or not ref:
+                            continue
+                        t0 = time.time()
+                        entry.update(status="running", step="cutouts", done_shots=0)
+                        dna = _wave_classify_dna(c, bool(opts.get("use_body_dna", True)), tier_ov)
+                        try:
+                            await _cloud_ensure_ref(ref)
+                            base_inp = await asyncio.to_thread(_wave_to_input_local, ref)
+                            cut_inp = nude_inp = None
+                            cut_out_ref = nude_out_ref = None
+                            if reuse_cutouts:
+                                hit_cut, hit_nude = _wave_find_cached_cutouts(slug, want_neutral, needs_nude)
+                                if hit_cut:
+                                    cut_out_ref = hit_cut
+                                    cut_inp = await asyncio.to_thread(_wave_to_input_local, hit_cut)
+                                if hit_nude:
+                                    nude_out_ref = hit_nude
+                                    nude_inp = await asyncio.to_thread(_wave_to_input_local, hit_nude)
+                            ctxs.append({
+                                "entry": entry, "cid": entry["id"], "disp": entry["name"],
+                                "is_quick": bool(entry.get("is_quick")), "slug": slug, "dna": dna,
+                                "base_inp": base_inp, "orig_cut_inp": None,
+                                "cut_inp": cut_inp, "nude_inp": nude_inp,
+                                "cut_out_ref": cut_out_ref, "nude_out_ref": nude_out_ref,
+                                "t0": t0, "error": None, "p1_done": 0, "fin_done": 0,
+                                "shot_results": [None] * len(shots),
+                            })
+                        except Exception as e:  # noqa: BLE001
+                            entry.update(status="error", step="error", error=str(e)[:260])
+                            run["failed_chars"] += 1
+                            _wave_log(run, f"FAIL {entry['name']}: {str(e)[:220]}")
+
+                    if not ctxs:
+                        continue
+
+                    def _fail_ctx(ctx: dict, msg: str):
+                        if ctx["error"] is None:
+                            ctx["error"] = msg
+                            ctx["entry"].update(status="error", step="error", error=msg[:260])
+                            run["failed_chars"] += 1
+                            _wave_log(run, f"FAIL {ctx['disp']}: {msg[:220]}")
+
+                    # Stage 0a: Batch BiRefNet cutouts (BiRefNet loaded ONCE for chunk)
+                    need_biref = [x for x in ctxs if not x["cut_inp"] and not x["error"]]
+                    if need_biref:
+                        run["stage"] = "cutouts"
+                        done_0a = [0]
+                        run["stage_detail"] = f"{chunk_tag}Stage 0/3 · BiRefNet cutouts (0/{len(need_biref)})"
+                        async def _do_biref(ctx: dict):
+                            await _wave_wait_if_paused(run)
+                            try:
+                                async with gpu_sem:
+                                    cut_ref = _wave_first_image(await _wave_queue_and_wait(session, _wave_birefnet_graph(ctx["base_inp"], ctx["slug"]), run, 180, ws=ws))
+                                if not cut_ref:
+                                    raise RuntimeError("BiRefNet cutout returned no image")
+                                ctx["orig_cut_inp"] = await asyncio.to_thread(_wave_to_input_local, cut_ref)
+                                ctx["cut_out_ref"] = {"filename": cut_ref["filename"], "subfolder": cut_ref.get("subfolder", ""), "type": cut_ref.get("type", "output")}
+                                if not want_neutral:
+                                    ctx["cut_inp"] = ctx["orig_cut_inp"]
+                                done_0a[0] += 1
+                                run["stage_detail"] = f"{chunk_tag}Stage 0/3 · BiRefNet cutouts ({done_0a[0]}/{len(need_biref)})"
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception as e:  # noqa: BLE001
+                                _fail_ctx(ctx, str(e))
+                        await asyncio.gather(*(_do_biref(x) for x in need_biref))
+
+                    # Stage 0b: Batch Neutral hands-down cutouts (krea2_turbo loaded ONCE for chunk)
+                    need_neut = [x for x in ctxs if want_neutral and not x["cut_inp"] and x["orig_cut_inp"] and not x["error"]]
+                    hot_unet = krea_unet
+                    if need_neut:
+                        run["stage"] = "cutouts"
+                        done_0b = [0]
+                        run["stage_detail"] = f"{chunk_tag}Stage 0/3 · Neutral cutouts ({done_0b[0]}/{len(need_neut)})"
+                        async def _do_neut(ctx: dict):
+                            await _wave_wait_if_paused(run)
+                            try:
+                                async with gpu_sem:
+                                    neut_ref = _wave_first_image(await _queue_with_compile_heal(
+                                        lambda uc: _wave_neutral_cutout_graph(ctx["orig_cut_inp"], ctx["slug"], ctx["dna"], env, use_compile=uc), 200
+                                    ))
+                                if neut_ref:
+                                    ctx["cut_inp"] = await asyncio.to_thread(_wave_to_input_local, neut_ref)
+                                    ctx["cut_out_ref"] = {"filename": neut_ref["filename"], "subfolder": neut_ref.get("subfolder", ""), "type": neut_ref.get("type", "output")}
+                                else:
+                                    ctx["cut_inp"] = ctx["orig_cut_inp"]
+                                done_0b[0] += 1
+                                run["stage_detail"] = f"{chunk_tag}Stage 0/3 · Neutral cutouts ({done_0b[0]}/{len(need_neut)})"
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception as e:  # noqa: BLE001
+                                _fail_ctx(ctx, str(e))
+                        await asyncio.gather(*(_do_neut(x) for x in need_neut))
+
+                    # Stage 0c: Batch Nude cutouts (FinePorn_V loaded ONCE for chunk — stays hot for Stage 1!)
+                    need_nude_list = [x for x in ctxs if needs_nude and not x["nude_inp"] and x["cut_inp"] and not x["error"]]
+                    if need_nude_list:
+                        hot_unet = fineporn_unet
+                        run["stage"] = "cutouts"
+                        done_0c = [0]
+                        run["stage_detail"] = f"{chunk_tag}Stage 0/3 · Nude cutouts (0/{len(need_nude_list)})"
+                        async def _do_nude(ctx: dict):
+                            await _wave_wait_if_paused(run)
+                            try:
+                                async with gpu_sem:
+                                    nude_ref = _wave_first_image(await _queue_with_compile_heal(
+                                        lambda uc: _wave_nude_cutout_graph(ctx["cut_inp"], ctx["slug"], ctx["dna"], env, use_compile=uc), 200
+                                    ))
+                                if not nude_ref:
+                                    raise RuntimeError("Nude cutout returned no image")
+                                ctx["nude_inp"] = await asyncio.to_thread(_wave_to_input_local, nude_ref)
+                                ctx["nude_out_ref"] = {"filename": nude_ref["filename"], "subfolder": nude_ref.get("subfolder", ""), "type": nude_ref.get("type", "output")}
+                                done_0c[0] += 1
+                                run["stage_detail"] = f"{chunk_tag}Stage 0/3 · Nude cutouts ({done_0c[0]}/{len(need_nude_list)})"
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception as e:  # noqa: BLE001
+                                _fail_ctx(ctx, str(e))
+                        await asyncio.gather(*(_do_nude(x) for x in need_nude_list))
+
+                    active_ctxs = [x for x in ctxs if not x["error"] and x["cut_inp"]]
+                    for ctx in active_ctxs:
+                        ctx["nude_inp"] = ctx["nude_inp"] or ctx["cut_inp"]
+                        ctx["entry"]["cutout_clothed"] = ctx["cut_out_ref"]
+                        ctx["entry"]["cutout_nude"] = ctx["nude_out_ref"]
+                        ctx["entry"]["step"] = "shots"
+                        _wave_log(run, f"START {ctx['disp']}{' (quick upload)' if ctx['is_quick'] else ''} ({ctx['dna']['tier']}, pawg2.2={ctx['dna']['pawg_weight']}, dom={ctx['dna']['is_dom']}, ref_mode={ref_mode}) · {len(shots)} shots")
+
+                    if not active_ctxs:
+                        continue
+
+                    # Stage 1: Build ALL Pass 1+2 shot specs for this chunk & group by UNET (VRAM-hot UNET first!)
+                    shot_jobs: list[dict] = []
+                    for ctx in active_ctxs:
+                        for idx, sh in enumerate(shots):
+                            ftag = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(sh.get("ftag") or f"shot_{idx + 1}")).strip("_")[:48] or f"shot_{idx + 1}"
+                            raw_mode = str(sh.get("mode") or "nude")
+                            if ref_mode == "clothed":
+                                ref_use = ctx["cut_inp"]
+                                eff_shot = {**sh, "mode": "sfw_keep"}
+                            elif ref_mode == "nude":
+                                ref_use = ctx["nude_inp"]
+                                eff_shot = sh
+                            else:
+                                ref_use = ctx["cut_inp"] if raw_mode == "sfw_keep" else ctx["nude_inp"]
+                                eff_shot = sh
+                            is_rear = bool(sh.get("isRear"))
+                            resolved = _wave_fill_tokens(str(sh.get("prompt") or ""), ctx["dna"], is_rear)
+                            seed = random.randint(1, 2**31 - 1)
+                            raw_pref = f"studio/_work/wave_raw_{ctx['slug']}_{ftag}"
+                            fin_pref = f"studio/packs/{ctx['slug']}/{ctx['disp']}_{ftag}"
+                            p_unet = _wave_shot_primary_unet(eff_shot, env)
+                            shot_jobs.append({
+                                "ctx": ctx, "idx": idx, "sh": sh, "ftag": ftag,
+                                "ref_use": ref_use, "eff_shot": eff_shot, "resolved": resolved,
+                                "seed": seed, "raw_pref": raw_pref, "fin_pref": fin_pref,
+                                "unet": p_unet, "recipe": str(eff_shot.get("recipe") or "auto"),
+                                "is_rear": is_rear, "raw_ref": None,
+                                "detect": None,  # (img_inp, W, H, boxes)
+                            })
+
+                    buckets: dict[str, list[dict]] = {}
+                    for sj in shot_jobs:
+                        buckets.setdefault(sj["unet"], []).append(sj)
+                    ordered_unets = sorted(buckets.keys(), key=lambda u: (0 if u == hot_unet else 1, -len(buckets[u]), u))
+                    stage_total_lbl = "3" if use_sam3 else "1"
+
+                    async def _commit_final_shot(sj: dict, final_ref: dict):
+                        ctx = sj["ctx"]
+                        clean_ref = {"filename": final_ref["filename"], "subfolder": final_ref.get("subfolder", ""), "type": final_ref.get("type", "output")}
+                        await _wave_tag_catalog("" if ctx["is_quick"] else ctx["cid"], ctx["disp"], clean_ref, f"{run['wave_name']} · {ctx['disp']} · {sj['ftag']}", sj["resolved"])
+                        sh = sj["sh"]
+                        item = {
+                            **clean_ref,
+                            "rating": str(sh.get("rating") or sh.get("setRating") or "explicit"),
+                            "tags": [str(t).strip() for t in (sh.get("tags") or []) if str(t).strip()],
+                            **({"shot_role": str(sh["shotRole"])} if sh.get("shotRole") else {}),
+                        }
+                        ctx["shot_results"][sj["idx"]] = (sh, item)
+                        ctx["fin_done"] += 1
+                        ctx["entry"]["done_shots"] = ctx["fin_done"]
+                        run["done_shots"] += 1
+                        run["recent_outputs"] = (run.get("recent_outputs") or [])[-23:] + [{**clean_ref, "char": ctx["disp"], "ftag": sj["ftag"], "set_key": sh.get("setKey", "")}]
+                        if ctx["fin_done"] == len(shots) and not ctx["error"]:
+                            await _finalize_char(ctx["entry"], ctx["cid"], ctx["disp"], ctx["is_quick"], ctx["t0"], ctx["shot_results"])
+
+                    for u_name in ordered_unets:
+                        u_jobs = buckets[u_name]
+                        # Sub-sort by recipe & rear flag so LoRA stacks stay warm inside each UNET bucket
+                        u_jobs.sort(key=lambda s: (s["recipe"], s["is_rear"], s["ctx"]["slug"], s["idx"]))
+                        short_u = os.path.basename(u_name).replace(".safetensors", "")
+                        run["stage"] = "pass1_fineporn" if u_name == fineporn_unet else "pass1_krea"
+                        done_u = [0]
+                        run["stage_detail"] = f"{chunk_tag}Stage 1/{stage_total_lbl} · {short_u} shots (0/{len(u_jobs)})"
+
+                        async def _do_p1(sj: dict, _short_u=short_u, _tot=len(u_jobs), _done=done_u):
+                            ctx = sj["ctx"]
+                            if ctx["error"]:
+                                return
+                            await _wave_wait_if_paused(run)
+                            try:
+                                async with gpu_sem:
+                                    outs = await _queue_with_compile_heal(
+                                        lambda uc: _wave_build_shot_graph(
+                                            sj["ref_use"], sj["eff_shot"], sj["resolved"], ctx["dna"], env, opts,
+                                            global_prefix, global_suffix, sj["seed"],
+                                            sj["raw_pref"] if use_sam3 else sj["fin_pref"], use_compile=uc,
+                                        ),
+                                        360,
+                                    )
+                                img_ref = _wave_first_image(outs)
+                                if not img_ref:
+                                    raise RuntimeError(f"{sj['ftag']}: ComfyUI returned no image")
+                                sj["raw_ref"] = img_ref
+                                ctx["p1_done"] += 1
+                                _done[0] += 1
+                                run["stage_detail"] = f"{chunk_tag}Stage 1/{stage_total_lbl} · {_short_u} shots ({_done[0]}/{_tot})"
+                                if use_sam3:
+                                    ctx["entry"]["step"] = f"pass1 ({ctx['p1_done']}/{len(shots)})"
+                                else:
+                                    await _commit_final_shot(sj, img_ref)
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception as e:  # noqa: BLE001
+                                _fail_ctx(ctx, str(e))
+
+                        await asyncio.gather(*(_do_p1(sj) for sj in u_jobs))
+
+                    if use_sam3:
+                        # Stage 2: Batch ALL SAM 3 face detections across the chunk (SAM 3 loaded ONCE!)
+                        det_jobs = [sj for sj in shot_jobs if sj["raw_ref"] and not sj["ctx"]["error"]]
+                        if det_jobs:
+                            run["stage"] = "sam3_detect"
+                            done_2 = [0]
+                            run["stage_detail"] = f"{chunk_tag}Stage 2/3 · SAM 3 face scan (0/{len(det_jobs)})"
+                            for ctx in active_ctxs:
+                                if not ctx["error"]:
+                                    ctx["entry"]["step"] = "sam3 scan"
+
+                            async def _do_det(sj: dict):
+                                ctx = sj["ctx"]
+                                if ctx["error"]:
+                                    return
+                                await _wave_wait_if_paused(run)
+                                try:
+                                    async with gpu_sem:
+                                        sj["detect"] = await _wave_sam3_detect_one(session, run, sj["raw_ref"], ws=ws)
+                                except asyncio.CancelledError:
+                                    raise
+                                except Exception:  # noqa: BLE001
+                                    sj["detect"] = None
+                                done_2[0] += 1
+                                run["stage_detail"] = f"{chunk_tag}Stage 2/3 · SAM 3 face scan ({done_2[0]}/{len(det_jobs)})"
+
+                            await asyncio.gather(*(_do_det(sj) for sj in det_jobs))
+
+                        # Stage 3: Batch ALL SAM 3 face-lock edits across the chunk (krea2_turbo loaded ONCE!)
+                        lock_jobs = [sj for sj in det_jobs if not sj["ctx"]["error"]]
+                        if lock_jobs:
+                            run["stage"] = "sam3_lock"
+                            done_3 = [0]
+                            run["stage_detail"] = f"{chunk_tag}Stage 3/3 · Face-lock finish (0/{len(lock_jobs)})"
+
+                            async def _do_lock(sj: dict):
+                                ctx = sj["ctx"]
+                                if ctx["error"]:
+                                    return
+                                await _wave_wait_if_paused(run)
+                                raw_ref = sj["raw_ref"]
+                                det = sj["detect"]
+                                locked = raw_ref
+                                if det and det[3]:
+                                    img_inp, W, H, boxes = det
+                                    try:
+                                        async with gpu_sem:
+                                            outs = await _queue_with_compile_heal(
+                                                lambda uc: _wave_build_sam3_edit_graph(
+                                                    img_inp, W, H, boxes[0], ctx["cut_inp"], env, sj["seed"], sj["fin_pref"], use_compile=uc
+                                                ),
+                                                160,
+                                            )
+                                        locked = _wave_first_image(outs) or raw_ref
+                                    except asyncio.CancelledError:
+                                        raise
+                                    except Exception:  # noqa: BLE001
+                                        locked = raw_ref
+                                if locked is not raw_ref and raw_ref.get("subfolder") == "studio/_work":
+                                    try: os.remove(safe_join(OUTPUT, raw_ref["subfolder"], raw_ref["filename"]))
+                                    except (OSError, web.HTTPException): pass
+                                done_3[0] += 1
+                                run["stage_detail"] = f"{chunk_tag}Stage 3/3 · Face-lock finish ({done_3[0]}/{len(lock_jobs)})"
+                                ctx["entry"]["step"] = f"face-lock ({ctx['fin_done'] + 1}/{len(shots)})"
+                                await _commit_final_shot(sj, locked)
+
+                            await asyncio.gather(*(_do_lock(sj) for sj in lock_jobs))
+
+                if push_tasks:
+                    run["stage"] = "pushing"
+                    run["stage_detail"] = f"Finishing {len(push_tasks)} UrGF background push(es)…"
+                    await asyncio.gather(*push_tasks, return_exceptions=True)
+            else:
+                # Legacy per-character / per-shot mode (opt-out when stage_batch=False; still uses WS + pre-queue)
+                char_conc = max(1, min(4, max(1, gpus // 2))) if gpus > 1 else 1
+
+                async def run_one_char(entry: dict):
+                    await _wave_wait_if_paused(run)
+                    if run.get("cancelled"):
+                        entry["status"] = "cancelled"
+                        return
+                    c, ref, tier_ov, slug = _prep_char_meta(entry)
+                    if not c or not ref:
+                        return
+                    cid = entry["id"]
+                    disp = entry["name"]
+                    is_quick = bool(entry.get("is_quick"))
+                    t0 = time.time()
+                    entry.update(status="running", step="cutouts", done_shots=0)
+                    dna = _wave_classify_dna(c, bool(opts.get("use_body_dna", True)), tier_ov)
+                    try:
+                        await _cloud_ensure_ref(ref)
+                        base_inp = await asyncio.to_thread(_wave_to_input_local, ref)
+                        cut_inp, nude_inp, cut_out_ref, nude_out_ref = await _wave_build_cutouts(session, gpu_sem, run, base_inp, slug, dna, env, opts, needs_nude, ws=ws)
+                        entry["cutout_clothed"] = cut_out_ref
+                        entry["cutout_nude"] = nude_out_ref
+                        entry["step"] = "shots"
+                        _wave_log(run, f"START {disp}{' (quick upload)' if is_quick else ''} ({dna['tier']}, pawg2.2={dna['pawg_weight']}, dom={dna['is_dom']}, ref_mode={ref_mode}) · {len(shots)} shots")
+
+                        shot_results: list = [None] * len(shots)
+                        shot_sem = asyncio.Semaphore(min(4, prequeue))
+
+                        async def run_one_shot(idx: int):
+                            sh = shots[idx]
+                            await _wave_wait_if_paused(run)
+                            if run.get("cancelled"):
+                                raise asyncio.CancelledError("wave cancelled")
+                            ftag = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(sh.get("ftag") or f"shot_{idx + 1}")).strip("_")[:48] or f"shot_{idx + 1}"
+                            raw_mode = str(sh.get("mode") or "nude")
+                            if ref_mode == "clothed":
+                                ref_use = cut_inp
+                                eff_shot = {**sh, "mode": "sfw_keep"}
+                            elif ref_mode == "nude":
+                                ref_use = nude_inp
+                                eff_shot = sh
+                            else:
+                                ref_use = cut_inp if raw_mode == "sfw_keep" else nude_inp
+                                eff_shot = sh
+                            is_rear = bool(sh.get("isRear"))
+                            resolved = _wave_fill_tokens(str(sh.get("prompt") or ""), dna, is_rear)
+                            seed = random.randint(1, 2**31 - 1)
+                            raw_pref = f"studio/_work/wave_raw_{slug}_{ftag}"
+                            fin_pref = f"studio/packs/{slug}/{disp}_{ftag}"
+                            async with shot_sem:
+                                async with gpu_sem:
+                                    img_ref = _wave_first_image(await _queue_with_compile_heal(
+                                        lambda uc: _wave_build_shot_graph(ref_use, eff_shot, resolved, dna, env, opts, global_prefix, global_suffix, seed, raw_pref if use_sam3 else fin_pref, use_compile=uc),
+                                        360,
+                                    ))
+                                    if not img_ref:
+                                        raise RuntimeError(f"{ftag}: ComfyUI returned no image")
+                                    if use_sam3:
+                                        try:
+                                            locked = await _wave_sam3_face_lock(session, run, img_ref, cut_inp, env, seed, fin_pref, ws=ws, use_compile=compile_state["on"])
+                                        except asyncio.CancelledError:
+                                            raise
+                                        except Exception:  # noqa: BLE001
+                                            locked = img_ref
+                                        if locked is not img_ref and img_ref.get("subfolder") == "studio/_work":
+                                            try: os.remove(safe_join(OUTPUT, img_ref["subfolder"], img_ref["filename"]))
+                                            except (OSError, web.HTTPException): pass
+                                    else:
+                                        locked = img_ref
+                            clean_ref = {"filename": locked["filename"], "subfolder": locked.get("subfolder", ""), "type": locked.get("type", "output")}
+                            await _wave_tag_catalog("" if is_quick else cid, disp, clean_ref, f"{run['wave_name']} · {disp} · {ftag}", resolved)
+                            item = {
+                                **clean_ref,
+                                "rating": str(sh.get("rating") or sh.get("setRating") or "explicit"),
+                                "tags": [str(t).strip() for t in (sh.get("tags") or []) if str(t).strip()],
+                                **({"shot_role": str(sh["shotRole"])} if sh.get("shotRole") else {}),
+                            }
+                            shot_results[idx] = (sh, item)
+                            entry["done_shots"] += 1
+                            run["done_shots"] += 1
+                            run["recent_outputs"] = (run.get("recent_outputs") or [])[-23:] + [{**clean_ref, "char": disp, "ftag": ftag, "set_key": sh.get("setKey", "")}]
+
+                        await asyncio.gather(*(run_one_shot(i) for i in range(len(shots))))
+                        await _finalize_char(entry, cid, disp, is_quick, t0, shot_results)
+                    except asyncio.CancelledError:
+                        entry.update(status="cancelled", step="cancelled")
+                        raise
+                    except Exception as e:  # noqa: BLE001
+                        entry.update(status="error", step="error", error=str(e)[:260])
+                        run["failed_chars"] += 1
+                        _wave_log(run, f"FAIL {disp}: {str(e)[:220]}")
+
+                queue = list(run["chars"])
+                idx_box = [0]
+
+                async def worker():
+                    while True:
+                        if run.get("cancelled") or idx_box[0] >= len(queue):
+                            return
+                        ent = queue[idx_box[0]]
+                        idx_box[0] += 1
+                        await run_one_char(ent)
+
+                await asyncio.gather(*(worker() for _ in range(char_conc)))
+
             if run.get("cancelled"):
                 run["status"] = "cancelled"
+                run["stage"] = "cancelled"
+                run["stage_detail"] = "Cancelled by user"
                 _wave_log(run, f"Wave cancelled ({run['done_chars']}/{run['total_chars']} chars done)")
             else:
                 run["status"] = "done"
+                run["stage"] = "done"
+                run["stage_detail"] = f"Complete · {run['done_shots']}/{run['total_shots']} shots"
                 _wave_log(run, f"Wave complete: {run['done_chars']}/{run['total_chars']} done, {run['failed_chars']} failed, {run['pushed_chars']} pushed")
                 if opts.get("drive_backup", True) and _proton_on() and run["done_chars"] > 0:
                     _spawn(proton_sync(full=True, force=True))
                     _wave_log(run, "Triggered final Google Drive backup")
     except asyncio.CancelledError:
         run["status"] = "cancelled"
+        run["stage"] = "cancelled"
         _wave_log(run, "Wave cancelled")
     except Exception as e:  # noqa: BLE001
         run["status"] = "error"
+        run["stage"] = "error"
         run["error"] = str(e)[:300]
         _wave_log(run, f"Wave error: {str(e)[:260]}")
     finally:
+        if ws is not None:
+            await ws.close()
         run["ended_at"] = time.time()
 
 
@@ -9962,6 +10570,7 @@ async def waves_list(req):
         "active_id": active,
         "gpus": _wave_detect_gpus(),
         "has_sam3": env["has_sam3"],
+        "has_torch_compile": env["has_torch_compile"],
         "models": {
             "fineporn": bool(_wave_resolve_asset(_WAVE_FINEPORN_UNET, env["unets"])),
             "desirex": bool(_wave_resolve_asset(_WAVE_DESIREX_UNET, env["unets"])),
@@ -10047,6 +10656,9 @@ async def waves_start(req):
         "wave_id": str(d.get("wave_id") or "custom"),
         "wave_name": str(d.get("wave_name") or "Custom Wave")[:80],
         "status": "running",
+        "stage": "starting",
+        "stage_detail": "Starting wave…",
+        "speed_badges": [],
         "started_at": time.time(),
         "ended_at": None,
         "gpus": int(opts.get("gpus") or 0) or _wave_detect_gpus(),
