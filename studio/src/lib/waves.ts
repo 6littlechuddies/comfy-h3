@@ -5,8 +5,35 @@ import { loadState, saveState, type FileRef } from "./api";
 import type { Character } from "./characters";
 
 export type WaveMode = "nude" | "lingerie" | "sfw_swap" | "sfw_keep";
+export type WaveRefMode = "auto" | "nude" | "clothed";
+export type WaveBodyTier =
+  | "image_faithful"
+  | "slim_thick_curvy"
+  | "dommy_voluptuous_hourglass"
+  | "soft_classic_curvy"
+  | "athletic_toned"
+  | "petite_slender";
 export type WaveRating = "sfw" | "suggestive" | "explicit";
 export type WaveTier = "free" | "premium";
+
+export interface QuickWaveUpload {
+  id: string;
+  name: string;
+  image: string; // filename staged in ComfyUI input/
+  previewUrl: string;
+  vibe: string;
+  body_tier: WaveBodyTier;
+  is_dom: boolean;
+}
+
+export const WAVE_BODY_TIERS: { value: WaveBodyTier; label: string }[] = [
+  { value: "image_faithful", label: "Image-Faithful (exact Gen-0 body)" },
+  { value: "slim_thick_curvy", label: "Slim-Thick Curvy (PAWG2.2 @0.48 rear)" },
+  { value: "dommy_voluptuous_hourglass", label: "Dommy Voluptuous Hourglass (PAWG2.2 @0.45 rear)" },
+  { value: "soft_classic_curvy", label: "Soft Classic Curvy (PAWG2.2 @0.32 rear)" },
+  { value: "athletic_toned", label: "Athletic Toned (PAWG2.2 @0.25 rear)" },
+  { value: "petite_slender", label: "Petite Slender (PAWG2.2 off)" },
+];
 export type WaveRecipe =
   | "auto"
   | "nude_solo"
@@ -52,6 +79,7 @@ export interface WavePreset {
 
 export interface WaveOptions {
   gpus: number; // 0 = auto-detect
+  ref_mode: WaveRefMode; // auto (per-shot clothed/nude switch) | nude (force nude cutout) | clothed (force clothed cutout)
   use_body_dna: boolean;
   reuse_cutouts: boolean;
   neutral_cutout: boolean;
@@ -65,6 +93,7 @@ export interface WaveOptions {
 
 export const DEFAULT_WAVE_OPTIONS: WaveOptions = {
   gpus: 0,
+  ref_mode: "auto",
   use_body_dna: true,
   reuse_cutouts: true,
   neutral_cutout: true,
@@ -79,6 +108,13 @@ export const DEFAULT_WAVE_OPTIONS: WaveOptions = {
 export interface WaveCharProgress {
   id: string;
   name: string;
+  is_quick?: boolean;
+  image?: string;
+  vibe?: string;
+  body_tier?: WaveBodyTier;
+  is_dom?: boolean;
+  cutout_clothed?: FileRef | null;
+  cutout_nude?: FileRef | null;
   status: "waiting" | "running" | "done" | "error" | "skipped" | "cancelled";
   step: string;
   done_shots: number;
@@ -574,41 +610,51 @@ const ATHLETIC_NAMES = new Set(["mirka", "brigid", "brigitta", "wren", "natasha"
 const PETITE_NAMES = new Set(["frier", "huta", "hatsu", "ruki", "amelie", "furine", "kobie", "momoko", "pau", "bubbles", "shizu", "tohsake", "kasene", "fiona", "elin", "gwena"]);
 const DOM_ATTITUDE = new Set(["alcine", "makime", "makia", "makina", "arle", "eve", "kafra", "satsu", "albado", "nox", "oleane", "flory", "mavi", "camila", "eulia", "cantara"]);
 
-export function previewCharacterDna(c: Character, useBodyDna = true) {
+export function previewCharacterDna(
+  c: Character,
+  useBodyDna = true,
+  tierOverride?: WaveBodyTier | "",
+  quickOpts?: { vibe?: string; isDom?: boolean },
+) {
   const s = c.site ?? {};
   const nm = (s.name || c.name || "").trim().toLowerCase();
   const bodyRaw = (c.body || "").toLowerCase();
   const src = (c.source || "").toLowerCase();
   const tagsS = (s.tags ?? []).join(" ").toLowerCase();
   const pers = (s.personality || c.personality || "").toLowerCase();
-  const isDom = DOM_ATTITUDE.has(nm) || /\bdom|mommy|dominant|queen|mistress|aristocrat|sadist|vampire/.test(`${tagsS} ${pers} ${src}`);
+  const vibeRaw = (quickOpts?.vibe || "").trim();
+  const isDom =
+    quickOpts?.isDom !== undefined
+      ? quickOpts.isDom
+      : DOM_ATTITUDE.has(nm) || /\bdom|mommy|dominant|queen|mistress|aristocrat|sadist|vampire/.test(`${tagsS} ${pers} ${src} ${vibeRaw.toLowerCase()}`);
 
   let tier = "soft_classic_curvy";
   let pawgWeight = 0.32;
   let bodyDesc = "sleek classic curvy feminine adult woman with balanced full natural breasts, flat graceful waist, shapely feminine hips, and smooth toned legs with natural rounded glutes";
   let bodyDescFront = "sleek classic curvy feminine adult woman with balanced full natural breasts, flat graceful waist, shapely feminine hips, and smooth toned thighs";
 
-  if (!useBodyDna) {
+  const ov = tierOverride || "";
+  if (ov === "image_faithful" || (!ov && !useBodyDna)) {
     tier = "image_faithful";
     pawgWeight = 0;
     bodyDesc = "her exact natural adult body proportions directly from the reference picture";
     bodyDescFront = bodyDesc;
-  } else if (DOMMY_NAMES.has(nm) || bodyRaw.includes("large bust") || bodyRaw.includes("large chest")) {
+  } else if (ov === "dommy_voluptuous_hourglass" || (!ov && (DOMMY_NAMES.has(nm) || bodyRaw.includes("large bust") || bodyRaw.includes("large chest")))) {
     tier = "dommy_voluptuous_hourglass";
     pawgWeight = 0.45;
     bodyDesc = "tall statuesque voluptuous hourglass adult woman with large full heavy natural breasts, flat tight cinched waist, shapely feminine hips, fit curvy thighs, and a full lifted round ass with pronounced lower curve";
     bodyDescFront = "tall statuesque voluptuous hourglass adult woman with large full heavy natural breasts, flat tight cinched waist, and shapely feminine hips and toned thighs";
-  } else if (SLIM_THICK_NAMES.has(nm) || bodyRaw.includes("hourglass")) {
+  } else if (ov === "slim_thick_curvy" || (!ov && (SLIM_THICK_NAMES.has(nm) || bodyRaw.includes("hourglass")))) {
     tier = "slim_thick_curvy";
     pawgWeight = 0.48;
     bodyDesc = "fit slim-thick hourglass adult woman with a flat toned stomach, tight narrow pinched waist, shapely hips, sculpted athletic thighs, and a full firm lifted round bubble ass with pronounced lower glute curve";
     bodyDescFront = "fit slim-thick hourglass adult woman with natural perky breasts, a flat toned stomach, tight narrow pinched waist, shapely feminine hips, and sculpted athletic thighs";
-  } else if (ATHLETIC_NAMES.has(nm) || bodyRaw.includes("athletic") || bodyRaw.includes("muscular")) {
+  } else if (ov === "athletic_toned" || (!ov && (ATHLETIC_NAMES.has(nm) || bodyRaw.includes("athletic") || bodyRaw.includes("muscular")))) {
     tier = "athletic_toned";
     pawgWeight = 0.25;
     bodyDesc = "lean athletic toned adult woman with sculpted shoulders, flat defined toned stomach and subtle abs, firm natural athletic breasts, narrow waist, and strong sculpted athletic thighs and lifted glutes";
     bodyDescFront = "lean athletic toned adult woman with sculpted shoulders, firm natural athletic breasts, flat defined toned stomach and subtle abs, narrow waist, and strong sculpted thighs";
-  } else if (PETITE_NAMES.has(nm) || bodyRaw.includes("petite")) {
+  } else if (ov === "petite_slender" || (!ov && (PETITE_NAMES.has(nm) || bodyRaw.includes("petite")))) {
     tier = "petite_slender";
     pawgWeight = 0;
     bodyDesc = "compact petite slender adult woman with a delicate narrow frame, small perky natural breasts, flat slim waist, delicate narrow hips, and slender legs";
@@ -622,10 +668,12 @@ export function previewCharacterDna(c: Character, useBodyDna = true) {
   else if (["mirka", "brigid", "brigitta", "natasha", "kaisa", "shea", "gwennie", "marla"].includes(nm)) lingerie = "crisp white-and-gold or charcoal strappy athletic mesh lingerie directly on bare skin";
   else if (["janey", "tiva", "bernie", "elektre", "larissa", "jillian", "satsu"].includes(nm)) lingerie = "charcoal-black and deep crimson strappy opaque lace lingerie with sheer thigh-high stockings";
 
-  const blob = `${s.facts?.home || s.setting || ""} ${tagsS} ${src}`.toLowerCase();
+  const blob = `${s.facts?.home || s.setting || ""} ${tagsS} ${src} ${vibeRaw}`.toLowerCase();
   let room = "her lived-in personal bedroom with messy rumpled sheets, calm uncluttered walls, and warm natural ambient room light";
   let bath = "her lived-in personal bathroom with warm mirror vanity light and neutral tile";
-  if (/palazzo|castle|manor|estate|goth|vampire|crypt|cathedral|belfry|clocktower|medieval|fortress|citadel/.test(blob)) {
+  if (vibeRaw && !/palazzo|castle|manor|estate|crypt|cathedral|dojo|shrine|temple|penthouse|lab|ship|station/.test(blob)) {
+    room = `${vibeRaw}, calm uncluttered background and warm natural ambient room light`;
+  } else if (/palazzo|castle|manor|estate|goth|vampire|crypt|cathedral|belfry|clocktower|medieval|fortress|citadel/.test(blob)) {
     room = "her quiet moody stone-and-dark-wood bedroom chamber with heavy velvet drapery, dark rumpled sheets, and soft warm bedside lamp glow";
     bath = "her dim vintage marble-and-dark-tile bathroom with warm brass vanity sconce lighting";
   } else if (/dojo|shrine|temple|kyoto|tatami|teahouse|bamboo|sakura|inazuma|liyue/.test(blob)) {
@@ -642,8 +690,39 @@ export function previewCharacterDna(c: Character, useBodyDna = true) {
   return { tier, isDom, pawgWeight, bodyDesc, bodyDescFront, lingerie, room, bath, hair, attitude, name };
 }
 
-export function resolveShotPreview(c: Character, shot: WaveShotSpec, useBodyDna: boolean, globalPrefix: string, globalSuffix: string) {
-  const dna = previewCharacterDna(c, useBodyDna);
+export function quickUploadAsChar(q: QuickWaveUpload): Character {
+  return {
+    id: q.id,
+    name: q.name,
+    age: 25,
+    gender: "female",
+    style: "realistic",
+    hair: "",
+    eyes: "",
+    body: "",
+    ethnicity: "",
+    outfit: "",
+    details: q.vibe,
+    personality: q.vibe,
+    loras: [],
+    views: {},
+    site: { name: q.name },
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+}
+
+export function resolveShotPreview(
+  c: Character,
+  shot: WaveShotSpec,
+  useBodyDna: boolean,
+  globalPrefix: string,
+  globalSuffix: string,
+  refMode: WaveRefMode = "auto",
+  tierOverride?: WaveBodyTier | "",
+  quickOpts?: { vibe?: string; isDom?: boolean },
+) {
+  const dna = previewCharacterDna(c, useBodyDna, tierOverride, quickOpts);
   const rep: Record<string, string> = {
     room: dna.room,
     bath: dna.bath,
@@ -657,9 +736,17 @@ export function resolveShotPreview(c: Character, shot: WaveShotSpec, useBodyDna:
   };
   const resolved = shot.prompt.replace(/\{([a-z_]+)\}/g, (m, k) => rep[k] ?? m);
   const body = globalSuffix.trim() ? `${resolved.trim()} ${globalSuffix.trim()}` : resolved.trim();
-  const recipe = shot.recipe === "auto" ? (shot.mode === "nude" ? "nude_solo" : "sfw_snap") : shot.recipe;
-  const unet = recipe === "sfw_snap" || recipe === "keyholder" || shot.mode !== "nude" ? "Krea 2 Turbo" : "FinePorn V fp8";
-  const refCutout = shot.mode === "sfw_keep" ? "Clothed Cutout" : "Bare-Skin Nude Cutout";
+  const effMode: WaveMode = refMode === "clothed" ? "sfw_keep" : shot.mode;
+  const recipe = shot.recipe === "auto" ? (effMode === "nude" ? "nude_solo" : "sfw_snap") : shot.recipe;
+  const unet = recipe === "sfw_snap" || recipe === "keyholder" || effMode !== "nude" ? "Krea 2 Turbo" : "FinePorn V fp8";
+  const refCutout =
+    refMode === "clothed"
+      ? "Clothed Cutout (forced)"
+      : refMode === "nude"
+        ? "Bare-Skin Nude Cutout (forced)"
+        : shot.mode === "sfw_keep"
+          ? "Clothed Cutout"
+          : "Bare-Skin Nude Cutout";
   const loras: string[] = ["Identity Edit V2 @1.0"];
   if (recipe === "sfw_snap") loras.push("SnapV2 @0.45", "HotShot @0.40");
   else if (recipe === "pov_cowgirl") loras.push("Cowgirl @0.82", "NSFW Helper @0.35", "Wet @0.25");
@@ -706,6 +793,14 @@ export const startWave = (payload: {
   wave_id: string;
   wave_name: string;
   char_ids: string[];
+  quick_uploads?: Array<{
+    id: string;
+    name: string;
+    image: string;
+    vibe: string;
+    body_tier: WaveBodyTier;
+    is_dom: boolean;
+  }>;
   shots: WaveShotSpec[];
   global_prefix: string;
   global_suffix: string;

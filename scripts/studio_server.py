@@ -8079,21 +8079,26 @@ def _wave_resolve_asset(want: str, installed: dict[str, str]) -> str | None:
     return None
 
 
-def _wave_classify_dna(c: dict, use_body_dna: bool = True) -> dict:
+def _wave_classify_dna(c: dict, use_body_dna: bool = True, tier_override: str = "") -> dict:
     s = c.get("site") or {}
     nm = str(s.get("name") or c.get("name") or "").strip().lower()
     body_raw = str(c.get("body") or "").lower()
     src = str(c.get("source") or "").lower()
     tags_s = " ".join(str(t) for t in (s.get("tags") or []) if t).lower()
     pers = str(s.get("personality") or c.get("personality") or "").lower()
-    is_dom = nm in _WAVE_DOM_ATTITUDE or bool(re.search(r"\bdom|mommy|dominant|queen|mistress|aristocrat|sadist|vampire", f"{tags_s} {pers} {src}"))
+    vibe_raw = str(c.get("_vibe") or "").strip()
+    if "_is_dom" in c and c["_is_dom"] is not None:
+        is_dom = bool(c["_is_dom"])
+    else:
+        is_dom = nm in _WAVE_DOM_ATTITUDE or bool(re.search(r"\bdom|mommy|dominant|queen|mistress|aristocrat|sadist|vampire", f"{tags_s} {pers} {src} {vibe_raw.lower()}"))
 
-    if not use_body_dna:
+    ov = str(tier_override or "").strip().lower()
+    if ov == "image_faithful" or (not ov and not use_body_dna):
         tier = "image_faithful"
         pawg_w = 0.0
         body_desc = "her exact natural adult body proportions directly from the reference picture"
         body_desc_front = body_desc
-    elif nm in _WAVE_DOMMY_HOURGLASS or "large bust" in body_raw or "large chest" in body_raw:
+    elif ov == "dommy_voluptuous_hourglass" or (not ov and (nm in _WAVE_DOMMY_HOURGLASS or "large bust" in body_raw or "large chest" in body_raw)):
         tier = "dommy_voluptuous_hourglass"
         pawg_w = 0.45
         body_desc = (
@@ -8104,7 +8109,7 @@ def _wave_classify_dna(c: dict, use_body_dna: bool = True) -> dict:
             "tall statuesque voluptuous hourglass adult woman with large full heavy natural breasts, "
             "flat tight cinched waist, and shapely feminine hips and toned thighs"
         )
-    elif nm in _WAVE_SLIM_THICK or "hourglass" in body_raw:
+    elif ov == "slim_thick_curvy" or (not ov and (nm in _WAVE_SLIM_THICK or "hourglass" in body_raw)):
         tier = "slim_thick_curvy"
         pawg_w = 0.48
         body_desc = (
@@ -8115,7 +8120,7 @@ def _wave_classify_dna(c: dict, use_body_dna: bool = True) -> dict:
             "fit slim-thick hourglass adult woman with natural perky breasts, a flat toned stomach, "
             "tight narrow pinched waist, shapely feminine hips, and sculpted athletic thighs"
         )
-    elif nm in _WAVE_ATHLETIC_TONED or "athletic" in body_raw or "muscular" in body_raw:
+    elif ov == "athletic_toned" or (not ov and (nm in _WAVE_ATHLETIC_TONED or "athletic" in body_raw or "muscular" in body_raw)):
         tier = "athletic_toned"
         pawg_w = 0.25
         body_desc = (
@@ -8126,7 +8131,7 @@ def _wave_classify_dna(c: dict, use_body_dna: bool = True) -> dict:
             "lean athletic toned adult woman with sculpted shoulders, firm natural athletic breasts, "
             "flat defined toned stomach and subtle abs, narrow waist, and strong sculpted thighs"
         )
-    elif nm in _WAVE_PETITE_SLENDER or "petite" in body_raw:
+    elif ov == "petite_slender" or (not ov and (nm in _WAVE_PETITE_SLENDER or "petite" in body_raw)):
         tier = "petite_slender"
         pawg_w = 0.0
         body_desc = (
@@ -8161,8 +8166,11 @@ def _wave_classify_dna(c: dict, use_body_dna: bool = True) -> dict:
 
     fx = s.get("facts") or {}
     home = str(fx.get("home") or s.get("setting") or "").strip()
-    blob = f"{home} {tags_s} {src}".lower()
-    if re.search(r"palazzo|castle|manor|estate|goth|vampire|crypt|cathedral|belfry|clocktower|medieval|fortress|citadel", blob):
+    blob = f"{home} {tags_s} {src} {vibe_raw}".lower()
+    if vibe_raw and not re.search(r"palazzo|castle|manor|estate|crypt|cathedral|dojo|shrine|temple|penthouse|lab|ship|station", blob):
+        room = f"{vibe_raw}, calm uncluttered background and warm natural ambient room light"
+        bath = "her lived-in personal bathroom with warm mirror vanity light and neutral tile"
+    elif re.search(r"palazzo|castle|manor|estate|goth|vampire|crypt|cathedral|belfry|clocktower|medieval|fortress|citadel", blob):
         room = "her quiet moody stone-and-dark-wood bedroom chamber with heavy velvet drapery, dark rumpled sheets, and soft warm bedside lamp glow"
         bath = "her dim vintage marble-and-dark-tile bathroom with warm brass vanity sconce lighting"
     elif re.search(r"dojo|shrine|temple|kyoto|tatami|teahouse|bamboo|sakura|inazuma|liyue", blob):
@@ -8349,11 +8357,13 @@ async def _wave_wait_if_paused(run: dict) -> None:
 async def _wave_build_cutouts(
     session: aiohttp.ClientSession, gpu_sem: asyncio.Semaphore, run: dict,
     base_inp: str, slug: str, dna: dict, env: dict, opts: dict, needs_nude: bool
-) -> tuple[str, str]:
+) -> tuple[str, str, dict | None, dict | None]:
     reuse = opts.get("reuse_cutouts", True)
     want_neutral = opts.get("neutral_cutout", True)
     cut_inp = None
     nude_inp = None
+    cut_out_ref = None
+    nude_out_ref = None
 
     if reuse:
         work_dir = os.path.join(OUTPUT, "studio", "_work")
@@ -8370,11 +8380,13 @@ async def _wave_build_cutouts(
         cut_prefixes = ("wave_neutral", "cosA_neutral", "wave_cut", "cosA_cut", "cosB_cut", "cosC_cut") if want_neutral else ("wave_cut", "cosA_cut", "cosB_cut", "cosC_cut")
         hit_cut = _newest_work(cut_prefixes)
         if hit_cut:
-            cut_inp = await asyncio.to_thread(_wave_to_input_local, {"filename": hit_cut, "subfolder": "studio/_work", "type": "output"})
+            cut_out_ref = {"filename": hit_cut, "subfolder": "studio/_work", "type": "output"}
+            cut_inp = await asyncio.to_thread(_wave_to_input_local, cut_out_ref)
         if needs_nude:
             hit_nude = _newest_work(("wave_nude", "cosA_nude", "cosB_nude", "cosC_nude"))
             if hit_nude:
-                nude_inp = await asyncio.to_thread(_wave_to_input_local, {"filename": hit_nude, "subfolder": "studio/_work", "type": "output"})
+                nude_out_ref = {"filename": hit_nude, "subfolder": "studio/_work", "type": "output"}
+                nude_inp = await asyncio.to_thread(_wave_to_input_local, nude_out_ref)
 
     krea_unet = _wave_resolve_asset(_WAVE_KREA_UNET, env["unets"]) or _WAVE_KREA_UNET
     fineporn_unet = _wave_resolve_asset(_WAVE_FINEPORN_UNET, env["unets"]) or _wave_resolve_asset(_WAVE_DESIREX_UNET, env["unets"]) or krea_unet
@@ -8394,6 +8406,7 @@ async def _wave_build_cutouts(
         if not cut_ref:
             raise RuntimeError("BiRefNet cutout returned no image")
         orig_cut_inp = await asyncio.to_thread(_wave_to_input_local, cut_ref)
+        cut_out_ref = {"filename": cut_ref["filename"], "subfolder": cut_ref.get("subfolder", ""), "type": cut_ref.get("type", "output")}
 
         if want_neutral:
             await _wave_wait_if_paused(run)
@@ -8423,7 +8436,11 @@ async def _wave_build_cutouts(
             }
             async with gpu_sem:
                 neut_ref = _wave_first_image(await _wave_queue_and_wait(session, neut_g, run, 200))
-            cut_inp = await asyncio.to_thread(_wave_to_input_local, neut_ref) if neut_ref else orig_cut_inp
+            if neut_ref:
+                cut_inp = await asyncio.to_thread(_wave_to_input_local, neut_ref)
+                cut_out_ref = {"filename": neut_ref["filename"], "subfolder": neut_ref.get("subfolder", ""), "type": neut_ref.get("type", "output")}
+            else:
+                cut_inp = orig_cut_inp
         else:
             cut_inp = orig_cut_inp
 
@@ -8455,8 +8472,9 @@ async def _wave_build_cutouts(
         if not nude_ref:
             raise RuntimeError("Nude cutout returned no image")
         nude_inp = await asyncio.to_thread(_wave_to_input_local, nude_ref)
+        nude_out_ref = {"filename": nude_ref["filename"], "subfolder": nude_ref.get("subfolder", ""), "type": nude_ref.get("type", "output")}
 
-    return cut_inp, (nude_inp or cut_inp)
+    return cut_inp, (nude_inp or cut_inp), cut_out_ref, nude_out_ref
 
 
 def _wave_build_shot_graph(
@@ -8715,9 +8733,12 @@ async def _wave_run_task(run: dict):
             run["gpus"] = gpus
             gpu_sem = asyncio.Semaphore(gpus)
             char_conc = max(1, min(4, max(1, gpus // 2))) if gpus > 1 else 1
-            needs_nude = any(str(s.get("mode") or "nude") != "sfw_keep" for s in shots)
+            ref_mode = str(opts.get("ref_mode") or "auto")
+            if ref_mode not in ("auto", "nude", "clothed"):
+                ref_mode = "auto"
+            needs_nude = (ref_mode == "nude") or (ref_mode == "auto" and any(str(s.get("mode") or "nude") != "sfw_keep" for s in shots))
 
-            _wave_log(run, f"Starting {run['wave_name']} · {len(run['chars'])} chars × {len(shots)} shots on {gpus} GPU(s) (SAM3={'on' if use_sam3 else 'off'}, nude_cutout={'on' if needs_nude else 'skip'})")
+            _wave_log(run, f"Starting {run['wave_name']} · {len(run['chars'])} target(s) × {len(shots)} shots on {gpus} GPU(s) (ref_mode={ref_mode}, SAM3={'on' if use_sam3 else 'off'}, nude_cutout={'on' if needs_nude else 'skip'})")
 
             try:
                 all_chars = {c["id"]: c for c in json.load(open(CHAR_FILE)) if isinstance(c, dict) and c.get("id")}
@@ -8727,35 +8748,53 @@ async def _wave_run_task(run: dict):
             async def run_one_char(entry: dict):
                 cid = entry["id"]
                 disp = entry["name"]
+                is_quick = bool(entry.get("is_quick"))
                 await _wave_wait_if_paused(run)
                 if run.get("cancelled"):
                     entry["status"] = "cancelled"
                     return
-                c = all_chars.get(cid)
-                if not c:
-                    entry.update(status="error", error="Character not found")
-                    run["failed_chars"] += 1
-                    return
-                age = c.get("age")
-                if not isinstance(age, (int, float)) or age < 21:
-                    entry.update(status="skipped", error="Age under 21")
-                    return
-                views = c.get("views") or {}
-                ref = views.get("front") or c.get("cover") or views.get("face")
-                if not isinstance(ref, dict) or not ref.get("filename"):
-                    entry.update(status="error", error="No front/cover picture")
-                    run["failed_chars"] += 1
-                    return
+                if is_quick:
+                    img_name = str(entry.get("image") or "")
+                    c = {
+                        "id": cid, "name": disp, "age": 25, "hair": "", "body": "", "source": "",
+                        "_vibe": str(entry.get("vibe") or ""),
+                        "_is_dom": bool(entry.get("is_dom")),
+                        "site": {"name": disp},
+                    }
+                    ref = {"filename": img_name, "subfolder": "", "type": "input"}
+                    tier_ov = str(entry.get("body_tier") or "image_faithful")
+                    slug_base = re.sub(r"[^a-z0-9]+", "_", disp.lower()).strip("_")[:22] or "upload"
+                    h_short = hashlib.sha1(img_name.encode()).hexdigest()[:6]
+                    slug = f"q_{slug_base}_{h_short}"
+                else:
+                    c = all_chars.get(cid)
+                    if not c:
+                        entry.update(status="error", error="Character not found")
+                        run["failed_chars"] += 1
+                        return
+                    age = c.get("age")
+                    if not isinstance(age, (int, float)) or age < 21:
+                        entry.update(status="skipped", error="Age under 21")
+                        return
+                    views = c.get("views") or {}
+                    ref = views.get("front") or c.get("cover") or views.get("face")
+                    if not isinstance(ref, dict) or not ref.get("filename"):
+                        entry.update(status="error", error="No front/cover picture")
+                        run["failed_chars"] += 1
+                        return
+                    tier_ov = ""
+                    slug = re.sub(r"[^a-z0-9]+", "_", disp.lower()).strip("_")[:32] or cid
 
                 t0 = time.time()
                 entry.update(status="running", step="cutouts", done_shots=0)
-                slug = re.sub(r"[^a-z0-9]+", "_", disp.lower()).strip("_")[:32] or cid
-                dna = _wave_classify_dna(c, bool(opts.get("use_body_dna", True)))
+                dna = _wave_classify_dna(c, bool(opts.get("use_body_dna", True)), tier_ov)
                 try:
                     base_inp = await asyncio.to_thread(_wave_to_input_local, ref)
-                    cut_inp, nude_inp = await _wave_build_cutouts(session, gpu_sem, run, base_inp, slug, dna, env, opts, needs_nude)
+                    cut_inp, nude_inp, cut_out_ref, nude_out_ref = await _wave_build_cutouts(session, gpu_sem, run, base_inp, slug, dna, env, opts, needs_nude)
+                    entry["cutout_clothed"] = cut_out_ref
+                    entry["cutout_nude"] = nude_out_ref
                     entry["step"] = "shots"
-                    _wave_log(run, f"START {disp} ({dna['tier']}, pawg2.2={dna['pawg_weight']}, dom={dna['is_dom']}) · {len(shots)} shots")
+                    _wave_log(run, f"START {disp}{' (quick upload)' if is_quick else ''} ({dna['tier']}, pawg2.2={dna['pawg_weight']}, dom={dna['is_dom']}, ref_mode={ref_mode}) · {len(shots)} shots")
 
                     shot_results: list = [None] * len(shots)
                     shot_sem = asyncio.Semaphore(min(4, gpus))
@@ -8766,14 +8805,22 @@ async def _wave_run_task(run: dict):
                         if run.get("cancelled"):
                             raise asyncio.CancelledError("wave cancelled")
                         ftag = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(sh.get("ftag") or f"shot_{idx + 1}")).strip("_")[:48] or f"shot_{idx + 1}"
-                        mode = str(sh.get("mode") or "nude")
+                        raw_mode = str(sh.get("mode") or "nude")
+                        if ref_mode == "clothed":
+                            ref_use = cut_inp
+                            eff_shot = {**sh, "mode": "sfw_keep"}
+                        elif ref_mode == "nude":
+                            ref_use = nude_inp
+                            eff_shot = sh
+                        else:
+                            ref_use = cut_inp if raw_mode == "sfw_keep" else nude_inp
+                            eff_shot = sh
                         is_rear = bool(sh.get("isRear"))
-                        ref_use = cut_inp if mode == "sfw_keep" else nude_inp
                         resolved = _wave_fill_tokens(str(sh.get("prompt") or ""), dna, is_rear)
                         seed = random.randint(1, 2**31 - 1)
                         raw_pref = f"studio/_work/wave_raw_{slug}_{ftag}"
                         fin_pref = f"studio/packs/{slug}/{disp}_{ftag}"
-                        g = _wave_build_shot_graph(ref_use, sh, resolved, dna, env, opts, global_prefix, global_suffix, seed, raw_pref if use_sam3 else fin_pref)
+                        g = _wave_build_shot_graph(ref_use, eff_shot, resolved, dna, env, opts, global_prefix, global_suffix, seed, raw_pref if use_sam3 else fin_pref)
                         async with shot_sem:
                             async with gpu_sem:
                                 img_ref = _wave_first_image(await _wave_queue_and_wait(session, g, run, 360))
@@ -8789,7 +8836,7 @@ async def _wave_run_task(run: dict):
                                 else:
                                     locked = img_ref
                         clean_ref = {"filename": locked["filename"], "subfolder": locked.get("subfolder", ""), "type": locked.get("type", "output")}
-                        await _wave_tag_catalog(cid, disp, clean_ref, f"{run['wave_name']} · {disp} · {ftag}", resolved)
+                        await _wave_tag_catalog("" if is_quick else cid, disp, clean_ref, f"{run['wave_name']} · {disp} · {ftag}", resolved)
                         item = {
                             **clean_ref,
                             "rating": str(sh.get("rating") or sh.get("setRating") or "explicit"),
@@ -8812,11 +8859,12 @@ async def _wave_run_task(run: dict):
                             "rating": str(sh.get("setRating") or "explicit"),
                             "items": [],
                         })["items"].append(item)
-                    await _wave_update_char_sets(cid, by_set, bool(opts.get("replace_existing", True)))
+                    if not is_quick:
+                        await _wave_update_char_sets(cid, by_set, bool(opts.get("replace_existing", True)))
 
                     pushed_ok = False
                     push_err = None
-                    if opts.get("auto_push"):
+                    if opts.get("auto_push") and not is_quick:
                         entry["step"] = "pushing"
                         pjob = {"id": f"wave-{uuid.uuid4().hex[:8]}", "status": "running", "step": "starting", "done": 0, "total": 0}
                         await _site_push(pjob, {"char_id": cid, "sets_only": True, "sets": list(by_set.keys()), "revision_if_live": True})
@@ -8831,7 +8879,7 @@ async def _wave_run_task(run: dict):
                     elapsed = round(time.time() - t0, 1)
                     entry.update(status="done", step="done", elapsed_s=elapsed, pushed=pushed_ok, push_error=push_err)
                     run["done_chars"] += 1
-                    _wave_log(run, f"DONE {disp}: {len(shots)} shots across {len(by_set)} sets in {elapsed}s ({run['done_chars']}/{run['total_chars']})")
+                    _wave_log(run, f"DONE {disp}: {len(shots)} shots{' (saved to Catalog)' if is_quick else f' across {len(by_set)} sets'} in {elapsed}s ({run['done_chars']}/{run['total_chars']})")
 
                     if opts.get("drive_backup", True) and _proton_on() and run["done_chars"] % 15 == 0:
                         _spawn(proton_sync(full=True, force=True))
@@ -8911,16 +8959,17 @@ async def waves_start(req):
         return web.json_response({"error": "A wave is already running — pause/stop it first before launching another"}, status=409)
     d = await req.json()
     char_ids = [str(x) for x in (d.get("char_ids") or []) if str(x).strip()]
+    quick_uploads = [q for q in (d.get("quick_uploads") or []) if isinstance(q, dict) and str(q.get("image") or "").strip()]
     shots = [s for s in (d.get("shots") or []) if isinstance(s, dict) and str(s.get("prompt") or "").strip()]
-    if not char_ids:
-        return web.json_response({"error": "Pick at least one character to run"}, status=400)
+    if not char_ids and not quick_uploads:
+        return web.json_response({"error": "Upload a photo or pick at least one character to run"}, status=400)
     if not shots:
         return web.json_response({"error": "Add at least one shot prompt before launching"}, status=400)
 
-    # Adult-only content safety check across all prompts & modifiers
+    # Adult-only content safety check across all prompts, modifiers & quick-upload vibes
     global_prefix = str(d.get("global_prefix") or "")
     global_suffix = str(d.get("global_suffix") or "")
-    for txt in [global_prefix, global_suffix, *(str(s.get("prompt") or "") for s in shots)]:
+    for txt in [global_prefix, global_suffix, *(str(q.get("vibe") or "") for q in quick_uploads), *(str(s.get("prompt") or "") for s in shots)]:
         m = _WAVE_MINOR_RE.search(txt)
         if m:
             return web.json_response({"error": f"Blocked: prompt contains disallowed minor/school word “{m.group(0)}” — adults 21+ only"}, status=400)
@@ -8934,6 +8983,29 @@ async def waves_start(req):
     skip_existing = bool(opts.get("skip_existing_sets"))
     wave_set_keys = {str(s.get("setKey") or "v9-custom").strip().lower() for s in shots}
     entries = []
+    for idx, q in enumerate(quick_uploads):
+        img = os.path.basename(str(q.get("image") or "").strip())
+        try:
+            full_p = safe_join(INPUT, img)
+        except web.HTTPException:
+            return web.json_response({"error": f"Invalid uploaded image name: {img}"}, status=400)
+        if not os.path.isfile(full_p):
+            return web.json_response({"error": f"Uploaded image not found in ComfyUI input folder: {img}"}, status=400)
+        qname = re.sub(r"\.[^.]+$", "", str(q.get("name") or img)).strip()[:40] or f"Upload {idx + 1}"
+        entries.append({
+            "id": str(q.get("id") or f"quick_{uuid.uuid4().hex[:8]}"),
+            "name": qname,
+            "is_quick": True,
+            "image": img,
+            "vibe": str(q.get("vibe") or "")[:200],
+            "body_tier": str(q.get("body_tier") or "image_faithful"),
+            "is_dom": bool(q.get("is_dom")),
+            "status": "waiting",
+            "step": "queued",
+            "done_shots": 0,
+            "total_shots": len(shots),
+            "pushed": False,
+        })
     for cid in char_ids:
         c = all_chars.get(cid)
         if not c:
@@ -8943,7 +9015,7 @@ async def waves_start(req):
             have_keys = {str(st.get("set_key") or "").lower() for st in ((c.get("site") or {}).get("sets") or []) if isinstance(st, dict) and st.get("items")}
             if wave_set_keys.issubset(have_keys):
                 continue
-        entries.append({"id": cid, "name": disp, "status": "waiting", "step": "queued", "done_shots": 0, "total_shots": len(shots), "pushed": False})
+        entries.append({"id": cid, "name": disp, "is_quick": False, "status": "waiting", "step": "queued", "done_shots": 0, "total_shots": len(shots), "pushed": False})
 
     if not entries:
         return web.json_response({"error": "Every selected character already has all sets in this wave (uncheck 'Skip characters that already have these sets' to re-run)"}, status=400)

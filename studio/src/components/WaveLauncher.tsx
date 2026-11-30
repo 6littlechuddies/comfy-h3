@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { viewUrl } from "../lib/api";
+import { uploadFile, viewUrl } from "../lib/api";
 import { isAdult, reloadCharacters, useCharacters, type Character } from "../lib/characters";
 import { useJobs } from "../lib/jobs";
 import { isCosplayChar, isRealisticNonCosplay, masterPackRef } from "../lib/masterPack";
@@ -13,6 +13,7 @@ import {
   BUILTIN_WAVES,
   DEFAULT_BULK_SET,
   DEFAULT_WAVE_OPTIONS,
+  WAVE_BODY_TIERS,
   WAVE_MODES,
   WAVE_PLACEHOLDERS,
   WAVE_RECIPES,
@@ -24,6 +25,7 @@ import {
   loadSavedWavePresets,
   parseBulkText,
   pauseWave,
+  quickUploadAsChar,
   resolveShotPreview,
   resumeWave,
   saveWavePresets,
@@ -31,18 +33,21 @@ import {
   startWave,
   waveSetCoverage,
   type BulkDefaultSet,
+  type QuickWaveUpload,
+  type WaveBodyTier,
   type WaveEnvInfo,
   type WaveMode,
   type WaveOptions,
   type WavePreset,
   type WaveRating,
   type WaveRecipe,
+  type WaveRefMode,
   type WaveRunStatus,
   type WaveShotSpec,
   type WaveTier,
 } from "../lib/waves";
 import { askText } from "./Dialogs";
-import { Btn, DropSelect, Icon, cx } from "./ui";
+import { Btn, DropSelect, Icon, Seg, cx } from "./ui";
 import { openViewer } from "./Viewer";
 
 interface WaveStore {
@@ -54,6 +59,7 @@ interface WaveStore {
   shots: WaveShotSpec[];
   bulkText: string;
   selectedIds: string[];
+  quickUploads: QuickWaveUpload[];
   options: WaveOptions;
   editorTab: "bulk" | "cards" | "preview";
   savedPresets: WavePreset[];
@@ -70,11 +76,15 @@ interface WaveStore {
   setWaveName: (v: string) => void;
   setSelectedIds: (ids: string[]) => void;
   toggleChar: (id: string) => void;
+  addQuickUpload: (q: QuickWaveUpload) => void;
+  updateQuickUpload: (id: string, patch: Partial<QuickWaveUpload>) => void;
+  removeQuickUpload: (id: string) => void;
+  clearQuickUploads: () => void;
   setOptions: (patch: Partial<WaveOptions>) => void;
   setEditorTab: (t: "bulk" | "cards" | "preview") => void;
   refreshEnv: () => Promise<void>;
   pollRun: (id: string) => Promise<void>;
-  launch: (overrideIds?: string[]) => Promise<void>;
+  launch: (override?: { charIds?: string[]; quickUploads?: QuickWaveUpload[] }) => Promise<void>;
   saveAsPreset: (name: string) => Promise<void>;
   deleteSavedPreset: (id: string) => Promise<void>;
   clearMonitor: () => void;
@@ -92,6 +102,7 @@ export const useWaveLauncher = create<WaveStore>((set, get) => ({
   shots: cloneShots(initialPreset.shots),
   bulkText: shotsToBulkText(initialPreset.shots),
   selectedIds: [],
+  quickUploads: [],
   options: { ...DEFAULT_WAVE_OPTIONS },
   editorTab: "bulk",
   savedPresets: [],
@@ -108,7 +119,7 @@ export const useWaveLauncher = create<WaveStore>((set, get) => ({
       ? { setKey: first.setKey, setTitle: first.setTitle, tier: first.tier, rating: first.setRating, mode: first.mode, recipe: first.recipe }
       : { ...DEFAULT_BULK_SET };
     let selectedIds = get().selectedIds;
-    if (chars?.length) {
+    if (chars?.length && get().quickUploads.length === 0) {
       const pool = preset.defaultTarget === "cosplay"
         ? chars.filter(isCosplayChar)
         : preset.defaultTarget === "realistic"
@@ -157,6 +168,11 @@ export const useWaveLauncher = create<WaveStore>((set, get) => ({
     set((s) => ({
       selectedIds: s.selectedIds.includes(id) ? s.selectedIds.filter((x) => x !== id) : [...s.selectedIds, id],
     })),
+  addQuickUpload: (q) => set((s) => ({ quickUploads: [...s.quickUploads, q] })),
+  updateQuickUpload: (id, patch) =>
+    set((s) => ({ quickUploads: s.quickUploads.map((q) => (q.id === id ? { ...q, ...patch } : q)) })),
+  removeQuickUpload: (id) => set((s) => ({ quickUploads: s.quickUploads.filter((q) => q.id !== id) })),
+  clearQuickUploads: () => set({ quickUploads: [] }),
   setOptions: (patch) => set((s) => ({ options: { ...s.options, ...patch } })),
   setEditorTab: (editorTab) => set({ editorTab }),
 
@@ -193,13 +209,14 @@ export const useWaveLauncher = create<WaveStore>((set, get) => ({
     } catch { /* ignore transient poll errors */ }
   },
 
-  launch: async (overrideIds) => {
+  launch: async (override) => {
     const st = get();
     const toast = useJobs.getState().toast;
     const enabledShots = st.shots.filter((s) => s.enabled && s.prompt.trim());
-    const charIds = overrideIds ?? st.selectedIds;
-    if (!charIds.length) {
-      toast("Pick at least one character on the left first.", "bad", "batch");
+    const charIds = override ? (override.charIds ?? []) : st.selectedIds;
+    const uploads = override ? (override.quickUploads ?? []) : st.quickUploads;
+    if (!charIds.length && !uploads.length) {
+      toast("Upload a photo or pick at least one character on the left first.", "bad", "batch");
       return;
     }
     if (!enabledShots.length) {
@@ -218,6 +235,14 @@ export const useWaveLauncher = create<WaveStore>((set, get) => ({
         wave_id: st.waveId,
         wave_name: st.waveName || "Custom Wave",
         char_ids: charIds,
+        quick_uploads: uploads.map((q) => ({
+          id: q.id,
+          name: q.name,
+          image: q.image,
+          vibe: q.vibe,
+          body_tier: q.body_tier,
+          is_dom: q.is_dom,
+        })),
         shots: enabledShots,
         global_prefix: st.globalPrefix,
         global_suffix: st.globalSuffix,
@@ -225,7 +250,7 @@ export const useWaveLauncher = create<WaveStore>((set, get) => ({
       });
       set({ activeRun: run });
       toast(
-        `Launched ${run.wave_name}: ${run.total_chars} character${run.total_chars === 1 ? "" : "s"} × ${enabledShots.length} shots (${run.total_shots} pictures) on ${run.gpus} GPU${run.gpus === 1 ? "" : "s"} — runs on the rental even if you close this tab!`,
+        `Launched ${run.wave_name}: ${run.total_chars} target${run.total_chars === 1 ? "" : "s"} × ${enabledShots.length} shots (${run.total_shots} pictures) on ${run.gpus} GPU${run.gpus === 1 ? "" : "s"} — runs on the rental even if you close this tab!`,
         "good",
         "batch",
       );
@@ -300,11 +325,12 @@ function formatDuration(secs: number): string {
 // ------------------------------------------------------------------ Top Action Bar
 export function WaveTopBar() {
   useWavePolling();
-  const { waveName, shots, selectedIds, env, activeRun, launching, launch, globalPrefix, globalSuffix } = useWaveLauncher();
+  const { waveName, shots, selectedIds, quickUploads, options, env, activeRun, launching, launch, globalPrefix, globalSuffix } = useWaveLauncher();
   const toast = useJobs((s) => s.toast);
   const enabledShots = useMemo(() => shots.filter((s) => s.enabled && s.prompt.trim()), [shots]);
   const setCount = useMemo(() => new Set(enabledShots.map((s) => s.setKey)).size, [enabledShots]);
-  const totalPics = enabledShots.length * selectedIds.length;
+  const totalTargets = selectedIds.length + quickUploads.length;
+  const totalPics = enabledShots.length * totalTargets;
   const issues = useMemo(() => lintWaveShots(enabledShots, globalPrefix, globalSuffix), [enabledShots, globalPrefix, globalSuffix]);
   const hasBlock = issues.some((i) => i.severity === "error");
   const isActive = activeRun && (activeRun.status === "running" || activeRun.status === "paused");
@@ -322,11 +348,17 @@ export function WaveTopBar() {
     try { useWaveLauncher.setState({ activeRun: await cancelWave(activeRun.id) }); toast("Wave stopped and active ComfyUI queue interrupted.", "info", "batch"); } catch (e) { toast((e as Error).message, "bad", "batch"); }
   };
 
+  const targetSummary = [
+    quickUploads.length ? `${quickUploads.length} UPLOAD${quickUploads.length === 1 ? "" : "S"}` : "",
+    selectedIds.length || !quickUploads.length ? `${selectedIds.length} CHAR${selectedIds.length === 1 ? "" : "S"}` : "",
+  ].filter(Boolean).join(" + ");
+
   return (
     <div className="glow ticks card flex flex-wrap items-center gap-3 border border-line px-4 py-3">
       <div className="min-w-0">
         <div className="micro flex flex-wrap items-center gap-2 text-dim">
-          <span>WAVES · {selectedIds.length} CHARS · {enabledShots.length} SHOTS ({setCount} SETS) · {totalPics.toLocaleString()} PICS</span>
+          <span>WAVES · {targetSummary} · {enabledShots.length} SHOTS ({setCount} SETS) · {totalPics.toLocaleString()} PICS</span>
+          <span className="text-ink">· CUTOUT: {options.ref_mode === "auto" ? "AUTO (NUDE/CLOTHED)" : options.ref_mode === "nude" ? "FORCE NUDE" : "FORCE CLOTHED"}</span>
           {env && <span className="text-accent">· {env.gpus} GPU{env.gpus === 1 ? "" : "S"}</span>}
           {isActive && (
             <span className={cx("rounded px-1.5 py-0.5 text-[10px]", activeRun.status === "paused" ? "bg-amber-500/20 text-amber-300" : "bg-good/20 text-good")}>
@@ -351,8 +383,8 @@ export function WaveTopBar() {
         ) : (
           <button
             onClick={() => void launch()}
-            disabled={!selectedIds.length || !enabledShots.length || launching || hasBlock}
-            title={hasBlock ? "Fix blocked prompt warning first" : !selectedIds.length ? "Pick characters on the left" : !enabledShots.length ? "Add at least one shot prompt" : "Launch this wave on the rental GPUs"}
+            disabled={!totalTargets || !enabledShots.length || launching || hasBlock}
+            title={hasBlock ? "Fix blocked prompt warning first" : !totalTargets ? "Upload a photo or pick characters on the left" : !enabledShots.length ? "Add at least one shot prompt" : "Launch this wave on the rental GPUs"}
             className="press btn-primary chamfer flex h-11 items-center gap-2 px-6 text-[14px] uppercase tracking-wide disabled:text-dim"
           >
             <Icon name="play" size={14} />
@@ -367,11 +399,41 @@ export function WaveTopBar() {
 // ------------------------------------------------------------------ Left Sidebar Drawer
 export function WaveLauncherDrawer() {
   const chars = useCharacters(useShallow((s) => s.list.filter((c) => isAdult(c) && !!masterPackRef(c))));
+  const toast = useJobs((s) => s.toast);
   const {
-    waveId, shots, selectedIds, options, savedPresets, env, activeRun,
-    selectPreset, setSelectedIds, toggleChar, setOptions, saveAsPreset, deleteSavedPreset,
+    waveId, shots, selectedIds, quickUploads, options, savedPresets, env, activeRun,
+    selectPreset, setSelectedIds, toggleChar, addQuickUpload, updateQuickUpload, removeQuickUpload, clearQuickUploads,
+    setOptions, saveAsPreset, deleteSavedPreset,
   } = useWaveLauncher();
   const [search, setSearch] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const handleFiles = async (files: FileList | File[] | null) => {
+    const list = Array.from(files ?? []).filter((f) => f.type.startsWith("image/"));
+    if (!list.length) return;
+    setUploading(true);
+    try {
+      for (const f of list) {
+        const up = await uploadFile(f);
+        const cleanName = f.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim().slice(0, 32) || "Photo";
+        addQuickUpload({
+          id: `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          name: cleanName,
+          image: up.name,
+          previewUrl: viewUrl({ filename: up.name, subfolder: "", type: "input" }),
+          vibe: "",
+          body_tier: "image_faithful",
+          is_dom: false,
+        });
+      }
+      toast(`Uploaded ${list.length} photo${list.length === 1 ? "" : "s"} — extracts exact model + clothed & nude cutouts automatically.`, "good", "batch");
+    } catch (e) {
+      toast((e as Error).message, "bad", "batch");
+    } finally {
+      setUploading(false);
+    }
+  };
 
   const cosplays = useMemo(() => chars.filter(isCosplayChar), [chars]);
   const realistics = useMemo(() => chars.filter(isRealisticNonCosplay), [chars]);
@@ -446,10 +508,86 @@ export function WaveLauncherDrawer() {
         </div>
       </div>
 
-      {/* Step 2: Target Characters */}
-      <div className="flex flex-col gap-1.5 border-t border-line pt-3">
-        <div className="flex flex-wrap items-center justify-between gap-1">
-          <span className="lbl">2. Characters ({selectedIds.length}/{chars.length})</span>
+      {/* Step 2: Single / Multi Quick Photo Upload OR Saved Characters */}
+      <div className="flex flex-col gap-2 border-t border-line pt-3">
+        <div className="flex items-center justify-between gap-1">
+          <span className="lbl">2. Quick Photo Upload <span className="font-normal text-dim">(no project needed)</span></span>
+          {quickUploads.length > 0 && (
+            <button type="button" onClick={clearQuickUploads} className="text-[11px] text-muted hover:text-bad">Clear ({quickUploads.length})</button>
+          )}
+        </div>
+        <button
+          type="button"
+          disabled={uploading}
+          onClick={() => fileRef.current?.click()}
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => { e.preventDefault(); void handleFiles(e.dataTransfer.files); }}
+          className="hatch press flex flex-col items-center justify-center gap-1 rounded border border-dashed border-line px-2.5 py-2.5 text-center text-[11.5px] text-muted hover:border-accent hover:text-ink"
+        >
+          <span className="flex items-center gap-1.5 font-medium text-ink">
+            <Icon name="up" size={13} /> {uploading ? "Uploading…" : "Drop or click to upload 1+ adult photo(s)"}
+          </span>
+          <span className="text-[10.5px] leading-snug text-dim">
+            Same BiRefNet cutout → neutral pose → bare-skin nude cutout &amp; SAM 3 face lock as Cosplay waves. Saves to Catalog only.
+          </span>
+        </button>
+        <input
+          ref={fileRef}
+          type="file"
+          multiple
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => { void handleFiles(e.target.files); e.target.value = ""; }}
+        />
+
+        {quickUploads.length > 0 && (
+          <div className="flex flex-col gap-1.5">
+            {quickUploads.map((q) => (
+              <div key={q.id} className="flex items-start gap-2 rounded border border-accent/45 bg-accent/[.04] p-2">
+                <img
+                  src={q.previewUrl}
+                  alt={q.name}
+                  onClick={() => openViewer([{ url: q.previewUrl, kind: "image", label: q.name }])}
+                  className="h-20 w-14 shrink-0 cursor-pointer rounded-sm border border-line object-cover"
+                />
+                <div className="flex min-w-0 flex-1 flex-col gap-1">
+                  <div className="flex items-center gap-1">
+                    <input
+                      value={q.name}
+                      onChange={(e) => updateQuickUpload(q.id, { name: e.target.value })}
+                      placeholder="Label…"
+                      className="inset h-6 min-w-0 flex-1 border px-1.5 text-[11.5px] font-medium text-ink"
+                    />
+                    <button type="button" onClick={() => removeQuickUpload(q.id)} title="Remove photo" className="px-1 text-dim hover:text-bad">×</button>
+                  </div>
+                  <DropSelect
+                    value={q.body_tier}
+                    onChange={(e) => updateQuickUpload(q.id, { body_tier: e.target.value as WaveBodyTier })}
+                    className="inset h-6 border px-1.5 text-[10.5px]"
+                  >
+                    {WAVE_BODY_TIERS.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+                  </DropSelect>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      value={q.vibe}
+                      onChange={(e) => updateQuickUpload(q.id, { vibe: e.target.value })}
+                      placeholder="Optional room / vibe (e.g. gothic room)"
+                      className="inset h-6 min-w-0 flex-1 border px-1.5 text-[10.5px] text-ink placeholder:text-dim"
+                    />
+                    <label className="flex shrink-0 cursor-pointer items-center gap-1 text-[10.5px] text-muted" title="Dominant / commanding attitude & low-angle smirk">
+                      <input type="checkbox" checked={q.is_dom} onChange={(e) => updateQuickUpload(q.id, { is_dom: e.target.checked })} />
+                      <span>Dom</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Saved Characters Picker */}
+        <div className="mt-1 flex flex-wrap items-center justify-between gap-1">
+          <span className="text-[11.5px] font-medium text-muted">Saved Characters ({selectedIds.length}/{chars.length})</span>
           {selectedIds.length > 0 && (
             <button type="button" onClick={() => setSelectedIds([])} className="text-[11px] text-muted hover:text-ink">Clear</button>
           )}
@@ -492,7 +630,7 @@ export function WaveLauncherDrawer() {
           placeholder="Filter characters by name…"
           className="inset h-8 border px-2 text-[12px] text-ink placeholder:text-dim focus:border-accent focus:outline-none"
         />
-        <div className="flex max-h-48 flex-wrap gap-1 overflow-y-auto rounded border border-line2 bg-black/20 p-1.5">
+        <div className="flex max-h-40 flex-wrap gap-1 overflow-y-auto rounded border border-line2 bg-black/20 p-1.5">
           {filteredChars.map((c) => {
             const on = selectedIds.includes(c.id);
             const cov = waveSetCoverage(c, shots);
@@ -520,9 +658,26 @@ export function WaveLauncherDrawer() {
         </div>
       </div>
 
-      {/* Step 3: Pipeline & Safety Options */}
-      <div className="flex flex-col gap-1.5 border-t border-line pt-3">
-        <span className="lbl">3. Pipeline &amp; Pushing</span>
+      {/* Step 3: Cutout Switcher & Pipeline Options */}
+      <div className="flex flex-col gap-2 border-t border-line pt-3">
+        <span className="lbl">3. Model Extraction &amp; Cutout Switch</span>
+        <Seg
+          label="Nude vs Clothed reference"
+          value={options.ref_mode}
+          onChange={(v) => setOptions({ ref_mode: v as WaveRefMode })}
+          options={[
+            { value: "auto", label: "Auto / shot", title: "Exact Cosplay Wave behavior: clothed cutout for sfw_keep shots, bare-skin nude cutout for nude/lingerie/outfit-swap shots" },
+            { value: "nude", label: "Force Nude", title: "Always extract and feed the bare-skin nude cutout on every shot (zero outfit bleed)" },
+            { value: "clothed", label: "Force Clothed", title: "Always feed the clothed cutout (keeps her exact uploaded/reference outfit on every shot)" },
+          ]}
+        />
+        <p className="-mt-1 text-[11px] leading-snug text-dim">
+          {options.ref_mode === "auto"
+            ? "Auto switches per shot (same as Cosplay waves): keeps her outfit on sfw_keep shots, uses her extracted bare-skin nude cutout for lingerie/swaps/explicit shots."
+            : options.ref_mode === "nude"
+              ? "Every shot builds from her extracted bare-skin nude cutout (0% original shirt bleed on outfit swaps & explicit shots)."
+              : "Every shot keeps her exact outfit from the uploaded/reference photo (skips building a nude cutout)."}
+        </p>
         <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
           <input type="checkbox" className="mt-0.5" checked={options.use_body_dna} onChange={(e) => setOptions({ use_body_dna: e.target.checked })} />
           <span><b>5-Tier Body DNA + PAWGK2.2</b> (rear-only, world room &amp; matched lingerie palette)</span>
@@ -626,7 +781,7 @@ export function WaveWorkspace() {
   const chars = useCharacters(useShallow((s) => s.list.filter((c) => isAdult(c) && !!masterPackRef(c))));
   const toast = useJobs((s) => s.toast);
   const {
-    waveId, waveName, globalPrefix, globalSuffix, bulkDefault, shots, bulkText, selectedIds, options, editorTab, activeRun,
+    waveId, waveName, globalPrefix, globalSuffix, bulkDefault, shots, bulkText, selectedIds, quickUploads, options, editorTab, activeRun,
     setBulkText, setShots, setBulkDefault, setGlobalPrefix, setGlobalSuffix, setWaveName, setEditorTab, launch, clearMonitor,
   } = useWaveLauncher();
 
@@ -735,17 +890,35 @@ export function WaveWorkspace() {
     ]);
   };
 
-  const previewChar = useMemo(() => {
+  const previewTargets = useMemo(() => {
+    const out: Array<{ key: string; label: string; char: Character; tierOverride?: WaveBodyTier; quickOpts?: { vibe?: string; isDom?: boolean } }> = [];
+    for (const q of quickUploads) {
+      out.push({
+        key: `q:${q.id}`,
+        label: `Upload: ${q.name}`,
+        char: quickUploadAsChar(q),
+        tierOverride: q.body_tier,
+        quickOpts: { vibe: q.vibe, isDom: q.is_dom },
+      });
+    }
+    for (const c of chars) {
+      out.push({ key: `c:${c.id}`, label: c.site?.name || c.name, char: c });
+    }
+    return out;
+  }, [quickUploads, chars]);
+
+  const previewTarget = useMemo(() => {
     if (previewCharId) {
-      const hit = chars.find((c) => c.id === previewCharId);
+      const hit = previewTargets.find((t) => t.key === previewCharId);
       if (hit) return hit;
     }
+    if (quickUploads.length) return previewTargets[0] ?? null;
     if (selectedIds.length) {
-      const hit = chars.find((c) => c.id === selectedIds[0]);
+      const hit = previewTargets.find((t) => t.key === `c:${selectedIds[0]}`);
       if (hit) return hit;
     }
-    return chars[0] ?? null;
-  }, [chars, previewCharId, selectedIds]);
+    return previewTargets[0] ?? null;
+  }, [previewTargets, previewCharId, quickUploads.length, selectedIds]);
 
   const triggerDriveBackup = async () => {
     try {
@@ -766,8 +939,20 @@ export function WaveWorkspace() {
           showLog={showLog}
           onToggleLog={() => setShowLog((v) => !v)}
           onRetryFailed={() => {
-            const failedIds = activeRun.chars.filter((c) => c.status === "error" || c.status === "cancelled").map((c) => c.id);
-            if (failedIds.length) void launch(failedIds);
+            const bad = activeRun.chars.filter((c) => c.status === "error" || c.status === "cancelled");
+            const retryCharIds = bad.filter((c) => !c.is_quick).map((c) => c.id);
+            const retryQuick: QuickWaveUpload[] = bad
+              .filter((c) => c.is_quick && c.image)
+              .map((c) => ({
+                id: c.id,
+                name: c.name,
+                image: c.image!,
+                previewUrl: viewUrl({ filename: c.image!, subfolder: "", type: "input" }),
+                vibe: c.vibe ?? "",
+                body_tier: c.body_tier ?? "image_faithful",
+                is_dom: !!c.is_dom,
+              }));
+            if (retryCharIds.length || retryQuick.length) void launch({ charIds: retryCharIds, quickUploads: retryQuick });
           }}
           onDriveBackup={() => void triggerDriveBackup()}
           onClose={clearMonitor}
@@ -1045,32 +1230,50 @@ export function WaveWorkspace() {
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[12px] text-muted">Inspect resolved prompts for:</span>
               <DropSelect
-                value={previewChar?.id ?? ""}
+                value={previewTarget?.key ?? ""}
                 onChange={(e) => setPreviewCharId(e.target.value)}
-                className="inset h-8 w-56 border px-2 text-[12.5px]"
+                className="inset h-8 w-60 border px-2 text-[12.5px]"
               >
-                {chars.map((c) => <option key={c.id} value={c.id}>{c.site?.name || c.name}</option>)}
+                {previewTargets.map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}
               </DropSelect>
-              {previewChar && (() => {
-                const sample = resolveShotPreview(previewChar, enabledShots[0] ?? shots[0] ?? BUILTIN_WAVES[0].shots[0], options.use_body_dna, globalPrefix, globalSuffix);
+              {previewTarget && (() => {
+                const sample = resolveShotPreview(
+                  previewTarget.char,
+                  enabledShots[0] ?? shots[0] ?? BUILTIN_WAVES[0].shots[0],
+                  options.use_body_dna,
+                  globalPrefix,
+                  globalSuffix,
+                  options.ref_mode,
+                  previewTarget.tierOverride,
+                  previewTarget.quickOpts,
+                );
                 return (
                   <span className="font-mono text-[11px] text-dim">
-                    DNA: <b className="text-accent">{sample.dna.tier}</b> · PAWG2.2={sample.dna.pawgWeight} · dom={sample.dna.isDom ? "yes" : "no"}
+                    DNA: <b className="text-accent">{sample.dna.tier}</b> · PAWG2.2={sample.dna.pawgWeight} · dom={sample.dna.isDom ? "yes" : "no"} · cutout={options.ref_mode}
                   </span>
                 );
               })()}
             </div>
-            {previewChar ? (
+            {previewTarget ? (
               <div className="flex max-h-[520px] flex-col gap-2 overflow-y-auto pr-1">
                 {enabledShots.map((sh, i) => {
-                  const res = resolveShotPreview(previewChar, sh, options.use_body_dna, globalPrefix, globalSuffix);
+                  const res = resolveShotPreview(
+                    previewTarget.char,
+                    sh,
+                    options.use_body_dna,
+                    globalPrefix,
+                    globalSuffix,
+                    options.ref_mode,
+                    previewTarget.tierOverride,
+                    previewTarget.quickOpts,
+                  );
                   return (
                     <div key={sh.id} className="rounded border border-line2 bg-black/25 p-2.5 text-[12px]">
                       <div className="mb-1 flex flex-wrap items-center gap-1.5 font-mono text-[10.5px]">
                         <span className="text-accent">#{i + 1} {sh.ftag}</span>
                         <span className="rounded bg-raised2 px-1.5 py-0.5 text-muted">{sh.setKey}</span>
                         <span className="rounded bg-raised2 px-1.5 py-0.5 text-ink">{res.unet}</span>
-                        <span className="rounded bg-raised2 px-1.5 py-0.5 text-muted">{res.refCutout}</span>
+                        <span className={cx("rounded px-1.5 py-0.5", res.refCutout.includes("Nude") ? "bg-hot/20 text-hot" : "bg-cyan/15 text-cyan")}>{res.refCutout}</span>
                         <span className="text-dim">{res.loras.join(" + ")}</span>
                       </div>
                       <p className="leading-relaxed text-ink/90">{res.prompt}</p>
@@ -1079,7 +1282,7 @@ export function WaveWorkspace() {
                 })}
               </div>
             ) : (
-              <p className="text-[12px] text-dim">Add a character first to preview resolved prompts.</p>
+              <p className="text-[12px] text-dim">Upload a photo or add a character first to preview resolved prompts.</p>
             )}
           </div>
         )}
@@ -1142,6 +1345,48 @@ function WaveMonitorCard({
       </div>
 
       {run.error && <div className="rounded border border-bad/50 bg-bad/10 px-2.5 py-1.5 text-[12px] text-bad">{run.error}</div>}
+
+      {/* Extracted Clothed & Bare-Skin Nude Cutouts Strip (clickable to inspect model extraction!) */}
+      {run.chars.some((c) => c.cutout_clothed || c.cutout_nude) && (
+        <div className="flex flex-col gap-1">
+          <span className="micro text-dim">EXTRACTED CUTOUTS · CLOTHED ↔ NUDE (CLICK TO INSPECT)</span>
+          <div className="flex gap-2 overflow-x-auto pb-1">
+            {run.chars.filter((c) => c.cutout_clothed || c.cutout_nude).slice(-8).map((c) => {
+              const pair = [
+                ...(c.cutout_clothed ? [{ url: viewUrl(c.cutout_clothed), kind: "image" as const, label: `${c.name} · Clothed Cutout` }] : []),
+                ...(c.cutout_nude ? [{ url: viewUrl(c.cutout_nude), kind: "image" as const, label: `${c.name} · Bare-Skin Nude Cutout` }] : []),
+              ];
+              return (
+                <div key={`cut_${c.id}`} className="flex shrink-0 items-center gap-1 rounded border border-line bg-black/30 p-1">
+                  {c.cutout_clothed && (
+                    <button
+                      type="button"
+                      onClick={() => openViewer(pair, 0)}
+                      title={`${c.name} · Clothed cutout`}
+                      className="press relative h-16 w-11 overflow-hidden border border-cyan/50 hover:border-accent"
+                    >
+                      <img src={viewUrl(c.cutout_clothed)} alt="Clothed cutout" className="h-full w-full object-cover" />
+                      <span className="absolute inset-x-0 bottom-0 bg-black/80 px-0.5 text-center font-mono text-[8.5px] text-cyan">CLOTHED</span>
+                    </button>
+                  )}
+                  {c.cutout_nude && (
+                    <button
+                      type="button"
+                      onClick={() => openViewer(pair, c.cutout_clothed ? 1 : 0)}
+                      title={`${c.name} · Bare-skin nude cutout`}
+                      className="press relative h-16 w-11 overflow-hidden border border-hot/50 hover:border-accent"
+                    >
+                      <img src={viewUrl(c.cutout_nude)} alt="Nude cutout" className="h-full w-full object-cover" />
+                      <span className="absolute inset-x-0 bottom-0 bg-black/80 px-0.5 text-center font-mono text-[8.5px] text-hot">NUDE</span>
+                    </button>
+                  )}
+                  <span className="max-w-16 truncate px-1 text-[10px] text-muted">{c.name}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Live Output Thumbnail Strip */}
       {run.recent_outputs.length > 0 && (
