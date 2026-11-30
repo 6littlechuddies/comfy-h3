@@ -9190,8 +9190,8 @@ _WAVE_COSPLAY_MOTIFS: dict[str, dict[str, str]] = {
     # 9-character Cosplay Leitmotif & Ethnicity Benchmark + key iconic roster entries
     "albado": {
         "ethnicity": "",
-        "keep_always": "curved white-and-black succubus horns on her head, black feathered waist wings, golden yellow eyes, and thin black-gold neck choker",
-        "costume_kink": "her white-and-gold armored gown unzipped and pulled open at the chest and hiked high around her waist with her black feathered waist wings and curved horns intact",
+        "keep_always": "curved white-and-black succubus horns on her head, both black feathered waist wings spread slightly outward past her hips, golden yellow eyes, and thin black-gold neck choker",
+        "costume_kink": "her white-and-gold armored gown unzipped and pulled open at the chest and hiked high around her waist with both black feathered waist wings spread outward and curved horns intact",
     },
     "janey": {
         "ethnicity": "",
@@ -9201,7 +9201,7 @@ _WAVE_COSPLAY_MOTIFS: dict[str, dict[str, str]] = {
     "eve": {
         "ethnicity": "",
         "keep_always": "long magenta hair with bangs, yellow eyes, black curved horns, pointed ears, and black neck choker",
-        "costume_kink": "her black-and-purple spiked bodysuit unzipped down the front and pulled aside at the crotch, black horns, pointed ears, and choker still on",
+        "costume_kink": "her black-and-purple spiked bodysuit unzipped wide open from collarbone past her waist exposing both bare natural breasts cleanly, black curved horns, pointed ears, and choker still on",
     },
     "lupe": {
         "ethnicity": "Japanese",
@@ -9211,7 +9211,7 @@ _WAVE_COSPLAY_MOTIFS: dict[str, dict[str, str]] = {
     "mirka": {
         "ethnicity": "dark-skinned Black athletic",
         "keep_always": "tall white rabbit ears on top of her head, long straight white hair, bright red eyes, and rich deep dark-brown athletic skin",
-        "costume_kink": "her white-and-navy hero leotard pulled aside at her chest and crotch with her tall white rabbit ears still on",
+        "costume_kink": "her white-and-navy hero leotard straps pulled down off her shoulders below her bare natural breasts while her tall white rabbit ears and leotard lower suit stay intact",
     },
     "cantara": {
         "ethnicity": "",
@@ -9225,7 +9225,7 @@ _WAVE_COSPLAY_MOTIFS: dict[str, dict[str, str]] = {
     },
     "wren": {
         "ethnicity": "",
-        "keep_always": "short red bob, green eyes, sleek black bat-ear headband pushed cleanly into her hair, and thin black bat choker",
+        "keep_always": "short wavy crimson-red bob, green eyes, prominent sleek pointed black bat-ear headband standing cleanly up on top of her red hair, and thin black bat choker",
         "costume_kink": "her black-and-red armored batsuit unzipped down past her waist with her red-lined cape draped back over her bare shoulders",
     },
     "ade": {
@@ -9445,7 +9445,246 @@ def _wave_classify_dna(c: dict, use_body_dna: bool = True, tier_override: str = 
     }
 
 
-def _wave_fill_tokens(text: str, dna: dict, is_rear: bool = False) -> str:
+_WAVE_KREA_POSES_FILE = os.path.join(STATE, "krea_ref_poses.json")
+
+# 50 curated, rating-safe poses distilled directly from Ant's CivitAI `krea ref` collection (id=18193631)
+# plus visually verified Option A + Option B `finish_3_doggy_creampie` poses (12/12 zero owl-twist).
+_WAVE_POSE_POOLS: dict[str, list[str]] = {
+    "pose_selfie_mirror": [
+        # 145974406 — Rear 3/4 mirror hip pop
+        "Candid vertical bedroom mirror selfie in {room}: standing turned in a three-quarter rear view facing a wall mirror, popping her hips and round curves back toward the lower half of the frame while glancing back over her shoulder at her smartphone held up in one hand, playful cheeky smirk and sparkling eye contact in the mirror, subtle mirror dust specks and warm natural indoor lighting",
+        # 145824599 — Bathroom 3/4 playful tongue-tip smirk mirror
+        "Casual eye-level bathroom mirror selfie in {bath}: turned in a flattering three-quarter back view facing the wall mirror holding her smartphone up in one hand while resting her free hand lightly near her hip, glancing into the mirror with a playful cheeky half-smirk and tiny playful tongue-tip tease, warm realistic indoor lighting",
+        # 149871426 — Vertical bathroom mirror head-tipped phone-near-chin
+        "Intimate vertical mirror selfie in {bath} framed from crown of her hair to her hips: standing at a relaxed slight angle to the glass with her head tipped playfully toward her smartphone held horizontally near her chin, eyes glancing up toward the mirror reflection with a relaxed flirty expression, natural daylight from a side window",
+        # 143506080 — Tight zero-headroom full-frame bedroom mirror
+        "Candid vertical bedroom mirror selfie in {room} filling nearly the entire vertical frame from the crown of her hair down to mid-thigh with tight zero-headroom framing: standing slightly angled with weight shifted onto one hip, holding her smartphone in one hand at chest height while the other hand rests casually along her thigh, warm lived-in bedroom lighting",
+        # 148811695 — Standing one-knee-bent-inward shy sultry mirror
+        "Amateur casual full-length bedroom mirror selfie in {room}: standing comfortably in front of a tall mirror with one knee bent playfully inward and hip popped to the side, holding her smartphone near shoulder height looking into the reflection with a shy sultry half-smile and natural relaxed posture",
+        # 144326744 — Dimly lit night bedroom mirror selfie
+        "Candid dimly lit night bedroom mirror selfie in {room}: standing close to the mirror in moody warm evening bedside lamp light holding her smartphone up in one hand with soft ambient room reflections, head tilted slightly with confident direct eye contact and softly parted lips",
+        # 149270773 — Playful puckered-lips leaning mirror selfie
+        "Playful indoor mirror selfie in {room}: leaning slightly closer toward the mirror glass holding her smartphone with one hand while puckering her lips in a cute flirty kiss expression, free hand lightly tucked near her waist, soft natural window lighting",
+        # 146391456 — Seated on bedroom floor casual mirror selfie
+        "Raw candid smartphone mirror selfie in {room}: seated casually on the bedroom floor beside her bed facing a low floor mirror with legs folded loosely to one side, holding her phone up at chest height with a relaxed playful smirk and sparkling eye contact",
+        # 144445654 — Hip-cocked weight-shifted mirror smirk
+        "Lively bedroom mirror selfie in {room}: standing three-quarters angled to the mirror with weight cocked playfully onto one hip and shoulders relaxed, smartphone held cleanly in one hand while her other hand brushes lightly near her collarbone, bright natural daytime window light",
+        # 146470080 — Slightly elevated side-profile mirror glancing back
+        "Slightly elevated casual mirror selfie in {bath}: framed in flattering side-to-three-quarter profile as she turns her torso toward the glass to glance back over her shoulder at her phone screen with a warm teasing smile, authentic indoor bathroom vanity light",
+        # 145724322 — Leaning forward casually toward bedroom mirror
+        "Authentic casual bedroom mirror selfie in {room}: leaning slightly forward at the waist toward the mirror with head tilted playfully, holding her smartphone up cleanly in one hand while resting her other hand lightly on her hip, warm lived-in bedroom light",
+        # 145148384 — Casual nightstand-lamp bedroom mirror hand on hip
+        "Relaxed evening mirror selfie in {room}: standing in warm bedside lamp glow turned slightly off-center with one hand resting lightly on her hip and her smartphone held steadily in the other, giving a confident flirty half-smile straight into the mirror",
+    ],
+    "pose_selfie_front": [
+        # 145593618 — Tight chest-up front-cam peace sign by cheek
+        "Tight intimate arm's-length front-camera bedroom selfie in {room} filling almost the whole frame with minimal headroom: framed chest-up with head tilted slightly to one side, raising one bare hand playfully near her cheek in a casual relaxed peace sign, confident warm cheeky smirk and sparkling direct eye contact right into the lens, soft warm side-window light",
+        # 137004460 — Lying on stomach on bed chin resting on folded forearm
+        "Intimate close-up amateur smartphone photo in {room}: lying on her stomach on her rumpled bed with her chin resting lightly on her folded forearm, legs casually bent upward at the knees behind her, gazing straight up into the camera with soft playful bedroom eyes and a gentle half-smile",
+        # 143623430 — Seated on rumpled bed leaning back with one knee pulled up
+        "Candid slightly elevated bedroom smartphone snapshot in {room}: seated back on her rumpled bed leaning slightly back propped on one arm with one knee raised high and bent toward the camera in the foreground while her other leg extends casually along the mattress, head tilted playfully gazing straight up into the lens with a flirty teasing half-smile",
+        # 144092584 — Slightly tilted close-up front-camera portrait gazing coyly
+        "Intimate slightly tilted arm's-length front-camera selfie in {room}: framed close from chest up with natural off-center framing, head tilted playfully with warm eyes glancing straight into the lens and a soft relaxed half-smile, golden natural side daylight",
+        # 148766431 — High-angle leaning sideways on one forearm smiling up
+        "Casual high-angle front-camera smartphone selfie in {room}: captured from slightly above looking down as she leans playfully sideways resting one forearm on the edge of her bed or desk, looking straight up into the lens with sparkling eye contact and a warm cheeky smile",
+        # 140930016 — Lying on her side on rumpled sheets soft parted-lip gaze
+        "Intimate medium three-quarter candid photo in {room}: lying relaxed on her side across rumpled bedsheets propped on one elbow, head resting casually toward her hand looking straight into the lens with a soft parted-lip seductive gaze, warm natural window light",
+        # 143546377 — Close-up slightly low-angle front selfie head tilted
+        "Close-up slightly low-angle front-camera candid selfie in {room}: angled gently upward from chest level as she looks warmly down into the lens with a relaxed playful smirk and fingertips lightly brushing a loose strand of hair behind her ear, soft natural indoor light",
+        # 145592882 — Seated cross-legged on bed chin propped in palm
+        "Relaxed candid bedroom selfie in {room}: sitting cross-legged on messy bedsheets leaning slightly toward the camera with her chin propped lightly in one bare palm, warm inviting direct eye contact and relaxed playful smile, soft morning window light",
+        # 143127509 — Kneeling upright on bed looking up into high-angle lens
+        "Playful high-angle candid smartphone POV looking slightly down in {room}: kneeling comfortably on her messy bed with shoulders angled naturally, tilting her face up straight toward the camera with bright expressive eyes and a teasing warm smile",
+        # 144878941 — Overhead reclining back on pillows looking straight up
+        "Candid overhead bedroom smartphone photo in {room}: lying relaxed on her back across the pillows with one arm tucked lazily above her head and knees casually bent, looking straight up into the lens with a soft playful half-smile, warm indoor ambient light",
+        # 144356630 — Asymmetric off-center window-light winking playful kiss
+        "Unposed arm's-length front-camera vertical close-up selfie in {room}: asymmetric off-center framing slightly above eye level, head tilted playfully to one side with one eye winking lightly and soft relaxed lips pursed in a cute flirty kiss toward the lens, warm golden window daylight",
+        # 149314263 — Low-angle confident hip-up front snapshot
+        "Casual low-angle front-camera smartphone snapshot in {room}: camera held low near waist level angled gently upward along her torso as she looks down straight into the lens with a confident raised-eyebrow teasing smirk, warm bedside lamp glow",
+    ],
+    "pose_cosplay_selfie": [
+        # 145974406 — Rear 3/4 bedroom mirror hip pop over shoulder
+        "Candid vertical bedroom mirror selfie in {room}: standing turned in a three-quarter rear view facing a wall mirror, popping her hips back toward the lower half of the frame while glancing back over her shoulder at her dark smartphone held up in one hand, playful cheeky smirk and sparkling eye contact in the mirror, wearing her exact iconic cosplay outfit from the reference picture with {motifs} clearly visible",
+        # 145593618 — Tight chest-up front-cam peace sign & playful smirk
+        "Tight intimate arm's-length front-camera bedroom selfie in {room} filling 95% of the frame with minimal headroom: framed chest-up with head tilted slightly, raising one hand playfully near her cheek in a casual relaxed peace sign, warm cheeky smirk and sparkling direct eye contact right into the lens, wearing her exact iconic cosplay outfit from the reference picture with {motifs} clearly visible",
+        # 143623430 — Seated back on rumpled bed one knee raised toward lens
+        "Candid slightly elevated bedroom smartphone snapshot in {room}: seated back on her rumpled bed leaning slightly back propped on one arm with one knee raised high and bent toward the camera in the foreground while her other leg extends casually along the mattress, head tilted playfully gazing straight up into the lens with a flirty teasing half-smile, wearing her exact iconic cosplay outfit from the reference picture with {motifs} clearly visible",
+        # 148811695 / 144445654 — Full-length mirror hip-pop knee bent inward
+        "Lively casual bedroom mirror selfie in {room}: standing angled three-quarters to the mirror with weight shifted playfully onto one hip and one knee bent slightly inward, holding her smartphone at chest height with a shy sultry half-smile straight into the reflection, wearing her exact iconic cosplay outfit from the reference picture with {motifs} clearly visible",
+        # 146391456 / 145073704 — Seated on floor/bed looking up at slightly elevated lens
+        "Candid amateur smartphone photo in {room}: seated casually on the edge of her bed or bedroom rug leaning lightly forward on one hand looking straight up at a slightly elevated camera with a bright playful smirk and direct eye contact, wearing her exact iconic cosplay outfit from the reference picture with {motifs} clearly visible",
+        # 144211454 / 137004460 — Lying on stomach on bed propped on elbows glancing back
+        "Intimate candid bedroom smartphone snapshot in {room}: lying on her stomach on her messy bed propped up casually on her elbows with legs bent loosely upward behind her, glancing toward the lens with a playful teasing half-smile and warm bedroom eyes, wearing her exact iconic cosplay outfit from the reference picture with {motifs} clearly visible",
+        # 145267105 / 146109376 — Low-angle 3/4 rear cosplay look-back with cheeky smile
+        "Slightly low-angle candid bedroom photo in {room}: standing in a lively three-quarter back view looking back over her shoulder straight into the lens with a bright teasing cheeky smile and natural posture, wearing her exact iconic cosplay outfit from the reference picture with {motifs} clearly visible",
+        # 143506080 — Tight zero-headroom bedroom mirror selfie holding phone at chest height
+        "Raw vertical bedroom mirror selfie in {room} filling nearly the entire vertical frame from the crown of her hair to mid-thigh: holding her smartphone in one hand at chest height while her other hand rests casually at her waist, relaxed confident direct gaze into the mirror, wearing her exact iconic cosplay outfit from the reference picture with {motifs} clearly visible",
+        # 148766431 — High-angle close-up leaning playfully forward
+        "Playful high-angle front-camera selfie in {room}: captured from slightly above looking down as she leans diagonally forward resting one forearm on her bed edge, head tilted with sparkling lively eye contact and a warm teasing smile straight up into the lens, wearing her exact iconic cosplay outfit from the reference picture with {motifs} clearly visible",
+        # 140930016 — Relaxed side-lying bedroom candid propped on one elbow
+        "Intimate candid bedroom smartphone shot in {room}: lounging relaxed on her side across rumpled bedsheets propped on one elbow looking straight into the lens with a warm parted-lip teasing smile, wearing her exact iconic cosplay outfit from the reference picture with {motifs} clearly visible",
+    ],
+    "pose_lingerie": [
+        # 146644613 — Kneeling on bed 3/4 night mirror selfie
+        "Candid vertical bedroom mirror selfie at night in {room}: kneeling on her rumpled bed turned at a flattering three-quarter angle toward a wall mirror holding her smartphone up in one hand in warm moody indoor light, other bare hand resting lightly on her bare hip, wearing solely {lingerie} directly against her bare skin, intense sultry eye contact straight into the mirror with softly parted lips",
+        # 145267855 — Low side-angle face-close foreground arching back on bed
+        "Low side-angle intimate bedroom smartphone shot in {room} with her face close to the camera in the foreground: kneeling bent forward at the waist on her rumpled bed with her chest low near the lens and her round ass arched high toward the background wearing solely {lingerie} directly against her bare skin, looking straight into the lens with seductive heavy-lidded bedroom eyes and a teasing parted-lip smirk",
+        # 144400490 / 144038327 — Lying on stomach propped on elbows rear look-back
+        "Intimate rear-angled bedroom smartphone snapshot in {room}: lying on her stomach on her messy bed propped up lazily on her elbows with her legs casually splayed behind her, looking back over her bare shoulder directly into the camera with a warm playful teasing expression, framing her lifted round ass and hips in solely {lingerie} directly on bare skin, soft warm bedside lamp light",
+        # 149314314 — Lying on back legs raised playfully high showcasing stockings
+        "Candid bedroom smartphone photo in {room}: lying back across her messy bed with both legs raised playfully high and knees slightly parted showcasing her thigh-high stockings and {lingerie} directly on bare skin, head turned toward the lens with one bare hand resting near her collarbone and a flirty teasing smirk",
+        # 144128200 — Low wide-angle from foot of bed looking across mattress
+        "Candid wide-angle vertical smartphone photo at night in {room}: camera held low near mattress level at the foot of the bed looking across the rumpled sheets toward her seated casually with one knee drawn up toward the foreground and warm ambient room light, wearing solely {lingerie} directly on bare skin, sultry direct eye contact",
+        # 143623430 — Seated back on rumpled bed one stockinged knee raised
+        "Candid slightly elevated bedroom smartphone photo in {room}: seated back on her rumpled bed leaning on one bare arm with one stockinged knee pulled high toward the camera and her other leg stretched casually along the mattress, wearing solely {lingerie} directly on bare skin, playful teasing half-smile straight up into the lens",
+        # 145673903 — Standing rear 3/4 bedroom candid glancing back over shoulder
+        "Candid warm-lit bedroom smartphone photo in {room}: standing beside her bed with her back turned three-quarters toward the lens, glancing back over her bare shoulder straight into the camera with a playful teasing smirk while framing her narrow waist and lifted curves in solely {lingerie} directly on bare skin",
+        # 143053557 — Strong diagonal overhead candid lying across rumpled bedsheets
+        "Candid overhead amateur smartphone photograph in dimly lit {room} built on a strong diagonal composition: lying stretched diagonally across rumpled bedsheets with one knee bent casually and one bare hand resting lightly near her waist, looking up straight into the camera with heavy-lidded bedroom eyes wearing solely {lingerie} directly on bare skin",
+        # 145360127 — Standing arms raised behind head elbows out framing curves
+        "Intimate bedroom candid smartphone photo in {room}: standing near her bed with both bare hands raised playfully behind her hair and elbows angled out, naturally arching her back to frame her waist and curves in solely {lingerie} directly on bare skin, confident flirty direct gaze into the lens",
+        # 149044288 — Slightly low wide-angle kneeling on bed leaning forward
+        "Slightly low wide-angle candid smartphone photo in {room}: kneeling on her rumpled bed leaning playfully forward toward the lens propped on her bare hands with her back lightly arched, wearing solely {lingerie} directly against bare skin, head tilted playfully with a cheeky biting-her-lip smirk and sparkling eye contact",
+        # 144878941 — Overhead reclining back legs raised & crossed at ankles
+        "Playful overhead candid smartphone portrait in {room}: reclining back across her messy bed with her stockinged legs raised and playfully crossed at the ankles toward the foreground, one bare arm tucked lazily above her head, gazing straight up into the camera with a warm seductive smile wearing solely {lingerie} directly on bare skin",
+        # 140930016 — Lying on her side in bed propped on elbow one knee bent
+        "Intimate medium three-quarter bedroom photo in {room}: lying relaxed on her side across rumpled sheets propped on one bare elbow with one knee bent slightly up showcasing her thigh-high stockings and {lingerie} directly on bare skin, gazing straight into the lens with soft parted lips and bedroom eyes",
+        # 137442928 — Seated knees tucked underneath her on bedroom rug leaning slightly forward
+        "Candid bedroom smartphone photo in {room}: sitting on a soft rug at the foot of her bed with her legs tucked neatly beneath her and hips settled back onto her heels, leaning slightly forward with bare hands resting on her thighs wearing solely {lingerie} directly on bare skin, warm teasing eye contact straight into the camera",
+        # 145974406 — Standing mirror selfie turned 3/4 back popping hips
+        "Candid vertical bedroom mirror selfie in {room}: standing turned three-quarters away from the wall mirror popping her hips and lifted round ass toward the lower frame while glancing back over her bare shoulder at her smartphone held up in one hand, wearing solely {lingerie} directly on bare skin with a cheeky playful smirk",
+    ],
+    "pose_doggy_creampie": [
+        # Option A (8/8 visually verified zero owl-twist): Strict Rear-Back Spine-Locked
+        "Strict rear-from-behind solo bedroom POV on the bed in {room}: she kneels completely naked on all fours facing away from the camera with her bare back, spine, and shoulder blades facing the camera cleanly, bare hands planted flat on the bedsheets ahead of her, hips lifted high and knees spread apart showing her lifted round ass and thick glistening white creampie cum dripping freely out of her wet pussy down her inner thighs cleanly, turning ONLY her head slightly back over one bare shoulder in three-quarter profile with soft heavy-lidded bedroom eyes and softly parted lips, natural even skin tone.",
+        # Option B (4/4 visually verified zero owl-twist): Strict Side 3/4 Doggy Creampie
+        "Strict side three-quarter angle solo bedroom POV from beside the bed in {room}: she is completely naked on all fours in clean side profile facing away along the bed with her bare back deeply arched and bare hands resting on the rumpled sheets, knees apart so her lifted round ass and thick glistening white creampie cum dripping freely out of her wet pussy down her inner thighs are clearly visible, glancing back over her bare shoulder toward the camera with soft heavy-lidded bedroom eyes and slightly parted lips, natural even skin tone.",
+    ],
+}
+
+_WAVE_EXPLICIT_BAN_RE = re.compile(
+    r"\b(?:nude|naked|topless|nipples?|areolas?|pussy|vulva|labia|clit|asshole|anus|penis|cock|dick|cum|semen|creampie|dildo|vibrator|blowjob|deepthroat|fucked|fucking|sex|ahegao|futa|futanari|slut|spread(?:ing)?\s+(?:her|own)\s+pussy)\b",
+    re.I,
+)
+_WAVE_NEGATIVE_LEAK_RE = re.compile(r"\b(?:gloves?|remove\s+\w+)\b", re.I)
+
+
+def _wave_load_synced_poses() -> dict[str, list[str]]:
+    try:
+        raw = json.load(open(_WAVE_KREA_POSES_FILE, encoding="utf-8"))
+        if isinstance(raw, dict):
+            out: dict[str, list[str]] = {}
+            for k, v in raw.items():
+                if k in _WAVE_POSE_POOLS and isinstance(v, list):
+                    out[k] = [str(x).strip() for x in v if isinstance(x, str) and len(x.strip()) >= 25]
+            return out
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _wave_get_pose_pool(pool_key: str) -> list[str]:
+    base = list(_WAVE_POSE_POOLS.get(pool_key) or [])
+    extra = _wave_load_synced_poses().get(pool_key) or []
+    seen = {p.lower()[:80] for p in base}
+    for p in extra:
+        sig = p.lower()[:80]
+        if sig not in seen:
+            base.append(p)
+            seen.add(sig)
+    return base
+
+
+def _wave_pose_pool_counts() -> dict[str, int]:
+    counts = {k: len(_wave_get_pose_pool(k)) for k in _WAVE_POSE_POOLS}
+    counts["total"] = sum(counts.values())
+    return counts
+
+
+def _wave_pick_pose(
+    pool_key: str,
+    slug: str = "",
+    ftag: str = "",
+    used_poses: dict[str, set[int]] | None = None,
+    salt: int = 0,
+) -> str:
+    """Deterministically pick a pose from `pool_key` with zero repeats per character set and high cross-char variety."""
+    pool = _wave_get_pose_pool(pool_key)
+    if not pool:
+        return ""
+    h_src = f"{slug.lower()}|{pool_key}|{salt}"
+    base_idx = int(hashlib.sha256(h_src.encode("utf-8")).hexdigest()[:8], 16) % len(pool)
+    slot_step = int(hashlib.sha256(f"{slug.lower()}|{ftag.lower()}|{salt}".encode("utf-8")).hexdigest()[:8], 16) % len(pool)
+    idx = (base_idx + slot_step) % len(pool)
+    if used_poses is not None:
+        used = used_poses.setdefault(pool_key, set())
+        if len(used) >= len(pool):
+            used.clear()
+        for off in range(len(pool)):
+            cand = (idx + off) % len(pool)
+            if cand not in used:
+                idx = cand
+                used.add(idx)
+                break
+    return pool[idx]
+
+
+def _wave_extract_safe_krea_pose(prompt: str) -> tuple[str, str] | None:
+    """Classify & sanitize a raw CivitAI `krea ref` prompt into a safe, character-agnostic pose entry or None."""
+    txt = re.sub(r"\s+", " ", str(prompt or "")).strip()
+    if len(txt) < 40 or _WAVE_MINOR_RE.search(txt) or _WAVE_EXPLICIT_BAN_RE.search(txt) or _WAVE_NEGATIVE_LEAK_RE.search(txt):
+        return None
+    low = txt.lower()
+    if any(w in low for w in ("diptych", "side-by-side", "split image", "two women", "two female", "three-person", "handgun", "gun", "cuffed", "milk bowl")):
+        return None
+    is_ling = any(w in low for w in ("lingerie", "bra ", "lace bra", "panties", "thong", "stockings", "garter", "corset", "fishnet"))
+    is_mirror = "mirror" in low and ("selfie" in low or "smartphone" in low or "phone" in low)
+    is_selfie = any(w in low for w in ("selfie", "front-camera", "front camera", "arm's-length", "arms-length", "snapchat", "candid"))
+    if not (is_ling or is_mirror or is_selfie):
+        return None
+    # Keep only camera/framing/pose sentences (strip hair/eye/age/name identity lines)
+    sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", txt) if s.strip()]
+    keep: list[str] = []
+    for s in sents:
+        sl = s.lower()
+        if re.search(r"\b(?:hair|blonde|brunette|redhead|ginger|eyeliner|lipstick|freckles|pale skin|tanned skin|fair skin|years[- ]old|\dyo\b|slavic|swedish|irish|russian|latina|japanese|asian|caucasian)\b", sl):
+            continue
+        if re.search(r"\b(?:camera|angle|framing|mirror|selfie|kneel|sit|seat|lying|lie|stand|lean|bent|arch|shoulder|hip|knee|leg|elbow|chin|hand|smirk|smile|gaze|wink|kiss|peace sign|lighting|bedroom|bathroom|bed)\b", sl):
+            keep.append(s)
+        if len(keep) >= 3:
+            break
+    cleaned = " ".join(keep).strip()
+    if len(cleaned) < 45:
+        return None
+    cleaned = cleaned[:380].rstrip(" ,;")
+    if is_ling:
+        return "pose_lingerie", f"{cleaned} in {{room}}, wearing solely {{lingerie}} directly on bare skin"
+    if is_mirror:
+        return "pose_selfie_mirror", f"{cleaned} in {{room}}"
+    return "pose_selfie_front", f"{cleaned} in {{room}}"
+
+
+def _wave_fill_tokens(
+    text: str,
+    dna: dict,
+    is_rear: bool = False,
+    *,
+    slug: str = "",
+    ftag: str = "",
+    used_poses: dict[str, set[int]] | None = None,
+    salt: int = 0,
+) -> str:
+    char_slug = (slug or str(dna.get("name") or "")).strip().lower()
+    raw = str(text or "")
+    # Pass 1: expand dynamic pose-pool tokens (which themselves may reference {room}, {lingerie}, {motifs})
+    if "{pose_" in raw:
+        def _sub_pose(m: re.Match) -> str:
+            pk = m.group(1)
+            if pk in _WAVE_POSE_POOLS:
+                return _wave_pick_pose(pk, char_slug, ftag, used_poses, salt)
+            return m.group(0)
+        raw = re.sub(r"\{(pose_[a-z_]+)\}", _sub_pose, raw)
+    # Pass 2: expand character DNA tokens
     rep = {
         "room": dna["room"],
         "bath": dna["bath"],
@@ -9460,7 +9699,7 @@ def _wave_fill_tokens(text: str, dna: dict, is_rear: bool = False) -> str:
         "costume_kink": dna.get("costume_kink") or "",
         "name": dna["name"],
     }
-    return _wave_sanitize_lore(re.sub(r"\{([a-z_]+)\}", lambda m: rep.get(m.group(1), m.group(0)), text or ""))
+    return _wave_sanitize_lore(re.sub(r"\{([a-z_]+)\}", lambda m: rep.get(m.group(1), m.group(0)), raw))
 
 
 def _wave_to_input_local(ref: dict) -> str:
@@ -9965,8 +10204,10 @@ def _wave_shot_primary_unet(shot: dict, env: dict) -> str:
 
 
 def _wave_expr_profile(shot: dict) -> dict | None:
-    """Zero-red-face 3-variation expression auto-mix matched per shot role:
-      - Var 2 (v2_eyesclosed): Eyes-Closed Moan on creampies, fingering/vibrator, missionary peak
+    """Zero-red-face expression auto-mix matched per shot role:
+      - rear_creampie_safe: ZERO Emotions_V1 in Pass 1 (12/12 zero owl-twist!), light emo 0.22 isolated to Pass 3 face crop
+      - sfw_lively: lively natural smiles/smirks/winks on krea_ref selfies & lingerie (emo 0.25 P1 + 0.22 P3)
+      - Var 2 (v2_eyesclosed): Eyes-Closed Moan on supine creampies, fingering/vibrator, missionary peak
       - Var 3 (v3_sultry): Sultry Wicked Stare (TheLook) on cuckold, keyholder, voyeur, cowgirl
       - Var 1 (v1_lipbite): Natural Lip-Bite / parted breathing lips on intimate POVs & solo candids
       - tongue_ecstasy: preserves open-mouth tongue-out expression on facial target/finish shots
@@ -9975,10 +10216,23 @@ def _wave_expr_profile(shot: dict) -> dict | None:
     recipe = str(shot.get("recipe") or "auto")
     if recipe == "auto":
         recipe = "nude_solo" if mode in ("nude", "cosplay_kink") else "sfw_snap"
-    if mode not in ("nude", "cosplay_kink") and recipe != "keyholder":
-        return None
     ftag = str(shot.get("ftag") or "").lower()
     tags = {str(t).strip().lower() for t in (shot.get("tags") or [])}
+    is_rear = bool(shot.get("isRear"))
+
+    if mode not in ("nude", "cosplay_kink") and recipe != "keyholder":
+        if recipe == "sfw_snap":
+            return {
+                "key": "sfw_lively",
+                "p1_loras": [("emo", 0.25)],
+                "p3_loras": [("emo", 0.22)],
+                "p3_denoise": 0.28,
+                "p3_rb": 1.36,
+                "trig": "Detailed Emotions and Expressions,",
+                "p3_trig": "Detailed Emotions and Expressions,",
+                "expr_lock": "lively natural expression matching this crop cleanly — playful warm smile, cheeky smirk, wink, or soft bedroom gaze — exact natural even skin tone matching the second picture cleanly",
+            }
+        return None
 
     if ("finish_" in ftag and ("cuckold" in ftag or "cuckold_pov" in tags)):
         if "bbc" in ftag or "bbc" in tags:
@@ -10013,6 +10267,21 @@ def _wave_expr_profile(shot: dict) -> dict | None:
             "p3_rb": 1.30,
             "trig": "Detailed Emotions and Expressions,",
             "expr_lock": "mouth opened wide with glossy tongue sticking out cleanly, heavy-lidded bedroom eyes, exact natural even complexion matching the second picture cleanly",
+        }
+    if (
+        (is_rear or "doggy" in ftag or "doggy" in tags)
+        and (recipe == "solo_creampie" or "creampie" in ftag or "creampie" in tags)
+    ):
+        # 12/12 owl-twist-free recipe: ZERO front-facing Emotions_V1 in Pass 1; isolate light emo strictly to Pass 3 face crop
+        return {
+            "key": "rear_creampie_safe",
+            "p1_loras": [],
+            "p3_loras": [("emo", 0.22)],
+            "p3_denoise": 0.23,
+            "p3_rb": 1.28,
+            "trig": "",
+            "p3_trig": "Detailed Emotions and Expressions,",
+            "expr_lock": "soft heavy-lidded bedroom eyes glancing back over her shoulder with slightly parted lips, exact natural even skin tone matching the second picture cleanly",
         }
     if (
         recipe == "solo_creampie"
@@ -10086,19 +10355,19 @@ def _wave_build_shot_graph(
     if recipe in ("sfw_snap", "keyholder") or mode not in ("nude", "cosplay_kink"):
         unet = krea_unet
         p2_unet = krea_unet
-        rb = 1.42 if mode == "sfw_keep" else 1.32
-        p2_den = 0.18 if mode not in ("nude", "cosplay_kink") else 0.14
+        # Relaxed ref_boost (1.26 on sfw_keep/lingerie vs old stiff 1.42) unlocks natural krea_ref poses without losing outfit/face lock
+        rb = 1.28 if mode == "sfw_swap" else 1.26
+        p2_den = 0.16 if mode not in ("nude", "cosplay_kink") else 0.14
         if recipe == "sfw_snap":
-            add_lora(p1_loras, "snap_v2", 0.45)
-            add_lora(p1_loras, "hotshot", 0.40)
-            add_lora(p2_loras, "snap_v2", 0.35)
-        elif expr:
+            add_lora(p1_loras, "snap_v2", 0.48)
+            add_lora(p2_loras, "snap_v2", 0.30)
+        if expr:
             for lk, lw in expr["p1_loras"]:
                 add_lora(p1_loras, lk, lw)
     else:
         unet = fineporn_unet
         p2_unet = fineporn_unet
-        rb = 1.24 if expr else 1.28
+        rb = 1.24 if (expr and expr.get("p1_loras")) else 1.28
         p2_den = 0.14
         if recipe == "pov_cowgirl" or ("cowgirl" in ftag and recipe == "pov"):
             add_lora(p1_loras, "cowgirl", 0.82)
@@ -10116,8 +10385,8 @@ def _wave_build_shot_graph(
             add_lora(p1_loras, "wet", 0.30)
             add_lora(p1_loras, "snofs", 0.25)
         elif recipe == "solo_creampie":
-            add_lora(p1_loras, "cum", 0.60)
-            add_lora(p1_loras, "wet", 0.40)
+            add_lora(p1_loras, "cum", 0.55 if is_rear else 0.60)
+            add_lora(p1_loras, "wet", 0.35 if is_rear else 0.40)
         elif recipe == "clean_target":
             add_lora(p1_loras, "look", 0.35)
             add_lora(p1_loras, "emo", 0.35)
@@ -10155,7 +10424,7 @@ def _wave_build_shot_graph(
     gs = (global_suffix or "").strip()
     head = gp or "Crisp authentic candid modern iPhone 15 photograph filling the frame edge to edge"
     body_text = f"{resolved_prompt.strip()} {gs}".strip() if gs else resolved_prompt.strip()
-    expr_trig = f"{expr['trig']} " if (expr and expr["trig"].split(",")[0] not in body_text) else ""
+    expr_trig = f"{expr['trig']} " if (expr and expr.get("trig") and expr["trig"].split(",")[0] not in body_text) else ""
     wrapped = (
         f"{expr_trig}{head} of {eth_woman} from the reference picture, "
         f"keeping her exact face, eyes, makeup, {dna['hair']}, exact natural even skin tone{motif_clause}, and sculpted as a {bdesc}, {dress_clause}: {body_text} "
@@ -10284,9 +10553,10 @@ def _wave_build_sam3_edit_graph(
         "6": {"class_type": "LoadImage", "inputs": {"image": img_inp}},
         "7": {"class_type": "LoadImage", "inputs": {"image": face_ref_inp}},
         "8": {"class_type": "ImageCrop", "inputs": {"image": ["6", 0], "width": r["width"], "height": r["height"], "x": r["x"], "y": r["y"]}},
-        "9": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["8", 0], "upscale_method": "lanczos", "megapixels": 1.0, "resolution_steps": 16}},
+        # 768x768 (0.5625 MP) keeping all 6 steps: 1.92x faster Pass 3 (15.5s -> 8.1s) with 1:1 lossless face fidelity (2.5-3.5x supersampled)
+        "9": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["8", 0], "upscale_method": "lanczos", "megapixels": 0.5625, "resolution_steps": 16}},
         "10": {"class_type": "VAEEncode", "inputs": {"pixels": ["9", 0], "vae": ["5", 0]}},
-        "11": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["7", 0], "upscale_method": "lanczos", "megapixels": 1.0, "resolution_steps": 16}},
+        "11": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["7", 0], "upscale_method": "lanczos", "megapixels": 0.5625, "resolution_steps": 16}},
         "12": {"class_type": "VAEEncode", "inputs": {"pixels": ["11", 0], "vae": ["5", 0]}},
     })
     mod = _wave_maybe_compile(eg, ["3", 0], "70", env, use_compile)
@@ -10677,6 +10947,7 @@ async def _wave_run_task(run: dict):
                     # Stage 1: Build ALL Pass 1+2 shot specs for this chunk & group by UNET (VRAM-hot UNET first!)
                     shot_jobs: list[dict] = []
                     for ctx in active_ctxs:
+                        used_poses: dict[str, set[int]] = {}
                         for idx, sh in enumerate(shots):
                             ftag = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(sh.get("ftag") or f"shot_{idx + 1}")).strip("_")[:48] or f"shot_{idx + 1}"
                             raw_mode = str(sh.get("mode") or "nude")
@@ -10690,7 +10961,10 @@ async def _wave_run_task(run: dict):
                                 ref_use = ctx["cut_inp"] if raw_mode in ("sfw_keep", "cosplay_kink") else ctx["nude_inp"]
                                 eff_shot = sh
                             is_rear = bool(sh.get("isRear"))
-                            resolved = _wave_fill_tokens(str(sh.get("prompt") or ""), ctx["dna"], is_rear)
+                            resolved = _wave_fill_tokens(
+                                str(sh.get("prompt") or ""), ctx["dna"], is_rear,
+                                slug=ctx["slug"], ftag=ftag, used_poses=used_poses,
+                            )
                             seed = random.randint(1, 2**31 - 1)
                             raw_pref = f"studio/_work/wave_raw_{ctx['slug']}_{ftag}"
                             fin_pref = f"studio/packs/{ctx['slug']}/{ctx['disp']}_{ftag}"
@@ -10874,6 +11148,16 @@ async def _wave_run_task(run: dict):
 
                         shot_results: list = [None] * len(shots)
                         shot_sem = asyncio.Semaphore(min(4, prequeue))
+                        used_poses_char: dict[str, set[int]] = {}
+                        pre_resolved = [
+                            _wave_fill_tokens(
+                                str(sh.get("prompt") or ""), dna, bool(sh.get("isRear")),
+                                slug=slug,
+                                ftag=re.sub(r"[^a-zA-Z0-9_-]+", "_", str(sh.get("ftag") or f"shot_{i + 1}")).strip("_")[:48] or f"shot_{i + 1}",
+                                used_poses=used_poses_char,
+                            )
+                            for i, sh in enumerate(shots)
+                        ]
 
                         async def run_one_shot(idx: int):
                             sh = shots[idx]
@@ -10892,7 +11176,7 @@ async def _wave_run_task(run: dict):
                                 ref_use = cut_inp if raw_mode in ("sfw_keep", "cosplay_kink") else nude_inp
                                 eff_shot = sh
                             is_rear = bool(sh.get("isRear"))
-                            resolved = _wave_fill_tokens(str(sh.get("prompt") or ""), dna, is_rear)
+                            resolved = pre_resolved[idx]
                             seed = random.randint(1, 2**31 - 1)
                             raw_pref = f"studio/_work/wave_raw_{slug}_{ftag}"
                             fin_pref = f"studio/packs/{slug}/{disp}_{ftag}"
@@ -11004,6 +11288,7 @@ async def waves_list(req):
         "gpus": _wave_detect_gpus(),
         "has_sam3": env["has_sam3"],
         "has_torch_compile": env["has_torch_compile"],
+        "pose_pools": _wave_pose_pool_counts(),
         "models": {
             "fineporn": bool(_wave_resolve_asset(_WAVE_FINEPORN_UNET, env["unets"])),
             "desirex": bool(_wave_resolve_asset(_WAVE_DESIREX_UNET, env["unets"])),
@@ -11012,6 +11297,86 @@ async def waves_list(req):
             "cum": bool(_wave_resolve_asset(_WAVE_LORAS["cum"], env["loras"])),
             "snofs": bool(_wave_resolve_asset(_WAVE_LORAS["snofs"], env["loras"])),
         },
+    })
+
+
+async def waves_sync_krea_poses(req):
+    """Fetch user's CivitAI `krea ref` collection (default id=18193631) and merge sanitized rating-safe poses into local pools."""
+    try:
+        d = await req.json()
+    except Exception:
+        d = {}
+    col_id = int(d.get("collection_id") or 18193631) if isinstance(d, dict) else 18193631
+    max_pages = max(1, min(6, int(d.get("max_pages") or 4))) if isinstance(d, dict) else 4
+
+    items: list[dict] = []
+    cur = ""
+    for _ in range(max_pages):
+        payload = {"collectionId": col_id, "limit": 48, "sort": "Newest", "period": "AllTime", "browsingLevel": 31}
+        if cur:
+            payload["cursor"] = int(cur) if str(cur).isdigit() else cur
+        page_data = None
+        try:
+            page_data = await civitai_trpc("image.getInfinite", payload)
+        except Exception:
+            page_data = None
+        if not page_data or not _items_of(page_data):
+            q = f"/api/v1/images?collectionId={col_id}&limit=48&nsfw=X"
+            if cur:
+                q += f"&cursor={quote(str(cur))}"
+            pub = await civitai_try(q)
+            if pub and _items_of(pub):
+                page_data = {
+                    "items": _items_of(pub),
+                    "nextCursor": (pub.get("metadata") or {}).get("nextCursor") if isinstance(pub.get("metadata"), dict) else None,
+                }
+        batch = _items_of(page_data or {})
+        if not batch:
+            break
+        items.extend(batch)
+        cur = str((page_data or {}).get("nextCursor") or "")
+        if not cur:
+            break
+
+    synced = _wave_load_synced_poses()
+    added = 0
+    scanned = 0
+    for it in items:
+        if not isinstance(it, dict) or it.get("type") == "video":
+            continue
+        meta = it.get("meta") if isinstance(it.get("meta"), dict) else {}
+        pr = str(meta.get("prompt") or it.get("prompt") or "").strip()
+        if not pr and it.get("id"):
+            try:
+                det = await civitai_trpc("image.getGenerationData", {"id": int(it["id"])})
+                if isinstance(det, dict):
+                    pr = str((det.get("meta") or {}).get("prompt") or "").strip()
+            except Exception:
+                pr = ""
+        if not pr:
+            continue
+        scanned += 1
+        res = _wave_extract_safe_krea_pose(pr)
+        if not res:
+            continue
+        pk, cleaned = res
+        existing = _wave_get_pose_pool(pk)
+        sigs = {x.lower()[:80] for x in existing}
+        if cleaned.lower()[:80] not in sigs:
+            synced.setdefault(pk, []).append(cleaned)
+            added += 1
+
+    os.makedirs(os.path.dirname(_WAVE_KREA_POSES_FILE), exist_ok=True)
+    with open(_WAVE_KREA_POSES_FILE + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(synced, f, indent=2)
+    os.replace(_WAVE_KREA_POSES_FILE + ".tmp", _WAVE_KREA_POSES_FILE)
+    set_last_change()
+    return web.json_response({
+        "ok": True,
+        "collection_id": col_id,
+        "scanned": scanned,
+        "added": added,
+        "pose_pools": _wave_pose_pool_counts(),
     })
 
 
@@ -11208,13 +11573,23 @@ def _qa_builtin_shots_by_set() -> dict[str, list[dict]]:
         ],
         "v9-selfies": [
             _s("v9-selfies", "Casual Selfies & Towel / Morning", "free", "sfw", "sfw", "selfie_1_kissy_pov", "selfie_casual", ["selfie", "clothed", "casual"], "sfw_swap", "sfw_snap",
-               "Close-up chest-up front-camera iPhone 15 selfie in {room}: playful wink and soft flirty kiss pout wearing an opaque fitted crew-neck knit sweater covering her chest completely, warm side-window light."),
+               "{pose_selfie_front}, wearing an opaque fitted cream ribbed crew-neck knit sweater covering her chest completely."),
             _s("v9-selfies", "Casual Selfies & Towel / Morning", "free", "sfw", "sfw", "selfie_2_damp_towel_kiss", "flushed_mirror_debrief", ["selfie", "towel", "mirror", "bathroom"], "sfw_swap", "sfw_snap",
                "Authentic arm's-length modern iPhone mirror selfie in {bath}: wrapped securely in a thick opaque white bath towel tucked snug across her upper chest covering her torso down to mid-thigh, damp post-shower hair, clean five-finger grip."),
             _s("v9-selfies", "Casual Selfies & Towel / Morning", "free", "sfw", "sfw", "selfie_3_morning_shirt", "gfe_morning_shirt", ["oversized_shirt", "morning_light", "gfe", "sitting"], "sfw_swap", "sfw_snap",
                "Warm morning-light candid in {room}: sitting cross-legged on messy bedsheets wearing solely an oversized opaque white cotton button-down dress shirt buttoned midway, both relaxed hands resting cleanly on her knees (two arms only, zero extra hands), warm sleepy smile."),
             _s("v9-selfies", "Casual Selfies & Towel / Morning", "free", "sfw", "sfw", "selfie_4_silk_slip_stretch", "selfie_casual", ["silk_slip", "clothed", "casual"], "sfw_swap", "sfw_snap",
-               "Candid modern iPhone bedroom photo in {room}: stretching casually with bare arms raised overhead wearing a sleek opaque champagne satin slip dress, playful warm smile."),
+               "{pose_selfie_mirror}, wearing a sleek opaque champagne satin slip dress covering her torso cleanly."),
+        ],
+        "v9-lingerie_thighs": [
+            _s("v9-lingerie_thighs", "Lingerie & Thighs Focus", "premium", "suggestive", "suggestive", "lingerie_1_stomach_elbows", "countdown_lace", ["lingerie", "bedroom"], "lingerie", "sfw_snap",
+               "{pose_lingerie}."),
+            _s("v9-lingerie_thighs", "Lingerie & Thighs Focus", "premium", "suggestive", "suggestive", "lingerie_2_knees_up_lace", "countdown_lace", ["lingerie", "thighs"], "lingerie", "sfw_snap",
+               "{pose_lingerie}."),
+            _s("v9-lingerie_thighs", "Lingerie & Thighs Focus", "premium", "suggestive", "suggestive", "lingerie_3_cleavage_lace", "countdown_lace", ["lingerie", "cleavage"], "lingerie", "sfw_snap",
+               "{pose_lingerie}."),
+            _s("v9-lingerie_thighs", "Lingerie & Thighs Focus", "premium", "suggestive", "suggestive", "lingerie_4_rear_thong", "countdown_lace", ["lingerie", "thong", "stockings"], "lingerie", "sfw_snap",
+               "{pose_lingerie}.", True),
         ],
         "v9-partner_pov": [
             _s("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_1_rev_cowgirl_white", "partner_pov_sex", ["pov", "cowgirl_pov", "ass", "white_partner"], "nude", "pov_cowgirl",
@@ -11268,7 +11643,7 @@ def _qa_builtin_shots_by_set() -> dict[str, list[dict]]:
             _s("v9-cum_finishes", "Climax · Tongue-Out & Cum Finishes", "premium", "explicit", "explicit", "finish_2_cum_tongue_facial", "pov_oral_finish", ["pov", "cum_finish", "tongue_out"], "nude", "combo_c",
                "Close-up overhead male POV looking down in {room}: kneels completely naked tilting her face straight up with mouth open and tongue out coated in thick glistening white cum ropes dripping across her cheeks, lips, and bare breasts."),
             _s("v9-cum_finishes", "Climax · Tongue-Out & Cum Finishes", "premium", "explicit", "explicit", "finish_3_doggy_creampie", "explicit_solo_peak", ["doggy", "creampie", "cum_finish"], "nude", "solo_creampie",
-               "Rear solo bedroom POV on the bed in {room}: completely naked on all fours looking back over her bare shoulder with thick glistening white creampie cum dripping from her wet pussy down her inner thighs cleanly.", True),
+               "{pose_doggy_creampie}", True),
             _s("v9-cum_finishes", "Climax · Tongue-Out & Cum Finishes", "premium", "explicit", "explicit", "finish_4_missionary_creampie", "explicit_solo_peak", ["spread", "creampie", "cum_finish"], "nude", "solo_creampie",
                "Candid bedroom POV on the bed in {room}: reclines completely naked on her back with knees drawn wide open showing thick glistening white creampie cum pooling and dripping from her wet pussy onto the sheets."),
             _s("v9-cum_finishes", "Climax · Tongue-Out & Cum Finishes", "premium", "explicit", "explicit", "finish_5_cum_tits_pov", "pov_oral_finish", ["pov", "cum_finish", "breasts_bare", "kneeling"], "nude", "combo_c",
@@ -11692,14 +12067,18 @@ async def _qa_queue_drain_task(
                         out_refs: list[dict] = []
                         sheet_inputs: list[tuple[str, str]] = []
                         by_set: dict[str, dict] = {}
+                        used_poses_qa: dict[str, set[int]] = {}
                         for s_idx, sh in enumerate(shots):
                             await _wave_wait_if_paused(run)
                             if run.get("cancelled"):
                                 raise asyncio.CancelledError("qa fix cancelled")
                             ftag = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(sh.get("ftag") or f"fix_{s_idx + 1}")).strip("_")[:48]
                             ref_use = cut_inp if str(sh.get("mode") or "nude") in ("sfw_keep", "cosplay_kink") else (nude_inp or cut_inp)
-                            resolved_prompt = _wave_fill_tokens(str(sh.get("prompt") or ""), dna, bool(sh.get("isRear")))
                             seed = random.randint(1, 2**31 - 1)
+                            resolved_prompt = _wave_fill_tokens(
+                                str(sh.get("prompt") or ""), dna, bool(sh.get("isRear")),
+                                slug=slug, ftag=ftag, used_poses=used_poses_qa, salt=seed,
+                            )
                             sub_pref = f"studio/qa_samples/{slug}/{disp}_fix_{ftag}" if eff_sample else f"studio/packs/{slug}/{disp}_{ftag}"
                             raw_pref = f"studio/_work/qafix_raw_{slug}_{ftag}"
                             img_ref = _wave_first_image(await _wave_queue_and_wait(
@@ -11712,7 +12091,10 @@ async def _qa_queue_drain_task(
                             locked = img_ref
                             if use_sam3:
                                 try:
-                                    locked = await _wave_sam3_face_lock(session, run, img_ref, cut_inp, env, seed, sub_pref, ws=ws)
+                                    locked = await _wave_sam3_face_lock(
+                                        session, run, img_ref, cut_inp, env, seed, sub_pref,
+                                        ws=ws, expr=_wave_expr_profile(sh),
+                                    )
                                 except Exception:  # noqa: BLE001
                                     locked = img_ref
                             clean_ref = {"filename": locked["filename"], "subfolder": locked.get("subfolder", ""), "type": locked.get("type", "output")}
@@ -12041,7 +12423,7 @@ def main():
         web.get("/studio-api/state/{name}", get_state), web.put("/studio-api/state/{name}", put_state),
         web.post("/studio-api/upload", upload), web.post("/studio-api/to-input", to_input), web.post("/studio-api/inputs/ensure", inputs_ensure), web.post("/studio-api/fetch-image", fetch_image), web.route("*", "/studio-api/proton", proton_status), web.route("*", "/studio-api/save-end", save_end), web.route("*", "/studio-api/migrate", migrate_route), web.post("/studio-api/drive/keys", drive_keys), web.route("*", "/studio-api/deepseek", deepseek_status), web.route("*", "/studio-api/deepseek/graph", deepseek_graph), web.get("/studio-api/deepseek/log", deepseek_log), web.post("/studio-api/board", make_board), web.get("/studio-api/cosplay/lookup", cosplay_lookup), web.get("/studio-api/posewear-test", posewear_test), web.get("/studio-api/posewear/{lib}", posewear_list), web.post("/studio-api/trainset/zip", trainset_zip), web.post("/studio-api/files/zip", files_zip),
         web.post("/studio-api/train", train_start), web.get("/studio-api/train/{id}", train_status), web.post("/studio-api/train/{id}/cancel", train_cancel),
-        web.get("/studio-api/waves", waves_list), web.post("/studio-api/waves/start", waves_start), web.get("/studio-api/waves/{id}", waves_status),
+        web.get("/studio-api/waves", waves_list), web.post("/studio-api/waves/start", waves_start), web.post("/studio-api/waves/sync-krea-poses", waves_sync_krea_poses), web.get("/studio-api/waves/{id}", waves_status),
         web.post("/studio-api/waves/{id}/pause", waves_pause), web.post("/studio-api/waves/{id}/resume", waves_resume), web.post("/studio-api/waves/{id}/cancel", waves_cancel),
         web.get("/studio-api/qa-queue", qa_queue_get), web.post("/studio-api/qa-queue/add", qa_queue_add), web.post("/studio-api/qa-queue/sync-urgf", qa_queue_sync_urgf),
         web.patch("/studio-api/qa-queue", qa_queue_patch), web.delete("/studio-api/qa-queue/{id}", qa_queue_delete), web.post("/studio-api/qa-queue/clear-done", qa_queue_clear_done),

@@ -170,6 +170,7 @@ export interface WaveEnvInfo {
   gpus: number;
   has_sam3: boolean;
   has_torch_compile?: boolean;
+  pose_pools?: Record<string, number>;
   models: {
     fineporn: boolean;
     desirex: boolean;
@@ -190,6 +191,11 @@ export const WAVE_PLACEHOLDERS: { token: string; label: string; hint: string }[]
   { token: "{motifs}", label: "{motifs}", hint: "3-Layer Leitmotif keep_always anchors (horns, wings, ears, hairpins, pushed-up glasses, choker)" },
   { token: "{costume_kink}", label: "{costume_kink}", hint: "Cosplay-On Kink description (dress hiked up / unzipped while keeping signature accessories)" },
   { token: "{ethnicity}", label: "{ethnicity}", hint: "Character's canonical ethnicity / complexion anchor" },
+  { token: "{pose_cosplay_selfie}", label: "{pose_cosplay_selfie}", hint: "Rotates per-char across curated krea ref cosplay mirror/front/bed selfies (zero repeats)" },
+  { token: "{pose_selfie_mirror}", label: "{pose_selfie_mirror}", hint: "Rotates per-char across curated krea ref SFW mirror selfie poses" },
+  { token: "{pose_selfie_front}", label: "{pose_selfie_front}", hint: "Rotates per-char across curated krea ref SFW front-cam & bed selfie poses" },
+  { token: "{pose_lingerie}", label: "{pose_lingerie}", hint: "Rotates per-char across 14+ curated krea ref lingerie & stockings poses (zero repeats)" },
+  { token: "{pose_doggy_creampie}", label: "{pose_doggy_creampie}", hint: "Rotates Option A (Direct Rear-Back) & Option B (Side 3/4) owl-twist-free doggy creampie" },
   { token: "{name}", label: "{name}", hint: "Character's site display name" },
 ];
 
@@ -204,7 +210,7 @@ export const WAVE_MODES: { value: WaveMode; label: string }[] = [
 export const WAVE_RECIPES: { value: WaveRecipe; label: string }[] = [
   { value: "auto", label: "Auto (by mode)" },
   { value: "nude_solo", label: "Nude Solo (FinePorn + Nude)" },
-  { value: "sfw_snap", label: "SFW / Lingerie (Krea2 + SnapV2/HotShot)" },
+  { value: "sfw_snap", label: "SFW / Lingerie (Krea2 + SnapV2 + Emotions)" },
   { value: "pov", label: "2-Person POV (FinePorn + Snofs)" },
   { value: "pov_cowgirl", label: "Cowgirl (FinePorn + Cowgirl LoRA)" },
   { value: "pov_doggy", label: "Rear Doggy (FinePorn + Snofs + PAWG2.2)" },
@@ -279,24 +285,24 @@ export const BUILTIN_WAVES: WavePreset[] = [
         "Solo rear bedroom POV on the bed in {room}: she gets completely naked on all fours face-down ass-up with back deeply arched and thighs parted inviting the viewer from behind, glancing back over her shoulder with needy eyes framing her flat waist and lifted curved glutes cleanly.", true),
       mk("v9-boobs_ass_doggy", "Bare Boobs & Solo Doggy", "premium", "explicit", "explicit", "boobs_4_kneeling_boobs", "joi_wait_gaze", ["boobs", "kneeling"], "nude", "nude_solo",
         "Kneeling topless candid on her bed in {room}: completely naked kneeling upright cradling her bare natural breasts softly with relaxed bare palms, {attitude}."),
-      // 3. v9-lingerie_thighs (4)
+      // 3. v9-lingerie_thighs (4 — zero-repeat rotation across 14+ curated krea ref lingerie poses)
       mk("v9-lingerie_thighs", "Lingerie & Thighs Focus", "premium", "suggestive", "suggestive", "lingerie_1_stomach_elbows", "countdown_lace", ["lingerie", "bedroom"], "lingerie", "sfw_snap",
-        "Candid bedroom photo in {room}: she reclines on her bed propped casually on her bare elbows looking straight into the camera with {attitude}, wearing solely {lingerie} directly on bare skin."),
+        "{pose_lingerie}."),
       mk("v9-lingerie_thighs", "Lingerie & Thighs Focus", "premium", "suggestive", "suggestive", "lingerie_2_knees_up_lace", "countdown_lace", ["lingerie", "thighs"], "lingerie", "sfw_snap",
-        "Candid bedroom photo in {room}: seated poised on the edge of her bed with one knee drawn up and bare hand resting on her thigh, wearing solely {lingerie} directly on bare skin, {attitude}."),
+        "{pose_lingerie}."),
       mk("v9-lingerie_thighs", "Lingerie & Thighs Focus", "premium", "suggestive", "suggestive", "lingerie_3_cleavage_lace", "countdown_lace", ["lingerie", "cleavage"], "lingerie", "sfw_snap",
-        "Upfront cleavage tease candid in {room}: she leans lightly forward toward the lens resting her bare fingertips lightly along the delicate lined opaque neckline of her {lingerie} (full cup coverage) worn directly against her bare collarbone and shoulders, playful smirk."),
+        "{pose_lingerie}."),
       mk("v9-lingerie_thighs", "Lingerie & Thighs Focus", "premium", "suggestive", "suggestive", "lingerie_4_rear_thong", "countdown_lace", ["lingerie", "thong", "stockings"], "lingerie", "sfw_snap",
-        "Rear three-quarter bedroom candid in {room}: standing beside her bed glancing back over her bare shoulder wearing solely {lingerie} with cheeky thong and garter straps directly on bare skin, framing her narrow waist and lifted sculpted lower glute curve.", true),
-      // 4. v9-selfies (4 — opaque crew-neck on #1 prevents SFW nipple slips!)
+        "{pose_lingerie}.", true),
+      // 4. v9-selfies (4 — opaque crew-neck + rotating krea ref front-cam/mirror selfie pools!)
       mk("v9-selfies", "Casual Selfies & Towel / Morning", "free", "sfw", "sfw", "selfie_1_kissy_pov", "selfie_casual", ["selfie", "kiss"], "sfw_swap", "sfw_snap",
-        "Close-up chest-up front-camera iPhone 15 selfie taken casually with one hand off to the side in {room} (camera slightly above eye level, asymmetric off-center framing): head tilted playfully 15 degrees to one side, ONE eye playfully winking closed and the other eye sparkling warmly at the lens, soft relaxed lips gently pursed blowing a cute flirty kiss, wearing an opaque fitted cream ribbed crew-neck knit sweater covering her chest completely, warm golden side-window light across her face and hair."),
+        "{pose_selfie_front}, wearing an opaque fitted cream ribbed crew-neck knit sweater covering her chest completely."),
       mk("v9-selfies", "Casual Selfies & Towel / Morning", "free", "sfw", "sfw", "selfie_2_damp_towel_kiss", "flushed_mirror_debrief", ["selfie", "towel", "shower"], "sfw_swap", "sfw_snap",
         "Authentic arm's-length front-camera modern iPhone selfie in {bath}: leaning lightly toward the lens blowing a cute kiss, wrapped securely in a thick opaque white bath towel tucked high and snug across her upper chest covering her whole torso down to mid-thigh with slightly damp post-shower hair and glowing clean skin."),
       mk("v9-selfies", "Casual Selfies & Towel / Morning", "free", "sfw", "sfw", "selfie_3_morning_shirt", "gfe_morning_shirt", ["selfie", "morning_light", "gfe"], "sfw_swap", "sfw_snap",
         "Wide-awake warm morning-light candid in {room}: sitting cross-legged on messy bedsheets in soft morning window daylight wearing solely an oversized opaque white cotton button-down dress shirt buttoned midway cleanly covering her chest, messy bedhead and warm sleepy smile."),
       mk("v9-selfies", "Casual Selfies & Towel / Morning", "free", "sfw", "sfw", "selfie_4_silk_slip_stretch", "selfie_casual", ["selfie", "silk_slip"], "sfw_swap", "sfw_snap",
-        "Candid modern iPhone bedroom photo in {room}: stretching casually with both bare arms raised gracefully above her head, eyes locked playfully on the camera, wearing a sleek opaque champagne satin silk slip dress resting lightly on bare shoulders."),
+        "{pose_selfie_mirror}, wearing a sleek opaque champagne satin silk slip dress covering her torso cleanly."),
       // 5. v9-strip_game (4 progressive stages)
       mk("v9-strip_game", "4-Stage Cosplay Strip Game", "premium", "explicit", "sfw", "strip_1_outfit_tease", "cosplay_unzipped", ["strip_stage_1", "clothed"], "sfw_keep", "sfw_snap",
         "Strip Game Stage 1 in {room}: standing beside her bed fully clothed in her exact iconic outfit from the reference picture, bare fingertips hooked playfully at the hem or collar giving a teasing dare smirk straight into the lens."),
@@ -379,7 +385,7 @@ export const BUILTIN_WAVES: WavePreset[] = [
       mk("v9-cum_finishes", "Climax · Tongue-Out & Cum Finishes", "premium", "explicit", "explicit", "finish_2_cum_tongue_facial", "pov_oral_finish", ["pov", "cum_finish", "tongue_out"], "nude", "combo_c",
         "Detailed Emotions and Expressions, Close-up overhead male POV looking down in {room}: she kneels completely naked on the messy bedsheets tilting her face straight up with mouth opened wide and glossy tongue sticking out coated in thick glistening white cum ropes dripping across her cheeks, lips, nose, chin, and bare breasts, eyes fluttering half-closed in blissful ecstasy, natural even skin tone."),
       mk("v9-cum_finishes", "Climax · Tongue-Out & Cum Finishes", "premium", "explicit", "explicit", "finish_3_doggy_creampie", "explicit_solo_peak", ["doggy", "creampie", "cum_finish"], "nude", "solo_creampie",
-        "Detailed Emotions and Expressions, Rear solo bedroom POV on the bed in {room}: she gets completely naked on all fours face-down ass-up with back deeply arched, thick glistening white creampie cum dripping out of her wet pussy down her inner thighs cleanly, head tilted slightly back over her bare shoulder lost in peaceful physical bliss — eyes softly closed, mouth parted open in a quiet breathless moan showing a glimpse of upper teeth, natural even skin tone.", true),
+        "{pose_doggy_creampie}", true),
       mk("v9-cum_finishes", "Climax · Tongue-Out & Cum Finishes", "premium", "explicit", "explicit", "finish_4_missionary_creampie", "explicit_solo_peak", ["spread", "creampie", "cum_finish"], "nude", "solo_creampie",
         "Detailed Emotions and Expressions, Candid bedroom POV on the bed in {room}: she reclines completely naked on her back with knees drawn wide open showing thick glistening white creampie cum pooling and dripping out of her bare wet pussy onto the rumpled sheets, bare fingers resting softly near her hips, head tilted back into the pillows lost in pure afterglow bliss — eyes softly closed, mouth parted open in a quiet breathless moan showing a glimpse of upper teeth, natural even skin tone."),
       mk("v9-cum_finishes", "Climax · Tongue-Out & Cum Finishes", "premium", "explicit", "explicit", "finish_5_cuckold_white", "cuckold_pov_glance", ["cuckold_pov", "pov", "cum_finish", "white_partner"], "nude", "combo_c",
@@ -414,7 +420,7 @@ export const BUILTIN_WAVES: WavePreset[] = [
       mk("v9-cosplay_strip", "Cosplay Motif & Half-On Kink", "premium", "explicit", "explicit", "bench_3_costume_kink_explicit", "cosplay_explicit_finale", ["solo", "cosplay", "breasts_bare", "pussy"], "cosplay_kink", "nude_solo",
         "Detailed Emotions and Expressions, LookDaal, Intimate candid bedroom POV in {room}: perched back on her messy bed with knees spread wide, wearing {costume_kink} so her iconic outfit stays unmistakably visible while her bare natural breasts and glistening wet pussy are fully exposed, bare hands lightly parting her clothes with sultry direct bedroom eye contact, natural even skin tone."),
       mk("v9-cosplay_strip", "Cosplay Motif & Half-On Kink", "premium", "explicit", "sfw", "bench_4_world_selfie", "cosplay_unzipped", ["solo", "cosplay", "selfie", "clothed"], "sfw_keep", "sfw_snap",
-        "Casual arm's-length front-camera modern iPhone 15 selfie in {room}: wearing her exact iconic cosplay outfit from the reference picture with {motifs} clearly visible, warm authentic expression and relaxed eye contact straight into the lens, natural unretouched skin."),
+        "{pose_cosplay_selfie}."),
     ],
   },
   {
@@ -769,6 +775,11 @@ export function resolveShotPreview(
     body_front: dna.bodyDescFront,
     hair: dna.hair,
     attitude: dna.attitude,
+    pose_cosplay_selfie: "[rotating krea ref cosplay selfie pose (10+ pool)]",
+    pose_selfie_mirror: "[rotating krea ref mirror selfie pose (12+ pool)]",
+    pose_selfie_front: "[rotating krea ref front-cam selfie pose (12+ pool)]",
+    pose_lingerie: "[rotating krea ref lingerie pose (14+ pool)]",
+    pose_doggy_creampie: "[rotating Option A rear-back / Option B side 3/4 doggy creampie]",
     name: dna.name,
   };
   const resolved = shot.prompt.replace(/\{([a-z_]+)\}/g, (m, k) => rep[k] ?? m);
@@ -785,15 +796,15 @@ export function resolveShotPreview(
           ? "Clothed Cutout"
           : "Motif-Locked Nude Cutout";
   const loras: string[] = ["Identity Edit V2 @1.0"];
-  if (recipe === "sfw_snap") loras.push("SnapV2 @0.45", "HotShot @0.40");
+  if (recipe === "sfw_snap") loras.push("SnapV2 @0.48", "Emotions @0.25");
   else if (recipe === "pov_cowgirl") loras.push("Cowgirl @0.82", "NSFW Helper @0.35", "Wet @0.25");
   else if (recipe === "pov" || recipe === "pov_doggy") loras.push(`Snofs @${shot.isRear ? "0.42" : "0.36"}`, "Nude @0.30");
   else if (recipe === "pov_cum") loras.push("Snofs @0.36", "Cum @0.55", "Wet @0.35");
-  else if (recipe === "combo_c") loras.push("Cum @0.72", "Wet @0.45", "Snofs @0.35", "Look @0.30");
-  else if (recipe === "solo_creampie") loras.push("Cum @0.60", "Wet @0.40", "Nude @0.30");
-  else if (recipe === "clean_target") loras.push("Look @0.35", "Emotions @0.30", "Nude @0.30");
-  else if (recipe === "cuck_clean") loras.push("Snofs @0.35", "Nude @0.30");
-  else if (recipe === "nude_solo") loras.push("Nude @0.35");
+  else if (recipe === "combo_c") loras.push("Cum @0.65", "Wet @0.30", "Snofs @0.25");
+  else if (recipe === "solo_creampie") loras.push(shot.isRear ? "Cum @0.55" : "Cum @0.60", shot.isRear ? "Wet @0.35" : "Wet @0.40");
+  else if (recipe === "clean_target") loras.push("Look @0.35", "Emotions @0.35");
+  else if (recipe === "cuck_clean") loras.push("Snofs @0.38");
+  else if (recipe === "nude_solo") loras.push("Nude @0.30");
   if (shot.isRear && dna.pawgWeight > 0) loras.push(`PAWGK2.2 @${dna.pawgWeight} (rear-only)`);
   const head = globalPrefix.trim() || "Crisp authentic candid modern iPhone 15 photograph filling the frame edge to edge";
   return { dna, unet, refCutout, loras, prompt: `${head} … ${body}` };
@@ -964,6 +975,16 @@ export const runQaQueueNow = (opts?: {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(opts ?? {}),
+    },
+  );
+
+export const syncKreaRefPoses = (collectionId = 18193631) =>
+  apiJson<{ ok: boolean; collection_id: number; scanned: number; added: number; pose_pools: Record<string, number> }>(
+    "/studio-api/waves/sync-krea-poses",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ collection_id: collectionId }),
     },
   );
 
