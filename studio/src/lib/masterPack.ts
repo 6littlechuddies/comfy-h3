@@ -346,12 +346,12 @@ export const MASTER_PACKS: MasterPackSpec[] = [
     refBoost: 1.38,
     nudeFraming: true,
     loras: [[LORA_SNOFS, 0.68], [LORA_NUDE, 0.30], [LORA_PHONE, 0.35]],
-    shotRoles: ["partner_pov_oral", "partner_pov_sex", "partner_pov_sex", "partner_pov_sex"],
-    seedTags: ["pov", "oral_pov"],
-    hint: "Premium · Explicit · 4 direct 1M1F boyfriend-POV positions (oral upward gaze, missionary eye contact, cowgirl riding, rear doggy)",
+    shotRoles: ["partner_pov_sex", "partner_pov_sex", "partner_pov_sex", "partner_pov_sex"],
+    seedTags: ["pov", "cowgirl_pov", "missionary_pov", "doggy"],
+    hint: "Premium · Explicit · 4 direct 1M1F boyfriend-POV penetrative positions (reverse cowgirl, missionary eye contact, cowgirl riding, rear doggy)",
     promptSpec:
-      "partner_pov (4 DIRECT FIRST-PERSON MALE PARTNER POV explicit shots — ONLY TWO ADULTS IN FRAME, clean grounded anatomy where the male partner's thighs/hips/hands are clearly anchored at the lower edge so his erect penis belongs naturally to his body):\n" +
-      "- p1 (POV Oral): First-person downward male POV as she kneels completely naked between his spread thighs (his lower abdomen and thighs visible at bottom edge), lips wrapped tightly around his thick erect penis with one hand gripping the base while staring straight up through her lashes.\n" +
+      "partner_pov (4 DIRECT FIRST-PERSON MALE PARTNER POV explicit penetrative shots — ONLY TWO ADULTS IN FRAME, clean grounded anatomy where the male partner's thighs/hips/hands are clearly anchored at the lower edge so his erect penis belongs naturally to his body):\n" +
+      "- p1 (POV Reverse Cowgirl): Low first-person POV lying back looking upward as she squats completely naked facing away straddling his hips (his thighs and hands gripping her bare hips anchored at bottom edge), arching her back and glancing over her bare shoulder at the lens as his erect penis penetrates upward into her wet pussy.\n" +
       "- p2 (POV Missionary): First-person high diagonal missionary POV looking down as she lies completely naked on her back on the bed with knees bent wide around his waist (his forearms and hips visible in lower foreground), explicit vaginal penetration as she locks intense heavy-lidded eyes up at the camera.\n" +
       "- p3 (POV Cowgirl): Low first-person POV lying back looking upward as she sits completely naked straddling his hips (his bare stomach and thighs anchored at bottom edge), leaning forward with palms braced on his chest riding his erect penis inserted deep inside her wet pussy.\n" +
       "- p4 (POV Rear Doggy): First-person POV kneeling directly behind her hips on the bed (his hands firmly gripping her bare waist and hips in foreground), she is completely naked on all fours with her back deeply arched as his erect penis thrusts deep inside her from behind while she glances back over her shoulder mid-moan.",
@@ -367,14 +367,14 @@ export const MASTER_PACKS: MasterPackSpec[] = [
     refBoost: 1.38,
     nudeFraming: true,
     loras: [[LORA_SNOFS, 0.68], [LORA_NUDE, 0.30], [LORA_PHONE, 0.35]],
-    shotRoles: ["pov_oral_finish", "pov_oral_finish", "partner_pov_sex", "pov_oral_finish"],
+    shotRoles: ["pov_oral_finish", "pov_oral_finish", "pov_oral_finish", "pov_oral_finish"],
     seedTags: ["pov", "oral_pov", "titjob_pov", "cum_finish"],
-    hint: "Premium · Explicit · 4 high-converting 1M1F POV expansion shots (deepthroat gaze, titjob/paizuri, bent-over counter/reverse cowgirl, kneeling facial/creampie finish)",
+    hint: "Premium · Explicit · 4 high-converting 1M1F POV oral & finish shots (deepthroat gaze, titjob/paizuri, tongue-out oral tease, kneeling facial finish)",
     promptSpec:
-      "pov_oral_finish (4 DIRECT FIRST-PERSON 1M1F POV EXPANSION explicit shots distilled from top CivitAI POV demand — ONLY TWO ADULTS IN FRAME, male lower body anchored cleanly at lower edge so her face and anatomy stay 100% locked):\n" +
+      "pov_oral_finish (4 DIRECT FIRST-PERSON 1M1F POV ORAL & FINISH explicit shots distilled from top CivitAI POV demand — ONLY TWO ADULTS IN FRAME, male lower body anchored cleanly at lower edge so her face and anatomy stay 100% locked):\n" +
       "- pf1 (POV Deepthroat): Close downward first-person male POV as she kneels completely naked between his spread thighs (his lower abdomen and thighs anchored at bottom edge), taking his thick erect penis deep into her mouth with glossy wet lips and one hand gripping the base while staring straight up through her lashes.\n" +
       "- pf2 (POV Titjob / Paizuri): Downward first-person male POV from a seated angle (his thighs and hips visible at bottom edge), she kneels completely naked pressing her bare natural breasts tightly together around his thick erect penis gliding between her cleavage with parted glossy lips just below the tip, locking sultry eyes up into the lens.\n" +
-      "- pf3 (POV Bent Over Counter / Reverse Cowgirl): First-person male POV from behind (his bare hands gripping her hips at bottom foreground), she bends completely naked braced with palms flat on her bathroom vanity counter or bed edge with spine deeply arched as his erect penis thrusts deep inside her from behind while she turns her face sideways glancing back mid-moan.\n" +
+      "- pf3 (POV Tongue-Out Oral Target): Close downward first-person male POV as she kneels completely naked upright between his thighs holding his erect shaft lightly at the base with one bare hand, tilting her face straight up with mouth opened wide and glossy tongue extended waiting eagerly for his finish with needy eye contact.\n" +
       "- pf4 (POV Kneeling Facial / Finish Aftermath): Close candid downward first-person male POV as she kneels naked on the bedroom rug looking straight up at the camera with parted glossy lips, flushed cheeks, and light pearly cum streaks across her lower cheek, lips, and upper chest in warm candid bedroom lamp light.",
   },
   {

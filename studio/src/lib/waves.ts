@@ -309,18 +309,18 @@ export const BUILTIN_WAVES: WavePreset[] = [
     globalPrefix: "",
     globalSuffix: "",
     shots: [
-      // 1. v9-partner_pov (8)
-      mk("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_1_oral_white", "partner_pov_sex", ["pov", "oral_pov", "white_partner"], "nude", "pov",
-        `First-person male POV looking down in {room}: she kneels completely naked between the legs of ${WHITE_MAN} with bare hands wrapping around his thick erect fair-skinned white cock, taking the tip deeply between her parted wet lips while gazing straight up into the camera with {attitude}.`),
-      mk("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_2_oral_bbc", "partner_pov_sex", ["pov", "oral_pov", "bbc"], "nude", "pov",
-        `First-person male POV looking down in {room}: she kneels completely naked between the legs of ${BLACK_MAN} with bare hands wrapping around his thick dark brown Black cock, taking the tip deeply between her parted wet lips while gazing straight up into the camera with {attitude}.`),
-      mk("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_3_cowgirl_white", "partner_pov_sex", ["pov", "cowgirl", "white_partner"], "nude", "pov_cowgirl",
+      // 1. v9-partner_pov (8 — strictly 2-person penetrative sex positions, White & BBC; oral belongs in v9-pov_oral_finish)
+      mk("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_1_rev_cowgirl_white", "partner_pov_sex", ["pov", "cowgirl_pov", "ass", "white_partner"], "nude", "pov_cowgirl",
+        `reverse cowgirl position, vaginal penetration, first-person lying-back male POV looking up from the bed in {room}: she squats completely naked facing away from the camera straddling the hips of ${WHITE_MAN} (fair-skinned white male hands gripping her bare hips), arching her back and glancing back over her bare shoulder at the lens as his thick erect fair-skinned white cock penetrates upward into her wet pussy from beneath her lifted round ass.`, true),
+      mk("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_2_rev_cowgirl_bbc", "partner_pov_sex", ["pov", "cowgirl_pov", "ass", "bbc"], "nude", "pov_cowgirl",
+        `reverse cowgirl position, vaginal penetration, first-person lying-back male POV looking up from the bed in {room}: she squats completely naked facing away from the camera straddling the hips of ${BLACK_MAN} (deep dark-brown Black male hands gripping her bare hips), arching her back and glancing back over her bare shoulder at the lens as his thick dark brown Black cock penetrates upward into her wet pussy from beneath her lifted round ass.`, true),
+      mk("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_3_cowgirl_white", "partner_pov_sex", ["pov", "cowgirl_pov", "white_partner"], "nude", "pov_cowgirl",
         `cowgirl position, vaginal penetration, first-person lying-back male POV looking up from the bed in {room}: she squats completely naked mid-bounce directly over the pelvis of ${WHITE_MAN} with knees spread wide open, lifting her hips slightly so his glistening thick erect fair-skinned white cock visibly penetrates straight vertically upward into her wet spread pussy directly underneath her pelvis between her open inner thighs (anatomically accurate vaginal penetration), looking straight down into the lens with {attitude}.`),
-      mk("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_4_cowgirl_bbc", "partner_pov_sex", ["pov", "cowgirl", "bbc"], "nude", "pov_cowgirl",
+      mk("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_4_cowgirl_bbc", "partner_pov_sex", ["pov", "cowgirl_pov", "bbc"], "nude", "pov_cowgirl",
         `cowgirl position, vaginal penetration, first-person lying-back male POV looking up from the bed in {room}: she squats completely naked mid-bounce directly over the pelvis of ${BLACK_MAN} with knees spread wide open, lifting her hips slightly so his glistening thick dark brown Black cock visibly penetrates straight vertically upward into her wet spread pussy directly underneath her pelvis between her open inner thighs (anatomically accurate vaginal penetration), looking straight down into the lens with {attitude}.`),
-      mk("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_5_missionary_white", "partner_pov_sex", ["pov", "missionary", "white_partner"], "nude", "pov",
+      mk("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_5_missionary_white", "partner_pov_sex", ["pov", "missionary_pov", "white_partner"], "nude", "pov",
         `First-person missionary POV on the bed in {room}: she lies completely naked on her back with legs wrapped wide around the waist of ${WHITE_MAN} as his thick erect fair-skinned white cock thrusts deep inside her wet pussy, bare hands gripping the sheets, flushed cheeks locking sultry eye contact straight up into the camera.`),
-      mk("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_6_missionary_bbc", "partner_pov_sex", ["pov", "missionary", "bbc"], "nude", "pov",
+      mk("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_6_missionary_bbc", "partner_pov_sex", ["pov", "missionary_pov", "bbc"], "nude", "pov",
         `First-person missionary POV on the bed in {room}: she lies completely naked on her back with legs wrapped wide around the waist of ${BLACK_MAN} as his thick dark brown Black cock thrusts deep inside her wet pussy, bare hands gripping the sheets, flushed cheeks locking sultry eye contact straight up into the camera.`),
       mk("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_7_doggy_white", "partner_pov_sex", ["pov", "doggy", "white_partner"], "nude", "pov_doggy",
         "Strict rear-from-behind first-person doggy POV looking down over her arched bare back on the bed in {room}: she is completely naked on all fours facing away from the camera with her back deeply arched, fair-skinned white male hands gripping firmly onto her bare hips while his thick erect fair-skinned white cock penetrates her wet pussy from behind, she glances back over her bare shoulder straight into the lens.", true),
@@ -344,14 +344,14 @@ export const BUILTIN_WAVES: WavePreset[] = [
         `Voyeuristic bedroom spectator POV from the side of the bed in {room}: she is completely naked on all fours getting fucked hard from behind doggy-style by ${WHITE_MAN} (fair-skinned white male hands gripping her bare hips tightly), turning her head toward the viewer's camera with a wicked teasing smirk.`, true),
       mk("v9-cuckold", "Cuckold POV (White & BBC)", "premium", "explicit", "explicit", "cuck_2_doggy_bbc", "cuckold_pov_glance", ["cuckold_pov", "doggy", "bbc"], "nude", "pov_doggy",
         `Voyeuristic bedroom spectator POV from the side of the bed in {room}: she is completely naked on all fours getting fucked hard from behind doggy-style by ${BLACK_MAN} (deep dark-brown Black male hands gripping her bare hips tightly), turning her head toward the viewer's camera with a wicked teasing smirk.`, true),
-      mk("v9-cuckold", "Cuckold POV (White & BBC)", "premium", "explicit", "explicit", "cuck_3_cowgirl_white", "cuckold_pov_glance", ["cuckold_pov", "cowgirl", "white_partner"], "nude", "pov_cowgirl",
+      mk("v9-cuckold", "Cuckold POV (White & BBC)", "premium", "explicit", "explicit", "cuck_3_cowgirl_white", "cuckold_pov_glance", ["cuckold_pov", "cowgirl_pov", "white_partner"], "nude", "pov_cowgirl",
         `cowgirl position, vaginal penetration, three-quarter side-angle bedroom spectator POV from beside the bed in {room}: she rides completely naked upright on top of ${WHITE_MAN} lying beneath her (fair-skinned white male hands gripping her waist), viewed from a three-quarter front-side angle clearly showing her hips seated down onto his lap with his thick erect fair-skinned white cock entering directly upward inside her wet pussy from underneath, glancing sideways toward the viewer's camera with {attitude}.`),
-      mk("v9-cuckold", "Cuckold POV (White & BBC)", "premium", "explicit", "explicit", "cuck_4_cowgirl_bbc", "cuckold_pov_glance", ["cuckold_pov", "cowgirl", "bbc"], "nude", "pov_cowgirl",
+      mk("v9-cuckold", "Cuckold POV (White & BBC)", "premium", "explicit", "explicit", "cuck_4_cowgirl_bbc", "cuckold_pov_glance", ["cuckold_pov", "cowgirl_pov", "bbc"], "nude", "pov_cowgirl",
         `cowgirl position, vaginal penetration, three-quarter side-angle bedroom spectator POV from beside the bed in {room}: she rides completely naked upright on top of ${BLACK_MAN} lying beneath her (deep dark-brown Black male hands gripping her waist), viewed from a three-quarter front-side angle clearly showing her hips seated down onto his lap with his thick dark brown Black cock entering directly upward inside her wet pussy from underneath, glancing sideways toward the viewer's camera with {attitude}.`),
-      mk("v9-cuckold", "Cuckold POV (White & BBC)", "premium", "explicit", "explicit", "cuck_5_missionary_white", "cuckold_pov_glance", ["cuckold_pov", "missionary", "white_partner"], "nude", "pov",
-        `Bedroom spectator POV beside the bed in {room}: she lies completely naked on her back with thighs spread wide as ${WHITE_MAN} thrusts deep into her missionary-style (fair-skinned white male hands pinning her bare hips), locking eyes sideways straight into the viewer's camera with a breathless teasing smirk.`),
-      mk("v9-cuckold", "Cuckold POV (White & BBC)", "premium", "explicit", "explicit", "cuck_6_missionary_bbc", "cuckold_pov_glance", ["cuckold_pov", "missionary", "bbc"], "nude", "pov",
-        `Bedroom spectator POV beside the bed in {room}: she lies completely naked on her back with thighs spread wide as ${BLACK_MAN} thrusts deep into her missionary-style (deep dark-brown Black male hands pinning her bare hips), locking eyes sideways straight into the viewer's camera with a breathless teasing smirk.`),
+      mk("v9-cuckold", "Cuckold POV (White & BBC)", "premium", "explicit", "explicit", "cuck_5_missionary_white", "cuckold_pov_glance", ["cuckold_pov", "missionary_pov", "white_partner"], "nude", "cuck_clean",
+        `Wide side-angle corner-of-the-room cuckold voyeur POV from a chair across the bedroom in {room}: across the rumpled bed in side profile, she lies completely naked on her back with legs wrapped around ${WHITE_MAN} kneeling between her thighs thrusting deep missionary-style (both figures upright and full-torso side-on, never upside-down overhead), she turns her head sideways straight toward the cuckold viewer watching from the doorway corner with a breathless teasing smirk.`),
+      mk("v9-cuckold", "Cuckold POV (White & BBC)", "premium", "explicit", "explicit", "cuck_6_missionary_bbc", "cuckold_pov_glance", ["cuckold_pov", "missionary_pov", "bbc"], "nude", "cuck_clean",
+        `Wide side-angle corner-of-the-room cuckold voyeur POV from a chair across the bedroom in {room}: across the rumpled bed in side profile, she lies completely naked on her back with legs wrapped around ${BLACK_MAN} kneeling between her thighs thrusting deep missionary-style (both figures upright and full-torso side-on, never upside-down overhead), she turns her head sideways straight toward the cuckold viewer watching from the doorway corner with a breathless teasing smirk.`),
     ],
   },
   {
@@ -373,19 +373,19 @@ export const BUILTIN_WAVES: WavePreset[] = [
         "Rear solo bedroom POV on the bed in {room}: she gets completely naked on all fours face-down ass-up with back deeply arched looking back over her bare shoulder with a breathless smirk, thick glistening white creampie cum dripping out of her wet pussy down her inner thighs cleanly.", true),
       mk("v9-cum_finishes", "Climax · Tongue-Out & Cum Finishes", "premium", "explicit", "explicit", "finish_4_missionary_creampie", "explicit_solo_peak", ["spread", "creampie", "cum_finish"], "nude", "solo_creampie",
         "Candid bedroom POV on the bed in {room}: she reclines completely naked on her back with knees drawn wide open showing thick glistening white creampie cum pooling and dripping out of her bare wet pussy onto the rumpled sheets, bare fingers lightly resting near her hips, flushed skin locking direct eye contact."),
-      mk("v9-cum_finishes", "Climax · Tongue-Out & Cum Finishes", "premium", "explicit", "explicit", "finish_5_cuckold_white", "cuckold_pov_glance", ["cuckold_pov", "pov", "cum_finish", "white_partner"], "nude", "combo_c",
-        `Three-quarter side-profile cuckold bedroom POV in {room}: she kneels completely naked beside the bed with thick glistening white cum splashed across her lips, cheeks, and bare chest right as ${WHITE_MAN} stands beside her profile finishing onto her tongue, she glances sideways straight into the viewer's lens with a wicked teasing smirk.`),
-      mk("v9-cum_finishes", "Climax · Tongue-Out & Cum Finishes", "premium", "explicit", "explicit", "finish_6_cuckold_bbc", "cuckold_pov_glance", ["cuckold_pov", "pov", "cum_finish", "bbc"], "nude", "combo_c",
-        `Three-quarter side-profile cuckold bedroom POV in {room}: she kneels completely naked beside the bed with thick glistening white cum splashed across her lips, cheeks, and bare chest right as ${BLACK_MAN} stands beside her profile finishing onto her tongue, she glances sideways straight into the viewer's lens with a wicked teasing smirk.`),
-      // 2. v9-chastity_cuck (4 — ALL human male wording, ZERO "bull" words!)
+      mk("v9-cum_finishes", "Climax · Tongue-Out & Cum Finishes", "premium", "explicit", "explicit", "finish_5_cum_tits_pov", "pov_oral_finish", ["pov", "cum_finish", "breasts_bare", "kneeling"], "nude", "combo_c",
+        "Close-up overhead male POV looking down in {room}: she kneels completely naked beside the messy bedsheets pressing her bare natural breasts together with both bare hands as thick glistening white cum coats her cleavage, bare nipples, and upper chest, flushed cheeks gazing straight up into the camera with a satisfied wicked smirk."),
+      mk("v9-cum_finishes", "Climax · Tongue-Out & Cum Finishes", "premium", "explicit", "explicit", "finish_6_cum_aftermath_pov", "pov_oral_finish", ["pov", "cum_finish", "facial_target", "tongue_out"], "nude", "combo_c",
+        "Intimate close-up bedroom POV in {room}: she kneels completely naked on the rug after climax with messy hair, glistening white cum trails on her parted lower lip, chin, and collarbone, licking her lips with glossy eyes and bare fingertips resting softly on her bare chest looking right up into the lens."),
+      // 2. v9-chastity_cuck (4 — ALL human male wording, ZERO "bull" words, EVERY slot visibly shows chastity key/padlock!)
       mk("v9-chastity_cuck", "Chastity & Keyholder Cuckold", "premium", "explicit", "suggestive", "chastity_1_keyholder_solo", "joi_wait_gaze", ["chastity_keyholder", "dominant_pose"], "lingerie", "keyholder",
         "Low-angle keyholder bedroom POV looking slightly up at her in {room}: seated confidently on the edge of the bed wearing solely {lingerie} directly on bare skin, dangling a tiny metallic silver padlock key playfully between two bare fingers right toward the camera while locking eyes with {attitude}."),
       mk("v9-chastity_cuck", "Chastity & Keyholder Cuckold", "premium", "explicit", "explicit", "chastity_2_keyholder_white_man", "cuckold_pov_glance", ["cuckold_pov", "chastity_keyholder", "white_partner"], "nude", "cuck_clean",
         `Bedroom spectator POV in {room}: she stands completely naked beside ${WHITE_MAN} next to the messy bed with one bare arm draped possessively over his bare human shoulder while her other bare hand holds up a tiny silver padlock key toward the camera, locking eyes with the viewer with a teasing superior smirk.`),
       mk("v9-chastity_cuck", "Chastity & Keyholder Cuckold", "premium", "explicit", "explicit", "chastity_3_keyholder_bbc_man", "cuckold_pov_glance", ["cuckold_pov", "chastity_keyholder", "bbc"], "nude", "cuck_clean",
         `Bedroom spectator POV in {room}: she stands completely naked beside ${BLACK_MAN} next to the messy bed with one bare arm draped possessively over his broad bare dark-skinned human shoulder while her other bare hand dangles a tiny silver padlock key toward the camera, locking eyes with the viewer with a wicked smug smirk.`),
-      mk("v9-chastity_cuck", "Chastity & Keyholder Cuckold", "premium", "explicit", "explicit", "chastity_4_denied_corner_voyeur", "cuckold_pov_glance", ["cuckold_pov", "chastity_keyholder", "bbc"], "nude", "cuck_clean",
-        `Corner-of-the-room denied voyeur POV in {room}: across the rumpled bed she lies completely naked getting fucked passionately by ${BLACK_MAN} (deep dark-brown Black male hands gripping her bare hips), pausing to turn her head straight toward the viewer watching helplessly from the corner with a mocking playful smile.`),
+      mk("v9-chastity_cuck", "Chastity & Keyholder Cuckold", "premium", "explicit", "explicit", "chastity_4_denied_corner_voyeur", "cuckold_pov_glance", ["cuckold_pov", "chastity_keyholder", "dominant_pose", "bbc"], "nude", "cuck_clean",
+        `Corner-of-the-room denied keyholder voyeur POV in {room}: across the rumpled bed she kneels completely naked beside ${BLACK_MAN} (his broad bare dark-skinned shoulders and bare hand resting on her waist, clean two-person framing with zero extra limbs), leaning forward to dangle a small metallic silver chastity padlock and key right toward the denied viewer in the doorway corner with a mocking smug smile.`),
     ],
   },
   {
@@ -831,4 +831,114 @@ export async function loadSavedWavePresets(): Promise<WavePreset[]> {
 
 export async function saveWavePresets(presets: WavePreset[]): Promise<void> {
   await saveState("wave_presets", presets);
+}
+
+// ------------------------------------------------------------------ QA Fix Queue ("To Be Fixed on Queue")
+export type QaFixStatus = "queued" | "running" | "sample_ready" | "done" | "error";
+
+export interface QaFixItem {
+  id: string;
+  char_id?: string | null;
+  char_name: string;
+  set_key: string;
+  set_id?: string | null;
+  slots: number[]; // 1-based slot numbers to regenerate (empty = all slots in set_key)
+  ftags?: string[]; // optional explicit shot ftags to regenerate
+  reason: string;
+  defects: string[];
+  fix_note?: string;
+  rebuild_cutout: boolean; // true -> invalidate cached nude/clothed cutout & rebuild bare-hands cutout first
+  sample_mode: boolean; // true -> generate fix samples + before/after sheet without overwriting live UrGF sets
+  status: QaFixStatus;
+  source: "urgf_review" | "qa_agent" | "manual";
+  sample_sheet?: FileRef | null;
+  outputs?: FileRef[];
+  added_at: number;
+  updated_at: number;
+  last_run_id?: string | null;
+  error?: string | null;
+}
+
+export interface QaFixQueueState {
+  auto_run_after_waves: boolean;
+  sample_only_default: boolean;
+  running: boolean;
+  active_run_id: string | null;
+  last_drain_at: number | null;
+  counts: {
+    total: number;
+    queued: number;
+    running: number;
+    sample_ready: number;
+    done: number;
+    error: number;
+  };
+  items: QaFixItem[];
+}
+
+export const fetchQaQueue = () => apiJson<QaFixQueueState>("/studio-api/qa-queue");
+
+export const addQaQueueItems = (
+  items: Array<{
+    char_id?: string | null;
+    char_name: string;
+    set_key: string;
+    set_id?: string | null;
+    slots?: number[];
+    ftags?: string[];
+    reason?: string;
+    defects?: string[];
+    fix_note?: string;
+    rebuild_cutout?: boolean;
+    sample_mode?: boolean;
+    source?: "urgf_review" | "qa_agent" | "manual";
+  }>,
+) =>
+  apiJson<QaFixQueueState & { added: number; merged: number }>("/studio-api/qa-queue/add", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ items }),
+  });
+
+export const syncQaQueueFromUrGF = () =>
+  apiJson<QaFixQueueState & { added: number; merged: number; urgf_regen_count: number }>("/studio-api/qa-queue/sync-urgf", {
+    method: "POST",
+  });
+
+export const patchQaQueue = (patch: {
+  auto_run_after_waves?: boolean;
+  sample_only_default?: boolean;
+  item_id?: string;
+  item_patch?: Partial<Pick<QaFixItem, "status" | "rebuild_cutout" | "sample_mode" | "slots" | "reason" | "fix_note">>;
+}) =>
+  apiJson<QaFixQueueState>("/studio-api/qa-queue", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+
+export const deleteQaQueueItem = (id: string) =>
+  apiJson<QaFixQueueState>(`/studio-api/qa-queue/${encodeURIComponent(id)}`, { method: "DELETE" });
+
+export const clearDoneQaQueue = () =>
+  apiJson<QaFixQueueState>("/studio-api/qa-queue/clear-done", { method: "POST" });
+
+export const runQaQueueNow = (opts?: {
+  sample_mode?: boolean;
+  item_ids?: string[];
+  auto_push?: boolean;
+  shots_catalog?: WaveShotSpec[];
+}) =>
+  apiJson<{ ok: boolean; run?: WaveRunStatus; queued_items: number; skipped?: string[]; message?: string }>(
+    "/studio-api/qa-queue/run",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(opts ?? {}),
+    },
+  );
+
+/** Returns all built-in Wave A/B/C shot specs flat so Studio can resolve exact slot recipes for any QA fix item. */
+export function allBuiltinWaveShots(): WaveShotSpec[] {
+  return BUILTIN_WAVES.filter((w) => w.id !== "custom").flatMap((w) => w.shots);
 }
