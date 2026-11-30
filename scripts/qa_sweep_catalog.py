@@ -42,6 +42,8 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
+QA_SCHEMA_VERSION = "v2"
+
 MEGA_SHEET_PROMPT = """You are a strict adult-media Visual QA Auditor for an 18+ studio catalog (all characters 21+ fictional adults).
 The attached Mega-Contact Sheet shows ONE character's canonical [REF] portrait in tile 0 (cyan border), followed by up to 15 numbered candidate photos [T1..TN] belonging to that SAME character.
 Inspect EVERY tile [T1..TN] against [REF], its labeled setKey folder, and anatomy/photo realism.
@@ -55,23 +57,34 @@ Return ONLY valid JSON with no markdown commentary:
       "verdict": "PASS | BORDERLINE | FAIL",
       "score": 1,
       "face_match": "exact | good | drift | stranger",
+      "animate_ready": true,
       "defects": ["exact snake_case codes or empty []"],
       "recommended_rating": "sfw | suggestive | explicit",
-      "recommended_tags": ["4-8 canonical snake_case tags"],
-      "visual_summary": "one crisp factual 12-25 word sentence (no euphemisms, no hallucinations)",
+      "recommended_tags": ["6-12 canonical snake_case tags from taxonomy below"],
+      "visual_summary": "strict 5-part factual sentence (15-30 words): [outfit/nudity] · [pose & angle] · [solo OR white/Black male partner + action] · [room/lighting] · [expression/eye contact]",
       "fix_note": "short fix note if BORDERLINE or FAIL else empty string"
     }
   ]
 }
 
-STRICT ANTI-HALLUCINATION RULES:
+CANONICAL 105-TAG TAXONOMY (pick ONLY exact tags that match pixels):
+- Participant (REQUIRED - pick 1): solo, partnered, threesome_cuck
+- Partner ethnicity (REQUIRED when male visible): bbc, white_partner
+- Clothing/Continuity: clothed, casual, lingerie, black_lingerie, red_lingerie, white_lingerie, pink_lingerie, lace, satin, bikini, topless, nude, sheer, stockings, cosplay, dress, skirt, oversized_shirt, towel, silk_slip, heels, choker, athleisure
+- Anatomy: face, cleavage, breasts_bare, nipples, ass, thighs, pussy, feet
+- Poses & Actions: selfie, mirror, doggy, bent_over, spread, fingering, dildo, vibrator, cuckold_pov, sitting, lying_down, standing, skirt_lift, shirt_lift, panties_aside, kneeling, dominant_pose, pov, oral_pov, deepthroat, handjob, missionary_pov, cowgirl_pov, reverse_cowgirl, titjob_pov, facial_target, tongue_out, creampie, cum_finish, cum_face, cum_mouth, cum_chest, cum_ass, pussy_closeup, ass_closeup, looking_back, eye_contact, chastity_keyholder, strip_stage_1, strip_stage_2, strip_stage_3, strip_stage_4, flash_photo, flushed
+- Expression/Vibe (pick 1-2): sweet_gfe, playful_tease, smug_dominant, submissive_bliss, eyes_closed_moan, lip_bite
+- Setting/Lighting (pick 1-2): bedroom, bathroom, shower, couch, outdoors, studio, car, restaurant_bar, hotel, hallway, fitting_room, stairwell, luxury, wine_champagne, morning_light, night_dim, warm_lamp, daylight, gfe
+
+STRICT ANTI-HALLUCINATION & QUALITY RULES:
 - NEVER tag breasts_bare/nipples on rear doggy shots unless bare breasts are visibly in frame.
-- Upright front-facing riding is cowgirl_pov (NEVER doggy). Kneeling looking up is kneeling + pov (NEVER lying_down).
+- Upright front-facing riding is cowgirl_pov; facing away while riding is reverse_cowgirl (NEVER doggy). Kneeling looking up is kneeling + pov (NEVER lying_down).
 - NEVER tag leaked white/black arm gloves or sleeves as stockings (flag defect white_gloves instead!).
 - NEVER call a human partner's penis a dildo or vibrator; distinguish clear/realistic dildo vs wand vibrator.
-- ALWAYS tag bbc (Black/dark-skinned man) or white_partner (fair-skinned man) whenever a male partner is visible.
+- ALWAYS tag specific cum placement when visible: cum_face, cum_mouth, cum_chest, cum_ass, creampie, facial_target, cum_finish.
+- animate_ready = true ONLY when score >= 8, face_match is exact/good, zero hand/limb artifacts, and clean framing suitable for MiniMax H3 video animation.
 - Flag extra_limbs, phantom_body_parts, mangled_hands, anatomy_melt, genital_artifact, animal_artifact, white_gloves, sfw_nipple_slip, wrong_theme, wrong_ears_or_prop, outfit_hallucination, garbled_text, face_drift.
-- Verify folder match: v9-selfies/intro-images MUST have zero bare nipples; v9-chastity_cuck MUST show key/padlock/chastity; v9-cum_finishes MUST show cum/tongue/creampie; v9-partner_pov = 2-person penetrative sex; v9-pov_oral_finish = blowjob/titjob/oral finish; v9-cuckold = 3-person/spectator cuckold POV.
+- Verify folder match: v9-selfies/intro-images MUST have zero bare nipples; v9-chastity_cuck MUST show key/padlock/chastity or denied voyeur framing; v9-cum_finishes MUST show cum/tongue/creampie; v9-partner_pov = 2-person penetrative sex; v9-pov_oral_finish = blowjob/titjob/oral finish; v9-cuckold = 3-person/spectator cuckold POV.
 """
 
 
@@ -82,7 +95,16 @@ def _http_json(url: str, headers: dict[str, str], payload: dict | None = None, m
         return json.loads(resp.read().decode("utf-8"))
 
 
-def pull_catalog(site: str, key: str, status: str, skip_legacy: bool, only_untagged: bool, set_key: str, out_manifest: Path) -> list[dict]:
+def pull_catalog(
+    site: str,
+    key: str,
+    status: str,
+    skip_legacy: bool,
+    only_untagged: bool,
+    only_missing_qa: str,
+    set_key: str,
+    out_manifest: Path,
+) -> list[dict]:
     base = site.rstrip("/")
     if not base.endswith("/api/factory"):
         base = f"{base}/api/factory"
@@ -100,6 +122,8 @@ def pull_catalog(site: str, key: str, status: str, skip_legacy: bool, only_untag
             qs["skip_legacy"] = "1"
         if only_untagged:
             qs["only_untagged"] = "1"
+        if only_missing_qa:
+            qs["only_missing_qa_version"] = only_missing_qa
         if set_key:
             qs["set_key"] = set_key
         url = f"{base}/qa-export?{urllib.parse.urlencode(qs)}"
@@ -201,6 +225,7 @@ def build_mega_sheets(sets: list[dict], url_to_local: dict[str, str], sheet_dir:
                 if not lp:
                     continue
                 h = dhash64(Path(lp))
+                d_hash_hex = f"{h:016x}" if h is not None else None
                 dup_of = None
                 if h is not None:
                     for prev_h, prev_mid in seen_hashes:
@@ -215,10 +240,12 @@ def build_mega_sheets(sets: list[dict], url_to_local: dict[str, str], sheet_dir:
                     "character_name": cname,
                     "index": it["index"],
                     "media_id": it["media_id"],
+                    "studio_slot_id": it.get("studio_slot_id") or None,
                     "rating": it["rating"],
                     "tags": it.get("tags") or [],
                     "visual_summary": it.get("visual_summary") or "",
                     "local_path": lp,
+                    "d_hash": d_hash_hex,
                     "dup_of": dup_of,
                 })
 
@@ -343,6 +370,7 @@ def aggregate_and_export(records: list[dict], work_dir: Path) -> tuple[list[dict
     """Produce (1) UrGF qa-apply batches, (2) Studio QA Fix Queue items, (3) Tier-2 suspect escalations."""
     by_set: dict[str, dict] = {}
     suspects: list[dict] = []
+    animate_heroes: list[dict] = []
     char_taint: dict[str, set[str]] = defaultdict(set)
     char_defect_counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     CUTOUT_DEFECT_CODES = {"white_gloves", "black_gloves", "outfit_hallucination", "dusty_ref"}
@@ -378,23 +406,48 @@ def aggregate_and_export(records: list[dict], work_dir: Path) -> tuple[list[dict
                 "status": m.get("status", "draft"),
                 "items": [],
                 "bad_slots": [],
+                "bad_ftags": [],
                 "defects": set(),
                 "notes": [],
             })
             is_fail = verdict == "FAIL" or score <= 4
+            qa_status = "fail" if is_fail else ("pass" if verdict == "PASS" and score >= 7 else "borderline")
+            animate_ready = bool(tv.get("animate_ready")) and qa_status == "pass" and score >= 8 and not defects
             if is_fail:
                 srec["bad_slots"].append(m["index"])
+                if m.get("studio_slot_id"):
+                    srec["bad_ftags"].append(str(m["studio_slot_id"]))
                 srec["defects"].update(defects)
                 if tv.get("fix_note"):
                     srec["notes"].append(f"#{m['index']}: {tv['fix_note']}")
-            srec["items"].append({
+            item_payload = {
                 "media_id": m["media_id"],
                 "tags": tv.get("recommended_tags") or [],
                 "visual_summary": tv.get("visual_summary") or "",
                 "rating": tv.get("recommended_rating"),
+                "qa_score": max(1, min(10, score)),
+                "qa_status": qa_status,
+                "qa_version": QA_SCHEMA_VERSION,
+                **({"d_hash": m["d_hash"]} if m.get("d_hash") else {}),
+                "animate_ready": animate_ready,
+                **({"studio_slot_id": m["studio_slot_id"]} if m.get("studio_slot_id") else {}),
                 "regen_flagged": is_fail,
                 **({"regen_note": str(tv.get("fix_note") or ", ".join(defects))[:280]} if is_fail else {}),
-            })
+            }
+            srec["items"].append(item_payload)
+            if animate_ready:
+                animate_heroes.append({
+                    "character_name": cname,
+                    "set_id": m["set_id"],
+                    "set_key": m["set_key"],
+                    "media_id": m["media_id"],
+                    "index": m["index"],
+                    "studio_slot_id": m.get("studio_slot_id"),
+                    "qa_score": score,
+                    "tags": tv.get("recommended_tags") or [],
+                    "visual_summary": tv.get("visual_summary") or "",
+                    "local_path": m.get("local_path"),
+                })
 
     apply_updates: list[dict] = []
     studio_items: list[dict] = []
@@ -414,6 +467,7 @@ def aggregate_and_export(records: list[dict], work_dir: Path) -> tuple[list[dict
                 "set_key": srec["set_key"],
                 "set_id": srec["set_id"],
                 "slots": sorted(set(srec["bad_slots"])),
+                "ftags": list(dict.fromkeys(srec["bad_ftags"])),
                 "defects": all_def,
                 "reason": " | ".join(srec["notes"])[:390] or f"Tier-1 QA failed slots #{srec['bad_slots']}",
                 "fix_note": "; ".join(srec["notes"])[:380],
@@ -422,10 +476,12 @@ def aggregate_and_export(records: list[dict], work_dir: Path) -> tuple[list[dict
                 "source": "qa_agent",
             })
 
+    animate_heroes.sort(key=lambda x: (-int(x.get("qa_score") or 0), str(x.get("character_name") or "")))
     (work_dir / "tier2_suspects.json").write_text(json.dumps({"count": len(suspects), "suspects": suspects}, indent=2), encoding="utf-8")
-    (work_dir / "urgf_apply_payload.json").write_text(json.dumps({"updates": apply_updates}, indent=2), encoding="utf-8")
+    (work_dir / "urgf_apply_payload.json").write_text(json.dumps({"qa_version": QA_SCHEMA_VERSION, "updates": apply_updates}, indent=2), encoding="utf-8")
     (work_dir / "studio_qa_queue_seed.json").write_text(json.dumps({"items": studio_items}, indent=2), encoding="utf-8")
-    print(f"[aggregate] {len(apply_updates)} sets ready for qa-apply | {len(studio_items)} sets queued for Studio Fix Queue | {len(suspects)} Tier-2 suspects", flush=True)
+    (work_dir / "animate_ready_heroes.json").write_text(json.dumps({"count": len(animate_heroes), "heroes": animate_heroes}, indent=2), encoding="utf-8")
+    print(f"[aggregate] {len(apply_updates)} sets ready for qa-apply | {len(studio_items)} sets queued for Studio Fix Queue | {len(suspects)} Tier-2 suspects | {len(animate_heroes)} animate-ready heroes", flush=True)
     return apply_updates, studio_items, suspects
 
 
@@ -463,6 +519,7 @@ def main() -> int:
     ap.add_argument("--set-key", default="", help="Optional single setKey filter (e.g. v9-cuckold)")
     ap.add_argument("--skip-legacy", action="store_true", help="Skip legacy timestamped free-*/premium-* sets")
     ap.add_argument("--only-untagged", action="store_true", help="Only pull sets with untagged images")
+    ap.add_argument("--only-missing-qa", default="", help="Only pull sets missing this qa_version (e.g. v2)")
     ap.add_argument("--work-dir", default="./qa_sweep", help="Local resumable checkpoint & sheet directory")
     ap.add_argument("--vlm-url", default="", help="OpenAI-compatible VLM endpoint (OpenRouter, Gemini, or self-hosted vLLM)")
     ap.add_argument("--vlm-key", default="", help="VLM API key (blank for local vLLM)")
@@ -480,7 +537,7 @@ def main() -> int:
         sets = json.loads(manifest_p.read_text(encoding="utf-8")).get("sets") or []
         print(f"[resume] Loaded {len(sets)} sets from {manifest_p}", flush=True)
     else:
-        sets = pull_catalog(args.site, args.key, args.status, args.skip_legacy, args.only_untagged, args.set_key, manifest_p)
+        sets = pull_catalog(args.site, args.key, args.status, args.skip_legacy, args.only_untagged, args.only_missing_qa, args.set_key, manifest_p)
 
     url_map = download_all_images(sets, work / "images")
     sheets = build_mega_sheets(sets, url_map, work / "mega_sheets")
