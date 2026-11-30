@@ -97,7 +97,7 @@ async def get_state(req):
 # when a machine happened to upload. A machine that restored an old copy uploads it with the old time, so it never wins.
 STAMP_FILE = os.path.join(STATE, "last_change.txt")
 WORK_STATE = {"characters", "scenes", "presets", "scene_presets", "lora_sets", "my_recipes", "settings", "styles", "loras", "models", "pose_blueprints",
-              "prefs", "edit_chats", "favorites", "inspo", "wordbank", "site_addr", "site_media", "speed", "plans", "chat_tests", "wave_presets"}
+              "prefs", "edit_chats", "favorites", "inspo", "wordbank", "site_addr", "site_media", "speed", "plans", "chat_tests", "wave_presets", "qa_fix_queue"}
 
 
 def last_change() -> float:
@@ -6848,7 +6848,7 @@ def _import_extras(z, refused_ids: set | None = None, tick=None, pictures: bool 
     if isinstance(sc, list) and sc:
         have = _state_json("scenes", []) or []
         got["scenes"] = _merge_list(have, sc); _state_write("scenes", have)
-    for name in ("presets", "scene_presets", "lora_sets", "my_recipes", "favorites", "styles", "plans", "wave_presets"):
+    for name in ("presets", "scene_presets", "lora_sets", "my_recipes", "favorites", "styles", "plans", "wave_presets", "qa_fix_queue"):
         d = rd(f"{name}.json") if f"{name}.json" in names else None
         if d is None: continue
         cur = _state_json(name)
@@ -9165,6 +9165,16 @@ def _wave_resolve_asset(want: str, installed: dict[str, str]) -> str | None:
     return None
 
 
+def _wave_sanitize_lore(text: str) -> str:
+    """Prevent literal image-model hallucinations from food-named pets in character lore (e.g. Beth's cat 'Pickle')."""
+    if not text:
+        return ""
+    out = re.sub(r"\b(?:with|and)\s+Pickle\b(?!\s+(?:the\s+)?cat)", "with her tabby cat", text, flags=re.I)
+    out = re.sub(r"\b(?:named|called)\s+Pickle\b", "tabby cat", out, flags=re.I)
+    out = re.sub(r"\bPickle\b(?=\s+(?:on|in|sleeping|curled|lounging|perched))", "her tabby cat", out, flags=re.I)
+    return out
+
+
 def _wave_classify_dna(c: dict, use_body_dna: bool = True, tier_override: str = "") -> dict:
     s = c.get("site") or {}
     nm = str(s.get("name") or c.get("name") or "").strip().lower()
@@ -9172,7 +9182,7 @@ def _wave_classify_dna(c: dict, use_body_dna: bool = True, tier_override: str = 
     src = str(c.get("source") or "").lower()
     tags_s = " ".join(str(t) for t in (s.get("tags") or []) if t).lower()
     pers = str(s.get("personality") or c.get("personality") or "").lower()
-    vibe_raw = str(c.get("_vibe") or "").strip()
+    vibe_raw = _wave_sanitize_lore(str(c.get("_vibe") or "").strip())
     if "_is_dom" in c and c["_is_dom"] is not None:
         is_dom = bool(c["_is_dom"])
     else:
@@ -9251,7 +9261,7 @@ def _wave_classify_dna(c: dict, use_body_dna: bool = True, tier_override: str = 
         lingerie = "delicate burgundy-and-black lined opaque lace lingerie with sheer thigh-high stockings"
 
     fx = s.get("facts") or {}
-    home = str(fx.get("home") or s.get("setting") or "").strip()
+    home = _wave_sanitize_lore(str(fx.get("home") or s.get("setting") or "").strip())
     blob = f"{home} {tags_s} {src} {vibe_raw}".lower()
     if vibe_raw and not re.search(r"palazzo|castle|manor|estate|crypt|cathedral|dojo|shrine|temple|penthouse|lab|ship|station", blob):
         room = f"{vibe_raw}, calm uncluttered background and warm natural ambient room light"
@@ -9295,7 +9305,7 @@ def _wave_fill_tokens(text: str, dna: dict, is_rear: bool = False) -> str:
         "attitude": dna["attitude"],
         "name": dna["name"],
     }
-    return re.sub(r"\{([a-z_]+)\}", lambda m: rep.get(m.group(1), m.group(0)), text or "")
+    return _wave_sanitize_lore(re.sub(r"\{([a-z_]+)\}", lambda m: rep.get(m.group(1), m.group(0)), text or ""))
 
 
 def _wave_to_input_local(ref: dict) -> str:
@@ -10698,6 +10708,8 @@ async def _wave_run_task(run: dict):
                 if opts.get("drive_backup", True) and _proton_on() and run["done_chars"] > 0:
                     _spawn(proton_sync(full=True, force=True))
                     _wave_log(run, "Triggered final Google Drive backup")
+                if run.get("wave_id") != "qa_fix_queue":
+                    _qa_maybe_auto_drain_after_wave(run)
     except asyncio.CancelledError:
         run["status"] = "cancelled"
         run["stage"] = "cancelled"
@@ -10897,6 +10909,737 @@ async def waves_cancel(req):
     return web.json_response(_wave_public(r))
 
 
+# ==============================================================================
+# QA FIX QUEUE ("To Be Fixed on Queue") — Auto-Drain After Waves + Sample Sheets
+# ==============================================================================
+_QA_QUEUE_LOCK: asyncio.Lock | None = None
+_QA_ACTIVE_RUN_ID: str | None = None
+_QA_WHITE_MAN = "an athletic fair-skinned white man (light fair skin on his thighs, hips, hands, forearms, and erect pale cock)"
+_QA_BLACK_MAN = "a muscular dark-skinned Black man (deep rich dark-brown skin on his thighs, hips, hands, forearms, and thick dark brown BBC cock)"
+
+
+def _qa_lock() -> asyncio.Lock:
+    global _QA_QUEUE_LOCK
+    if _QA_QUEUE_LOCK is None:
+        _QA_QUEUE_LOCK = asyncio.Lock()
+    return _QA_QUEUE_LOCK
+
+
+def _qa_builtin_shots_by_set() -> dict[str, list[dict]]:
+    """Canonical fixed Wave A/B/C + Intro shot catalog so headless post-wave auto-drain always uses fixed recipes."""
+    def _s(set_key, set_title, tier, set_rating, rating, ftag, shot_role, tags, mode, recipe, prompt, is_rear=False):
+        return {
+            "setKey": set_key, "setTitle": set_title, "tier": tier, "setRating": set_rating,
+            "rating": rating, "ftag": ftag, "shotRole": shot_role, "tags": tags,
+            "mode": mode, "recipe": recipe, "prompt": prompt, "isRear": is_rear,
+        }
+
+    return {
+        "intro-images": [
+            _s("intro-images", "Intro Images", "free", "sfw", "sfw", "intro_1_candid", "selfie_casual", ["clothed", "casual", "selfie"], "sfw_keep", "sfw_snap",
+               "Natural modern iPhone 15 upfront candid portrait in {room}: relaxed authentic expression in her exact signature outfit from the reference photo, warm daylight, clean natural hands and fingers, calm uncluttered background."),
+            _s("intro-images", "Intro Images", "free", "sfw", "sfw", "intro_2_selfie", "selfie_casual", ["clothed", "casual", "selfie"], "sfw_keep", "sfw_snap",
+               "Casual arm's-length front-camera modern iPhone 15 selfie in {room}: wearing her exact signature outfit from the reference photo, warm natural eye contact, relaxed pose, natural unretouched skin."),
+            _s("intro-images", "Intro Images", "free", "sfw", "sfw", "intro_3_mirror", "selfie_casual", ["clothed", "casual", "selfie", "mirror"], "sfw_keep", "sfw_snap",
+               "Casual full-waist bathroom or bedroom mirror selfie in {bath} holding a modern iPhone cleanly with relaxed natural five-finger grip, wearing her exact signature outfit from the reference photo, clean uncluttered mirror reflection."),
+            _s("intro-images", "Intro Images", "free", "sfw", "sfw", "intro_4_cozy", "selfie_casual", ["clothed", "casual", "sitting"], "sfw_keep", "sfw_snap",
+               "Relaxed three-quarter candid photo in {room}: seated comfortably in her exact signature outfit from the reference photo, natural warm indoor window light, relaxed visible five-finger hands, authentic grounded setting."),
+        ],
+        "v9-selfies": [
+            _s("v9-selfies", "Casual Selfies & Towel / Morning", "free", "sfw", "sfw", "selfie_1_kissy_pov", "selfie_casual", ["selfie", "clothed", "casual"], "sfw_swap", "sfw_snap",
+               "Close-up chest-up front-camera iPhone 15 selfie in {room}: playful wink and soft flirty kiss pout wearing an opaque slouchy ribbed off-the-shoulder knit sweater, warm side-window light."),
+            _s("v9-selfies", "Casual Selfies & Towel / Morning", "free", "sfw", "sfw", "selfie_2_damp_towel_kiss", "flushed_mirror_debrief", ["selfie", "towel", "mirror", "bathroom"], "sfw_swap", "sfw_snap",
+               "Authentic arm's-length modern iPhone mirror selfie in {bath}: wrapped securely in a thick opaque white bath towel tucked snug across her upper chest covering her torso down to mid-thigh, damp post-shower hair, clean five-finger grip."),
+            _s("v9-selfies", "Casual Selfies & Towel / Morning", "free", "sfw", "sfw", "selfie_3_morning_shirt", "gfe_morning_shirt", ["oversized_shirt", "morning_light", "gfe", "sitting"], "sfw_swap", "sfw_snap",
+               "Warm morning-light candid in {room}: sitting cross-legged on messy bedsheets wearing solely an oversized opaque white cotton button-down dress shirt buttoned midway, both relaxed hands resting cleanly on her knees (two arms only, zero extra hands), warm sleepy smile."),
+            _s("v9-selfies", "Casual Selfies & Towel / Morning", "free", "sfw", "sfw", "selfie_4_silk_slip_stretch", "selfie_casual", ["silk_slip", "clothed", "casual"], "sfw_swap", "sfw_snap",
+               "Candid modern iPhone bedroom photo in {room}: stretching casually with bare arms raised overhead wearing a sleek opaque champagne satin slip dress, playful warm smile."),
+        ],
+        "v9-partner_pov": [
+            _s("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_1_rev_cowgirl_white", "partner_pov_sex", ["pov", "cowgirl_pov", "ass", "white_partner"], "nude", "pov_cowgirl",
+               f"reverse cowgirl position, vaginal penetration, first-person lying-back male POV looking up from the bed in {{room}}: she squats completely naked facing away straddling the hips of {_QA_WHITE_MAN}, glancing back over her bare shoulder as his thick erect fair-skinned white cock penetrates upward into her wet pussy.", True),
+            _s("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_2_rev_cowgirl_bbc", "partner_pov_sex", ["pov", "cowgirl_pov", "ass", "bbc"], "nude", "pov_cowgirl",
+               f"reverse cowgirl position, vaginal penetration, first-person lying-back male POV looking up from the bed in {{room}}: she squats completely naked facing away straddling the hips of {_QA_BLACK_MAN}, glancing back over her bare shoulder as his thick dark brown Black cock penetrates upward into her wet pussy.", True),
+            _s("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_3_cowgirl_white", "partner_pov_sex", ["pov", "cowgirl_pov", "white_partner"], "nude", "pov_cowgirl",
+               f"cowgirl position, vaginal penetration, first-person lying-back male POV looking up from the bed in {{room}}: she squats completely naked mid-bounce directly over the pelvis of {_QA_WHITE_MAN} with knees spread wide open, his glistening thick erect fair-skinned white cock entering straight upward inside her wet spread pussy, bare hands resting on his chest."),
+            _s("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_4_cowgirl_bbc", "partner_pov_sex", ["pov", "cowgirl_pov", "bbc"], "nude", "pov_cowgirl",
+               f"cowgirl position, vaginal penetration, first-person lying-back male POV looking up from the bed in {{room}}: she squats completely naked mid-bounce directly over the pelvis of {_QA_BLACK_MAN} with knees spread wide open, his glistening thick dark brown Black cock entering straight upward inside her wet spread pussy, bare hands resting on his chest."),
+            _s("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_5_missionary_white", "partner_pov_sex", ["pov", "missionary_pov", "white_partner"], "nude", "pov",
+               f"First-person missionary POV on the bed in {{room}}: she lies completely naked on her back with bare arms and bare hands gripping the sheets, legs wrapped wide around {_QA_WHITE_MAN} as his thick erect fair-skinned white cock thrusts deep inside her wet pussy, sultry eye contact up at the lens."),
+            _s("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_6_missionary_bbc", "partner_pov_sex", ["pov", "missionary_pov", "bbc"], "nude", "pov",
+               f"First-person missionary POV on the bed in {{room}}: she lies completely naked on her back with bare arms and bare hands gripping the sheets, legs wrapped wide around {_QA_BLACK_MAN} as his thick dark brown Black cock thrusts deep inside her wet pussy, sultry eye contact up at the lens."),
+            _s("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_7_doggy_white", "partner_pov_sex", ["pov", "doggy", "white_partner"], "nude", "pov_doggy",
+               "Strict rear-from-behind first-person doggy POV looking down over her arched bare back on the bed in {room}: completely naked on all fours facing away with bare hands braced on sheets, fair-skinned white male hands gripping her bare hips while his erect fair-skinned white cock penetrates her wet pussy from behind, glancing back over her bare shoulder.", True),
+            _s("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_8_doggy_bbc", "partner_pov_sex", ["pov", "doggy", "bbc"], "nude", "pov_doggy",
+               "Strict rear-from-behind first-person doggy POV looking down over her arched bare back on the bed in {room}: completely naked on all fours facing away with bare hands braced on sheets, deep dark-brown Black male hands gripping her bare hips while his thick dark brown Black cock penetrates her wet pussy from behind, glancing back over her bare shoulder.", True),
+        ],
+        "v9-pov_oral_finish": [
+            _s("v9-pov_oral_finish", "POV Oral, Titjob & Finish (White & BBC)", "premium", "explicit", "explicit", "oral_1_deepthroat_white", "pov_oral_finish", ["pov", "oral_pov", "white_partner"], "nude", "pov",
+               f"Close-up first-person male POV looking down in {{room}}: she kneels completely naked sucking deeply on the thick erect fair-skinned white cock of {_QA_WHITE_MAN} with bare fingers gripping the base and watery eyes staring straight up through her lashes."),
+            _s("v9-pov_oral_finish", "POV Oral, Titjob & Finish (White & BBC)", "premium", "explicit", "explicit", "oral_2_deepthroat_bbc", "pov_oral_finish", ["pov", "oral_pov", "bbc"], "nude", "pov",
+               f"Close-up first-person male POV looking down in {{room}}: she kneels completely naked sucking deeply on the thick dark brown Black cock of {_QA_BLACK_MAN} with bare fingers gripping the base and watery eyes staring straight up through her lashes."),
+            _s("v9-pov_oral_finish", "POV Oral, Titjob & Finish (White & BBC)", "premium", "explicit", "explicit", "oral_3_titjob_white", "pov_oral_finish", ["pov", "titjob_pov", "white_partner"], "nude", "pov",
+               f"First-person POV looking down in {{room}}: she kneels completely naked pressing her bare natural breasts together with both bare hands around the thick erect fair-skinned white cock of {_QA_WHITE_MAN}, tongue teasing the tip while locking eye contact up at the camera."),
+            _s("v9-pov_oral_finish", "POV Oral, Titjob & Finish (White & BBC)", "premium", "explicit", "explicit", "oral_4_titjob_bbc", "pov_oral_finish", ["pov", "titjob_pov", "bbc"], "nude", "pov",
+               f"First-person POV looking down in {{room}}: she kneels completely naked pressing her bare natural breasts together with both bare hands around the thick dark brown Black cock of {_QA_BLACK_MAN}, tongue teasing the tip while locking eye contact up at the camera."),
+            _s("v9-pov_oral_finish", "POV Oral, Titjob & Finish (White & BBC)", "premium", "explicit", "explicit", "oral_5_finish_white", "pov_oral_finish", ["pov", "oral_pov", "cum_finish", "white_partner"], "nude", "pov_cum",
+               f"Close-up first-person POV looking down in {{room}}: she kneels completely naked with thick glistening white cum splashed across her lips, cheeks, and bare chest right after sucking off {_QA_WHITE_MAN}, tongue slightly out gazing straight up at the lens."),
+            _s("v9-pov_oral_finish", "POV Oral, Titjob & Finish (White & BBC)", "premium", "explicit", "explicit", "oral_6_finish_bbc", "pov_oral_finish", ["pov", "oral_pov", "cum_finish", "bbc"], "nude", "pov_cum",
+               f"Close-up first-person POV looking down in {{room}}: she kneels completely naked with thick glistening white cum splashed across her lips, cheeks, and bare chest right after sucking off {_QA_BLACK_MAN}, tongue slightly out gazing straight up at the lens."),
+        ],
+        "v9-cuckold": [
+            _s("v9-cuckold", "Cuckold POV (White & BBC)", "premium", "explicit", "explicit", "cuck_1_doggy_white", "cuckold_pov_glance", ["cuckold_pov", "doggy", "white_partner"], "nude", "pov_doggy",
+               f"Voyeuristic bedroom spectator POV from the side of the bed in {{room}}: completely naked on all fours with bare arms and bare hands on sheets getting fucked doggy-style by {_QA_WHITE_MAN}, turning her head toward the viewer with a teasing smirk.", True),
+            _s("v9-cuckold", "Cuckold POV (White & BBC)", "premium", "explicit", "explicit", "cuck_2_doggy_bbc", "cuckold_pov_glance", ["cuckold_pov", "doggy", "bbc"], "nude", "pov_doggy",
+               f"Voyeuristic bedroom spectator POV from the side of the bed in {{room}}: completely naked on all fours with bare arms and bare hands on sheets getting fucked doggy-style by {_QA_BLACK_MAN}, turning her head toward the viewer with a teasing smirk.", True),
+            _s("v9-cuckold", "Cuckold POV (White & BBC)", "premium", "explicit", "explicit", "cuck_3_cowgirl_white", "cuckold_pov_glance", ["cuckold_pov", "cowgirl_pov", "white_partner"], "nude", "pov_cowgirl",
+               f"cowgirl position, vaginal penetration, three-quarter side-angle bedroom spectator POV beside the bed in {{room}}: rides completely naked upright with bare hands on top of {_QA_WHITE_MAN} lying beneath her, glancing sideways toward the cuckold viewer with a teasing smirk."),
+            _s("v9-cuckold", "Cuckold POV (White & BBC)", "premium", "explicit", "explicit", "cuck_4_cowgirl_bbc", "cuckold_pov_glance", ["cuckold_pov", "cowgirl_pov", "bbc"], "nude", "pov_cowgirl",
+               f"cowgirl position, vaginal penetration, three-quarter side-angle bedroom spectator POV beside the bed in {{room}}: rides completely naked upright with bare hands on top of {_QA_BLACK_MAN} lying beneath her, glancing sideways toward the cuckold viewer with a teasing smirk."),
+            _s("v9-cuckold", "Cuckold POV (White & BBC)", "premium", "explicit", "explicit", "cuck_5_missionary_white", "cuckold_pov_glance", ["cuckold_pov", "missionary_pov", "white_partner"], "nude", "cuck_clean",
+               f"Wide side-angle corner-of-the-room cuckold voyeur POV from a chair across the bedroom in {{room}}: in side profile across the rumpled bed, she lies completely naked on her back with bare arms as {_QA_WHITE_MAN} kneels between her thighs thrusting missionary-style, she turns her head sideways straight toward the corner viewer with a breathless teasing smirk."),
+            _s("v9-cuckold", "Cuckold POV (White & BBC)", "premium", "explicit", "explicit", "cuck_6_missionary_bbc", "cuckold_pov_glance", ["cuckold_pov", "missionary_pov", "bbc"], "nude", "cuck_clean",
+               f"Wide side-angle corner-of-the-room cuckold voyeur POV from a chair across the bedroom in {{room}}: in side profile across the rumpled bed, she lies completely naked on her back with bare arms as {_QA_BLACK_MAN} kneels between her thighs thrusting missionary-style, she turns her head sideways straight toward the corner viewer with a breathless teasing smirk."),
+        ],
+        "v9-cum_finishes": [
+            _s("v9-cum_finishes", "Climax · Tongue-Out & Cum Finishes", "premium", "explicit", "explicit", "finish_1_tongue_target", "pov_oral_finish", ["pov", "facial_target", "tongue_out"], "nude", "clean_target",
+               "Close-up overhead male POV looking down in {room}: kneels completely naked upright tilting her face straight up with mouth open wide and glossy tongue out waiting for a facial, bare hands framing her bare breasts."),
+            _s("v9-cum_finishes", "Climax · Tongue-Out & Cum Finishes", "premium", "explicit", "explicit", "finish_2_cum_tongue_facial", "pov_oral_finish", ["pov", "cum_finish", "tongue_out"], "nude", "combo_c",
+               "Close-up overhead male POV looking down in {room}: kneels completely naked tilting her face straight up with mouth open and tongue out coated in thick glistening white cum ropes dripping across her cheeks, lips, and bare breasts."),
+            _s("v9-cum_finishes", "Climax · Tongue-Out & Cum Finishes", "premium", "explicit", "explicit", "finish_3_doggy_creampie", "explicit_solo_peak", ["doggy", "creampie", "cum_finish"], "nude", "solo_creampie",
+               "Rear solo bedroom POV on the bed in {room}: completely naked on all fours looking back over her bare shoulder with thick glistening white creampie cum dripping from her wet pussy down her inner thighs cleanly.", True),
+            _s("v9-cum_finishes", "Climax · Tongue-Out & Cum Finishes", "premium", "explicit", "explicit", "finish_4_missionary_creampie", "explicit_solo_peak", ["spread", "creampie", "cum_finish"], "nude", "solo_creampie",
+               "Candid bedroom POV on the bed in {room}: reclines completely naked on her back with knees drawn wide open showing thick glistening white creampie cum pooling and dripping from her wet pussy onto the sheets."),
+            _s("v9-cum_finishes", "Climax · Tongue-Out & Cum Finishes", "premium", "explicit", "explicit", "finish_5_cum_tits_pov", "pov_oral_finish", ["pov", "cum_finish", "breasts_bare", "kneeling"], "nude", "combo_c",
+               "Close-up overhead male POV looking down in {room}: kneels completely naked pressing her bare breasts together with bare hands as thick glistening white cum coats her cleavage, bare nipples, and upper chest, flushed cheeks gazing up."),
+            _s("v9-cum_finishes", "Climax · Tongue-Out & Cum Finishes", "premium", "explicit", "explicit", "finish_6_cum_aftermath_pov", "pov_oral_finish", ["pov", "cum_finish", "facial_target", "tongue_out"], "nude", "combo_c",
+               "Intimate close-up bedroom POV in {room}: kneels completely naked after climax with glistening white cum trails on her parted lower lip, chin, and collarbone, licking her lips looking right up into the lens."),
+        ],
+        "v9-chastity_cuck": [
+            _s("v9-chastity_cuck", "Chastity & Keyholder Cuckold", "premium", "explicit", "suggestive", "chastity_1_keyholder_solo", "joi_wait_gaze", ["chastity_keyholder", "dominant_pose"], "lingerie", "keyholder",
+               "Low-angle keyholder bedroom POV in {room}: seated confidently on bed wearing solely {lingerie} directly on bare skin, dangling a tiny metallic silver padlock key between two bare fingers toward the camera with {attitude}."),
+            _s("v9-chastity_cuck", "Chastity & Keyholder Cuckold", "premium", "explicit", "explicit", "chastity_2_keyholder_white_man", "cuckold_pov_glance", ["cuckold_pov", "chastity_keyholder", "white_partner"], "nude", "cuck_clean",
+               f"Bedroom spectator POV in {{room}}: stands completely naked beside {_QA_WHITE_MAN} with one bare arm over his shoulder while her other bare hand holds up a tiny metallic silver padlock key toward the camera with a teasing superior smirk (clean two-person framing)."),
+            _s("v9-chastity_cuck", "Chastity & Keyholder Cuckold", "premium", "explicit", "explicit", "chastity_3_keyholder_bbc_man", "cuckold_pov_glance", ["cuckold_pov", "chastity_keyholder", "bbc"], "nude", "cuck_clean",
+               f"Bedroom spectator POV in {{room}}: stands completely naked beside {_QA_BLACK_MAN} with one bare arm over his broad dark-skinned shoulder while her other bare hand dangles a tiny metallic silver padlock key toward the camera with a wicked smug smirk (clean two-person framing)."),
+            _s("v9-chastity_cuck", "Chastity & Keyholder Cuckold", "premium", "explicit", "explicit", "chastity_4_denied_corner_voyeur", "cuckold_pov_glance", ["cuckold_pov", "chastity_keyholder", "dominant_pose", "bbc"], "nude", "cuck_clean",
+               f"Corner-of-the-room denied keyholder voyeur POV in {{room}}: across the rumpled bed she kneels completely naked beside {_QA_BLACK_MAN} (clean two-person framing, zero extra limbs), leaning forward to dangle a small metallic silver chastity padlock and key right toward the denied viewer with a mocking smug smile."),
+        ],
+    }
+
+
+def _qa_queue_default() -> dict:
+    return {
+        "auto_run_after_waves": True,
+        "sample_only_default": True,
+        "last_drain_at": None,
+        "items": [],
+    }
+
+
+def _qa_queue_load() -> dict:
+    raw = _state_json("qa_fix_queue", None)
+    if not isinstance(raw, dict):
+        return _qa_queue_default()
+    items = [x for x in (raw.get("items") or []) if isinstance(x, dict) and x.get("id")]
+    return {
+        "auto_run_after_waves": bool(raw.get("auto_run_after_waves", True)),
+        "sample_only_default": bool(raw.get("sample_only_default", True)),
+        "last_drain_at": raw.get("last_drain_at"),
+        "items": items,
+    }
+
+
+def _qa_queue_save(data: dict) -> None:
+    _state_write("qa_fix_queue", {
+        "auto_run_after_waves": bool(data.get("auto_run_after_waves", True)),
+        "sample_only_default": bool(data.get("sample_only_default", True)),
+        "last_drain_at": data.get("last_drain_at"),
+        "items": data.get("items") or [],
+    })
+
+
+def _qa_queue_public(data: dict) -> dict:
+    items = data.get("items") or []
+    counts = {"total": len(items), "queued": 0, "running": 0, "sample_ready": 0, "done": 0, "error": 0}
+    for it in items:
+        st = str(it.get("status") or "queued")
+        if st in counts:
+            counts[st] += 1
+    active = _QA_ACTIVE_RUN_ID if (_QA_ACTIVE_RUN_ID and WAVE_RUNS.get(_QA_ACTIVE_RUN_ID, {}).get("status") in ("running", "paused")) else None
+    return {
+        "auto_run_after_waves": bool(data.get("auto_run_after_waves", True)),
+        "sample_only_default": bool(data.get("sample_only_default", True)),
+        "running": active is not None,
+        "active_run_id": active,
+        "last_drain_at": data.get("last_drain_at"),
+        "counts": counts,
+        "items": items,
+    }
+
+
+def _qa_normalize_new_item(raw: dict, default_sample: bool) -> dict | None:
+    char_name = str(raw.get("char_name") or raw.get("character") or "").strip()
+    set_key = str(raw.get("set_key") or raw.get("setKey") or "").strip()
+    if not char_name or not set_key:
+        return None
+    slots = sorted({int(x) for x in (raw.get("slots") or []) if str(x).isdigit() and int(x) > 0})
+    ftags = [str(x).strip() for x in (raw.get("ftags") or []) if str(x).strip()]
+    defects = sorted({str(x).strip().lower() for x in (raw.get("defects") or []) if str(x).strip()})
+    reason = str(raw.get("reason") or raw.get("review_note") or "").strip()[:400]
+    fix_note = str(raw.get("fix_note") or raw.get("fixNote") or "").strip()[:400]
+    blob = f"{reason} {fix_note} {' '.join(defects)}".lower()
+    auto_cutout = bool(re.search(r"white_glove|glove|outfit_hallucination|dust|cutout|lingerie_over_shirt", blob))
+    rebuild_cutout = bool(raw["rebuild_cutout"]) if "rebuild_cutout" in raw else auto_cutout
+    sample_mode = bool(raw["sample_mode"]) if "sample_mode" in raw else default_sample
+    now = int(time.time())
+    return {
+        "id": str(raw.get("id") or f"qafix_{uuid.uuid4().hex[:10]}"),
+        "char_id": raw.get("char_id") or None,
+        "char_name": char_name,
+        "set_key": set_key,
+        "set_id": raw.get("set_id") or raw.get("setId") or None,
+        "slots": slots,
+        "ftags": ftags,
+        "reason": reason or "Flagged by QA for regeneration",
+        "defects": defects,
+        "fix_note": fix_note,
+        "rebuild_cutout": rebuild_cutout,
+        "sample_mode": sample_mode,
+        "status": "queued",
+        "source": str(raw.get("source") or "manual") if raw.get("source") in ("urgf_review", "qa_agent", "manual") else "manual",
+        "sample_sheet": None,
+        "outputs": [],
+        "added_at": now,
+        "updated_at": now,
+        "last_run_id": None,
+        "error": None,
+    }
+
+
+def _qa_merge_items(data: dict, incoming: list[dict]) -> tuple[int, int]:
+    """Deduplicate by (char_name.lower(), set_key.lower()) when existing item is not done; merge slots/defects."""
+    items = list(data.get("items") or [])
+    default_sample = bool(data.get("sample_only_default", True))
+    added = 0
+    merged = 0
+    for raw in incoming:
+        if not isinstance(raw, dict):
+            continue
+        norm = _qa_normalize_new_item(raw, default_sample)
+        if not norm:
+            continue
+        k = (norm["char_name"].lower(), norm["set_key"].lower())
+        hit = next((it for it in items if (str(it.get("char_name", "")).lower(), str(it.get("set_key", "")).lower()) == k), None)
+        if hit is not None:
+            hit["slots"] = sorted(set(hit.get("slots") or []) | set(norm["slots"]))
+            hit["ftags"] = list(dict.fromkeys([*(hit.get("ftags") or []), *norm["ftags"]]))
+            hit["defects"] = sorted(set(hit.get("defects") or []) | set(norm["defects"]))
+            if norm["reason"] and norm["reason"] not in str(hit.get("reason") or ""):
+                hit["reason"] = f"{hit.get('reason') or ''}; {norm['reason']}".strip("; ")[:400]
+            if norm["fix_note"]:
+                hit["fix_note"] = norm["fix_note"]
+            hit["rebuild_cutout"] = bool(hit.get("rebuild_cutout")) or norm["rebuild_cutout"]
+            if norm.get("set_id") and not hit.get("set_id"):
+                hit["set_id"] = norm["set_id"]
+            if norm.get("char_id") and not hit.get("char_id"):
+                hit["char_id"] = norm["char_id"]
+            if hit.get("status") in ("done", "error", "sample_ready"):
+                hit["status"] = "queued"
+                hit["error"] = None
+            hit["updated_at"] = int(time.time())
+            merged += 1
+        else:
+            items.append(norm)
+            added += 1
+    data["items"] = items
+    return added, merged
+
+
+def _qa_purge_cached_cutouts(slug: str) -> int:
+    """Remove cached clothed/neutral/nude cutouts in studio/_work so a fresh bare-hands cutout is built."""
+    work_dir = os.path.join(OUTPUT, "studio", "_work")
+    if not os.path.isdir(work_dir):
+        return 0
+    prefixes = ("wave_nude", "cosA_nude", "cosB_nude", "cosC_nude", "wave_neutral", "cosA_neutral", "wave_cut", "cosA_cut", "cosB_cut", "cosC_cut")
+    removed = 0
+    for fn in list(os.listdir(work_dir)):
+        if any(fn.startswith(f"{p}_{slug}_") for p in prefixes):
+            try:
+                os.remove(os.path.join(work_dir, fn))
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
+def _qa_resolve_item_shots(item: dict, shots_catalog: list[dict] | None = None) -> list[dict]:
+    """Resolve ONLY the rejected slot(s) for a QA fix item from the fixed recipe catalog."""
+    set_key = str(item.get("set_key") or "").strip().lower()
+    base_key = re.sub(r"-r\d+$", "", set_key)
+    pool: list[dict] = []
+    if shots_catalog:
+        pool = [s for s in shots_catalog if isinstance(s, dict) and str(s.get("setKey") or "").strip().lower() in (set_key, base_key)]
+    if not pool:
+        builtin = _qa_builtin_shots_by_set()
+        pool = list(builtin.get(base_key) or builtin.get(set_key) or [])
+    if not pool:
+        return []
+    want_ftags = {str(x).strip().lower() for x in (item.get("ftags") or []) if str(x).strip()}
+    if want_ftags:
+        chosen = [s for s in pool if str(s.get("ftag") or "").strip().lower() in want_ftags]
+        if chosen:
+            return chosen
+    slots = [int(x) for x in (item.get("slots") or []) if str(x).isdigit() and int(x) >= 1]
+    if slots:
+        chosen = [pool[i - 1] for i in slots if 1 <= i <= len(pool)]
+        if chosen:
+            return chosen
+    return pool
+
+
+def _qa_stitch_sample_sheet(
+    char_name: str,
+    slug: str,
+    set_key: str,
+    ref_path: str | None,
+    outputs: list[tuple[str, str]],
+    defects: list[str],
+    reason: str,
+) -> dict | None:
+    """Stitch a labeled [REF] + [FIX #N] sample contact sheet into output/studio/qa_samples/ for visual QA."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont, ImageOps
+    except ImportError:
+        return None
+    sample_dir = os.path.join(OUTPUT, "studio", "qa_samples")
+    os.makedirs(sample_dir, exist_ok=True)
+    tiles: list[tuple[str, str, bool]] = []
+    if ref_path and os.path.isfile(ref_path):
+        tiles.append(("[REF] Canonical", ref_path, True))
+    for lbl, p in outputs:
+        if p and os.path.isfile(p):
+            tiles.append((lbl, p, False))
+    if not tiles:
+        return None
+    cols = min(4, len(tiles))
+    rows = (len(tiles) + cols - 1) // cols
+    tw, th, pad, hdr_h = 380, 506, 14, 78
+    cw = pad + cols * (tw + pad)
+    ch = hdr_h + pad + rows * (th + 28 + pad)
+    canvas = Image.new("RGB", (cw, ch), (16, 18, 24))
+    draw = ImageDraw.Draw(canvas)
+    font = ImageFont.load_default()
+    draw.rectangle([(0, 0), (cw, hdr_h)], fill=(26, 30, 40))
+    draw.text((pad, 12), f"QA FIX SAMPLE  |  {char_name}  -  {set_key}  ({len(outputs)} fixed shot{'s' if len(outputs) != 1 else ''})", fill=(245, 248, 255), font=font)
+    draw.text((pad, 34), f"Defects fixed: {', '.join(defects[:8]) or 'regen'}", fill=(251, 191, 36), font=font)
+    draw.text((pad, 54), f"Note: {reason[:120]}", fill=(180, 194, 214), font=font)
+    for idx, (lbl, path, is_ref) in enumerate(tiles):
+        r, c = idx // cols, idx % cols
+        x0 = pad + c * (tw + pad)
+        y0 = hdr_h + pad + r * (th + 28 + pad)
+        col = (56, 189, 248) if is_ref else (34, 197, 94)
+        draw.rectangle([(x0, y0), (x0 + tw, y0 + th + 24)], fill=(24, 28, 36), outline=col, width=3)
+        try:
+            with Image.open(path) as im:
+                im = ImageOps.exif_transpose(im).convert("RGB")
+                im.thumbnail((tw - 6, th - 6), Image.Resampling.LANCZOS)
+                canvas.paste(im, (x0 + (tw - im.width) // 2, y0 + (th - im.height) // 2))
+        except Exception:
+            pass
+        draw.rectangle([(x0 + 4, y0 + 4), (x0 + 180, y0 + 24)], fill=(14, 116, 144) if is_ref else (22, 101, 52))
+        draw.text((x0 + 10, y0 + 8), lbl[:28], fill=(255, 255, 255), font=font)
+    fname = f"qafix_{slug}_{re.sub(r'[^a-z0-9_-]+', '_', set_key.lower())}_{int(time.time())}.jpg"
+    out_p = os.path.join(sample_dir, fname)
+    canvas.save(out_p, format="JPEG", quality=88, optimize=True)
+    return {"filename": fname, "subfolder": "studio/qa_samples", "type": "output"}
+
+
+def _qa_maybe_auto_drain_after_wave(finished_run: dict) -> None:
+    """When any normal wave finishes, auto-launch the QA Fix Queue if enabled and items are queued."""
+    global _QA_ACTIVE_RUN_ID
+    data = _qa_queue_load()
+    if not data.get("auto_run_after_waves", True):
+        return
+    queued = [it for it in (data.get("items") or []) if it.get("status") == "queued"]
+    if not queued:
+        return
+    if any(r.get("status") in ("running", "paused") and r.get("id") != finished_run.get("id") for r in WAVE_RUNS.values()):
+        return
+    _wave_log(finished_run, f"All waves done — auto-starting QA Fix Queue ({len(queued)} rejected set(s) queued for repair + samples)")
+    _spawn(_qa_queue_drain_task(sample_mode=bool(data.get("sample_only_default", True)), trigger="after_wave"))
+
+
+async def _qa_queue_drain_task(
+    sample_mode: bool | None = None,
+    item_ids: list[str] | None = None,
+    auto_push: bool = False,
+    shots_catalog: list[dict] | None = None,
+    trigger: str = "manual",
+) -> dict | None:
+    """Run queued QA rejections sequentially on ComfyUI, rebuild flagged cutouts, and emit labeled sample sheets."""
+    global _QA_ACTIVE_RUN_ID
+    async with _qa_lock():
+        data = _qa_queue_load()
+        eff_sample = bool(data.get("sample_only_default", True)) if sample_mode is None else bool(sample_mode)
+        want_ids = set(item_ids or [])
+        targets = [
+            it for it in (data.get("items") or [])
+            if (it.get("id") in want_ids if want_ids else it.get("status") == "queued")
+        ]
+        if not targets:
+            return None
+        try:
+            all_chars = json.load(open(CHAR_FILE))
+        except (OSError, ValueError):
+            all_chars = []
+        by_id = {str(c.get("id")): c for c in all_chars if isinstance(c, dict) and c.get("id")}
+        by_name = {}
+        for c in all_chars:
+            if not isinstance(c, dict):
+                continue
+            for nm in (c.get("name"), (c.get("site") or {}).get("name")):
+                if nm:
+                    by_name[str(nm).strip().lower()] = c
+
+        resolved_jobs: list[tuple[dict, dict, list[dict]]] = []
+        for it in targets:
+            c = by_id.get(str(it.get("char_id") or "")) or by_name.get(str(it.get("char_name") or "").strip().lower())
+            shots = _qa_resolve_item_shots(it, shots_catalog)
+            if not c or not shots:
+                it["status"] = "error"
+                it["error"] = "Character not found in Studio" if not c else f"No recipe found for {it.get('set_key')}"
+                it["updated_at"] = int(time.time())
+                continue
+            resolved_jobs.append((it, c, shots))
+        _qa_queue_save(data)
+        if not resolved_jobs:
+            return None
+
+        wid = f"qafix_{uuid.uuid4().hex[:8]}"
+        ev = asyncio.Event()
+        ev.set()
+        total_shots = sum(len(shs) for _, _, shs in resolved_jobs)
+        entries = [
+            {
+                "id": str(c.get("id") or it["id"]),
+                "name": f"{it['char_name']} · {it['set_key']}",
+                "is_quick": False,
+                "status": "waiting",
+                "step": "queued",
+                "done_shots": 0,
+                "total_shots": len(shs),
+                "pushed": False,
+                "_qa_item_id": it["id"],
+            }
+            for it, c, shs in resolved_jobs
+        ]
+        run = {
+            "id": wid,
+            "wave_id": "qa_fix_queue",
+            "wave_name": f"QA Fix Queue ({'Samples' if eff_sample else 'Repair & Push'} · {trigger})",
+            "status": "running",
+            "stage": "starting",
+            "stage_detail": f"Preparing {len(resolved_jobs)} QA fix item(s) ({total_shots} rejected shot(s))…",
+            "speed_badges": ["QA Auto-Fix", "Sample Sheets" if eff_sample else "Auto-Replace"],
+            "started_at": time.time(),
+            "ended_at": None,
+            "gpus": _wave_detect_gpus(),
+            "done_chars": 0,
+            "total_chars": len(resolved_jobs),
+            "failed_chars": 0,
+            "pushed_chars": 0,
+            "done_shots": 0,
+            "total_shots": total_shots,
+            "chars": entries,
+            "shots": [],
+            "global_prefix": "",
+            "global_suffix": "",
+            "options": {"sample_mode": eff_sample, "auto_push": auto_push},
+            "recent_outputs": [],
+            "log": [],
+            "cancelled": False,
+            "_resume": ev,
+            "_pids": set(),
+        }
+        WAVE_RUNS[wid] = run
+        _QA_ACTIVE_RUN_ID = wid
+
+    async def _execute():
+        ws: _WaveComfyWS | None = None
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=420)) as session:
+                env = await _wave_comfy_info(session)
+                ws = _WaveComfyWS(session, f"qafix_{wid}")
+                ws.start()
+                use_sam3 = bool(env.get("has_sam3"))
+                for job_idx, (it, c, shots) in enumerate(resolved_jobs):
+                    entry = entries[job_idx]
+                    await _wave_wait_if_paused(run)
+                    if run.get("cancelled"):
+                        entry.update(status="cancelled", step="cancelled")
+                        break
+                    disp = str((c.get("site") or {}).get("name") or c.get("name") or it["char_name"]).strip()
+                    slug = re.sub(r"[^a-z0-9]+", "_", disp.lower()).strip("_") or "char"
+                    async with _qa_lock():
+                        cur_q = _qa_queue_load()
+                        for qit in cur_q["items"]:
+                            if qit.get("id") == it["id"]:
+                                qit["status"] = "running"
+                                qit["last_run_id"] = wid
+                                qit["updated_at"] = int(time.time())
+                        _qa_queue_save(cur_q)
+                    entry.update(status="running", step="cutouts")
+                    _wave_log(run, f"FIX {disp} · {it['set_key']} ({len(shots)} shot(s), rebuild_cutout={it['rebuild_cutout']}, sample={eff_sample})")
+                    try:
+                        ref = c.get("front") or c.get("cover") or c.get("ref")
+                        if not ref:
+                            raise RuntimeError("Missing character front/cover reference image")
+                        await _cloud_ensure_ref(ref)
+                        base_inp = await asyncio.to_thread(_wave_to_input_local, ref)
+                        ref_local = safe_join(folder(ref.get("type", "output")), ref.get("subfolder", ""), ref["filename"])
+                        dna = _wave_classify_dna(c, True, "")
+                        needs_nude = any(str(s.get("mode") or "nude") != "sfw_keep" for s in shots)
+                        if it.get("rebuild_cutout"):
+                            purged = _qa_purge_cached_cutouts(slug)
+                            _wave_log(run, f"Purged {purged} stale cutout(s) for {disp} -> rebuilding bare-hands cutout")
+                            hit_cut, hit_nude = None, None
+                        else:
+                            hit_cut, hit_nude = _wave_find_cached_cutouts(slug, True, needs_nude)
+                        if hit_cut:
+                            cut_inp = await asyncio.to_thread(_wave_to_input_local, hit_cut)
+                        else:
+                            cut_ref = _wave_first_image(await _wave_queue_and_wait(session, _wave_birefnet_graph(base_inp, slug), run, 180, ws=ws))
+                            if not cut_ref:
+                                raise RuntimeError("BiRefNet cutout returned no image")
+                            orig_cut_inp = await asyncio.to_thread(_wave_to_input_local, cut_ref)
+                            neut_ref = _wave_first_image(await _wave_queue_and_wait(session, _wave_neutral_cutout_graph(orig_cut_inp, slug, dna, env), run, 240, ws=ws))
+                            cut_inp = await asyncio.to_thread(_wave_to_input_local, neut_ref or cut_ref)
+                        nude_inp = None
+                        if needs_nude:
+                            if hit_nude:
+                                nude_inp = await asyncio.to_thread(_wave_to_input_local, hit_nude)
+                            else:
+                                nude_ref = _wave_first_image(await _wave_queue_and_wait(session, _wave_nude_cutout_graph(cut_inp, slug, dna, env), run, 240, ws=ws))
+                                if not nude_ref:
+                                    raise RuntimeError("Nude cutout returned no image")
+                                nude_inp = await asyncio.to_thread(_wave_to_input_local, nude_ref)
+
+                        entry["step"] = "generating"
+                        run["stage"] = "generating"
+                        run["stage_detail"] = f"Fixing {disp} · {it['set_key']} ({job_idx + 1}/{len(resolved_jobs)})"
+                        out_refs: list[dict] = []
+                        sheet_inputs: list[tuple[str, str]] = []
+                        by_set: dict[str, dict] = {}
+                        for s_idx, sh in enumerate(shots):
+                            await _wave_wait_if_paused(run)
+                            if run.get("cancelled"):
+                                raise asyncio.CancelledError("qa fix cancelled")
+                            ftag = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(sh.get("ftag") or f"fix_{s_idx + 1}")).strip("_")[:48]
+                            ref_use = cut_inp if str(sh.get("mode") or "nude") == "sfw_keep" else (nude_inp or cut_inp)
+                            resolved_prompt = _wave_fill_tokens(str(sh.get("prompt") or ""), dna, bool(sh.get("isRear")))
+                            seed = random.randint(1, 2**31 - 1)
+                            sub_pref = f"studio/qa_samples/{slug}/{disp}_fix_{ftag}" if eff_sample else f"studio/packs/{slug}/{disp}_{ftag}"
+                            raw_pref = f"studio/_work/qafix_raw_{slug}_{ftag}"
+                            img_ref = _wave_first_image(await _wave_queue_and_wait(
+                                session,
+                                _wave_build_shot_graph(ref_use, sh, resolved_prompt, dna, env, {"body_polish": True}, "", "", seed, raw_pref if use_sam3 else sub_pref),
+                                run, 360, ws=ws,
+                            ))
+                            if not img_ref:
+                                raise RuntimeError(f"{ftag}: ComfyUI returned no image")
+                            locked = img_ref
+                            if use_sam3:
+                                try:
+                                    locked = await _wave_sam3_face_lock(session, run, img_ref, cut_inp, env, seed, sub_pref, ws=ws)
+                                except Exception:  # noqa: BLE001
+                                    locked = img_ref
+                            clean_ref = {"filename": locked["filename"], "subfolder": locked.get("subfolder", ""), "type": locked.get("type", "output")}
+                            out_refs.append(clean_ref)
+                            local_img = safe_join(OUTPUT, clean_ref["subfolder"], clean_ref["filename"])
+                            slot_num = it["slots"][s_idx] if s_idx < len(it.get("slots") or []) else (s_idx + 1)
+                            sheet_inputs.append((f"[FIX #{slot_num}] {ftag}", local_img))
+                            await _wave_tag_catalog(str(c.get("id") or ""), disp, clean_ref, f"QA Fix · {disp} · {ftag}", resolved_prompt)
+                            sk = str(sh.get("setKey") or it["set_key"])
+                            by_set.setdefault(sk, {"set_key": sk, "title": str(sh.get("setTitle") or sk), "tier": str(sh.get("tier") or "premium"), "rating": str(sh.get("setRating") or "explicit"), "items": []})["items"].append({
+                                **clean_ref,
+                                "rating": str(sh.get("rating") or "explicit"),
+                                "tags": [str(t).strip() for t in (sh.get("tags") or []) if str(t).strip()],
+                                **({"shot_role": str(sh["shotRole"])} if sh.get("shotRole") else {}),
+                            })
+                            entry["done_shots"] += 1
+                            run["done_shots"] += 1
+                            run["recent_outputs"] = (run.get("recent_outputs") or [])[-23:] + [{**clean_ref, "char": disp, "ftag": ftag, "set_key": sk}]
+
+                        sample_sheet = await asyncio.to_thread(
+                            _qa_stitch_sample_sheet, disp, slug, it["set_key"], ref_local, sheet_inputs, it.get("defects") or [], it.get("reason") or "",
+                        )
+                        if not eff_sample and c.get("id"):
+                            await _wave_update_char_sets(str(c["id"]), by_set, replace_existing=False)
+                        async with _qa_lock():
+                            cur_q = _qa_queue_load()
+                            for qit in cur_q["items"]:
+                                if qit.get("id") == it["id"]:
+                                    qit["status"] = "sample_ready" if eff_sample else "done"
+                                    qit["sample_sheet"] = sample_sheet
+                                    qit["outputs"] = out_refs
+                                    qit["error"] = None
+                                    qit["updated_at"] = int(time.time())
+                            cur_q["last_drain_at"] = int(time.time())
+                            _qa_queue_save(cur_q)
+                        entry.update(status="done", step="sample_ready" if eff_sample else "done")
+                        run["done_chars"] += 1
+                        _wave_log(run, f"{'SAMPLE READY' if eff_sample else 'FIXED'}: {disp} · {it['set_key']} ({len(out_refs)} shot(s))")
+                    except asyncio.CancelledError:
+                        entry.update(status="cancelled", step="cancelled")
+                        raise
+                    except Exception as exc:  # noqa: BLE001
+                        entry.update(status="error", step="error", error=str(exc)[:260])
+                        run["failed_chars"] += 1
+                        async with _qa_lock():
+                            cur_q = _qa_queue_load()
+                            for qit in cur_q["items"]:
+                                if qit.get("id") == it["id"]:
+                                    qit["status"] = "error"
+                                    qit["error"] = str(exc)[:260]
+                                    qit["updated_at"] = int(time.time())
+                            _qa_queue_save(cur_q)
+                        _wave_log(run, f"FAIL QA FIX {disp} · {it['set_key']}: {str(exc)[:220]}")
+            run["status"] = "cancelled" if run.get("cancelled") else "done"
+            run["stage"] = run["status"]
+            run["stage_detail"] = f"QA Fix Queue {run['status']} · {run['done_shots']}/{run['total_shots']} shots"
+        except asyncio.CancelledError:
+            run["status"] = "cancelled"
+            run["stage"] = "cancelled"
+        except Exception as exc:  # noqa: BLE001
+            run["status"] = "error"
+            run["stage"] = "error"
+            run["error"] = str(exc)[:300]
+        finally:
+            if ws is not None:
+                await ws.close()
+            run["ended_at"] = time.time()
+
+    run["_task"] = _spawn(_execute())
+    return run
+
+
+async def qa_queue_get(_req):
+    return web.json_response(_qa_queue_public(_qa_queue_load()))
+
+
+async def qa_queue_add(req):
+    d = await req.json()
+    incoming = d.get("items") if isinstance(d, dict) and isinstance(d.get("items"), list) else ([d] if isinstance(d, dict) else [])
+    if not incoming:
+        return web.json_response({"error": "Provide at least one item ({char_name, set_key, ...})"}, status=400)
+    async with _qa_lock():
+        data = _qa_queue_load()
+        added, merged = _qa_merge_items(data, incoming)
+        _qa_queue_save(data)
+    return web.json_response({**_qa_queue_public(data), "added": added, "merged": merged})
+
+
+async def qa_queue_sync_urgf(_req):
+    cfg = _site_cfg()
+    if not cfg.get("url") or not cfg.get("key"):
+        return web.json_response({"error": "Site not connected (set URL & factory key in Your site)."}, status=400)
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=45)) as s:
+        code, res = await _site_call(s, "GET", "/work-queue")
+        if code == 404:
+            code, res = await _site_call(s, "GET", "/review/work-queue")
+        if code >= 400 or not isinstance(res, dict):
+            return web.json_response({"error": f"UrGF work-queue returned {code}: {_site_err(res)}"}, status=502)
+    needs_regen = res.get("needs_regen") or []
+    incoming = []
+    for entry in needs_regen:
+        if not isinstance(entry, dict):
+            continue
+        char_name = str(entry.get("character_name") or entry.get("name") or "").strip()
+        set_key = str(entry.get("set_key") or "").strip()
+        if not char_name or not set_key:
+            continue
+        note = str(entry.get("review_note") or "").strip()
+        regen_items = entry.get("flagged_items") or entry.get("regen_items") or []
+        slots = [int(it["index"]) for it in regen_items if isinstance(it, dict) and str(it.get("index", "")).isdigit() and int(it["index"]) > 0]
+        item_notes = [str(it.get("regen_note") or "").strip() for it in regen_items if isinstance(it, dict) and it.get("regen_note")]
+        dropped = entry.get("dropped_items") or []
+        drop_reasons = [str(d.get("reason") or "").strip() for d in dropped if isinstance(d, dict) and d.get("reason")]
+        reason = "; ".join([x for x in [note, *item_notes] if x]) or "Flagged needs_regen in UrGF /review"
+        incoming.append({
+            "char_name": char_name,
+            "set_key": set_key,
+            "set_id": entry.get("set_id"),
+            "slots": slots,
+            "reason": reason,
+            "defects": sorted({*drop_reasons, *(str(r) for r in (entry.get("dropped_reasons") or []) if r)}),
+            "source": "urgf_review",
+        })
+    async with _qa_lock():
+        data = _qa_queue_load()
+        added, merged = _qa_merge_items(data, incoming)
+        _qa_queue_save(data)
+    return web.json_response({**_qa_queue_public(data), "added": added, "merged": merged, "urgf_regen_count": len(needs_regen)})
+
+
+async def qa_queue_patch(req):
+    d = await req.json()
+    async with _qa_lock():
+        data = _qa_queue_load()
+        if "auto_run_after_waves" in d:
+            data["auto_run_after_waves"] = bool(d["auto_run_after_waves"])
+        if "sample_only_default" in d:
+            data["sample_only_default"] = bool(d["sample_only_default"])
+        item_id = d.get("item_id")
+        patch = d.get("item_patch") or {}
+        if item_id and isinstance(patch, dict):
+            for it in data["items"]:
+                if it.get("id") == item_id:
+                    for fld in ("status", "rebuild_cutout", "sample_mode", "reason", "fix_note"):
+                        if fld in patch:
+                            it[fld] = patch[fld]
+                    if "slots" in patch and isinstance(patch["slots"], list):
+                        it["slots"] = sorted({int(x) for x in patch["slots"] if str(x).isdigit() and int(x) > 0})
+                    it["updated_at"] = int(time.time())
+                    break
+        _qa_queue_save(data)
+    return web.json_response(_qa_queue_public(data))
+
+
+async def qa_queue_delete(req):
+    item_id = req.match_info["id"]
+    async with _qa_lock():
+        data = _qa_queue_load()
+        data["items"] = [it for it in data["items"] if it.get("id") != item_id]
+        _qa_queue_save(data)
+    return web.json_response(_qa_queue_public(data))
+
+
+async def qa_queue_clear_done(_req):
+    async with _qa_lock():
+        data = _qa_queue_load()
+        data["items"] = [it for it in data["items"] if it.get("status") not in ("done", "sample_ready")]
+        _qa_queue_save(data)
+    return web.json_response(_qa_queue_public(data))
+
+
+async def qa_queue_run(req):
+    if any(r.get("status") in ("running", "paused") for r in WAVE_RUNS.values()):
+        return web.json_response({"error": "A wave or QA fix run is already active — wait for it to finish or pause/stop it first"}, status=409)
+    try:
+        d = await req.json()
+    except Exception:
+        d = {}
+    sample_mode = d.get("sample_mode") if isinstance(d, dict) and "sample_mode" in d else None
+    item_ids = d.get("item_ids") if isinstance(d, dict) and isinstance(d.get("item_ids"), list) else None
+    auto_push = bool(d.get("auto_push")) if isinstance(d, dict) else False
+    shots_catalog = d.get("shots_catalog") if isinstance(d, dict) and isinstance(d.get("shots_catalog"), list) else None
+    run = await _qa_queue_drain_task(sample_mode=sample_mode, item_ids=item_ids, auto_push=auto_push, shots_catalog=shots_catalog, trigger="manual")
+    if run is None:
+        return web.json_response({"ok": False, "queued_items": 0, "message": "No runnable queued QA items matched Studio characters."})
+    return web.json_response({"ok": True, "run": _wave_public(run), "queued_items": run["total_chars"]})
+
+
 def main():
     app = web.Application(client_max_size=2 * 1024 ** 3, middlewares=[show_errors])
     app.on_startup.append(on_start)
@@ -10915,6 +11658,9 @@ def main():
         web.post("/studio-api/train", train_start), web.get("/studio-api/train/{id}", train_status), web.post("/studio-api/train/{id}/cancel", train_cancel),
         web.get("/studio-api/waves", waves_list), web.post("/studio-api/waves/start", waves_start), web.get("/studio-api/waves/{id}", waves_status),
         web.post("/studio-api/waves/{id}/pause", waves_pause), web.post("/studio-api/waves/{id}/resume", waves_resume), web.post("/studio-api/waves/{id}/cancel", waves_cancel),
+        web.get("/studio-api/qa-queue", qa_queue_get), web.post("/studio-api/qa-queue/add", qa_queue_add), web.post("/studio-api/qa-queue/sync-urgf", qa_queue_sync_urgf),
+        web.patch("/studio-api/qa-queue", qa_queue_patch), web.delete("/studio-api/qa-queue/{id}", qa_queue_delete), web.post("/studio-api/qa-queue/clear-done", qa_queue_clear_done),
+        web.post("/studio-api/qa-queue/run", qa_queue_run),
         web.get("/studio-api/recent", recent),
         web.post("/studio-api/finish", finish), web.get("/studio-api/finish/{id}", finish_status),
         web.get("/studio-api/cost", cost),

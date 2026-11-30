@@ -17,22 +17,32 @@ import {
   WAVE_MODES,
   WAVE_PLACEHOLDERS,
   WAVE_RECIPES,
+  addQaQueueItems,
+  allBuiltinWaveShots,
   cancelWave,
+  clearDoneQaQueue,
+  deleteQaQueueItem,
+  fetchQaQueue,
   fetchWaveRun,
   fetchWaves,
   fixBullWordsInText,
   lintWaveShots,
   loadSavedWavePresets,
   parseBulkText,
+  patchQaQueue,
   pauseWave,
   quickUploadAsChar,
   resolveShotPreview,
   resumeWave,
+  runQaQueueNow,
   saveWavePresets,
   shotsToBulkText,
   startWave,
+  syncQaQueueFromUrGF,
   waveSetCoverage,
   type BulkDefaultSet,
+  type QaFixItem,
+  type QaFixQueueState,
   type QuickWaveUpload,
   type WaveBodyTier,
   type WaveEnvInfo,
@@ -61,9 +71,10 @@ interface WaveStore {
   selectedIds: string[];
   quickUploads: QuickWaveUpload[];
   options: WaveOptions;
-  editorTab: "bulk" | "cards" | "preview";
+  editorTab: "bulk" | "cards" | "preview" | "qa_queue";
   savedPresets: WavePreset[];
   env: WaveEnvInfo | null;
+  qaQueue: QaFixQueueState | null;
   activeRun: WaveRunStatus | null;
   launching: boolean;
   initialized: boolean;
@@ -81,8 +92,10 @@ interface WaveStore {
   removeQuickUpload: (id: string) => void;
   clearQuickUploads: () => void;
   setOptions: (patch: Partial<WaveOptions>) => void;
-  setEditorTab: (t: "bulk" | "cards" | "preview") => void;
+  setEditorTab: (t: "bulk" | "cards" | "preview" | "qa_queue") => void;
   refreshEnv: () => Promise<void>;
+  refreshQaQueue: () => Promise<void>;
+  setActiveRun: (run: WaveRunStatus | null) => void;
   pollRun: (id: string) => Promise<void>;
   launch: (override?: { charIds?: string[]; quickUploads?: QuickWaveUpload[] }) => Promise<void>;
   saveAsPreset: (name: string) => Promise<void>;
@@ -110,6 +123,7 @@ export const useWaveLauncher = create<WaveStore>((set, get) => ({
   editorTab: "bulk",
   savedPresets: [],
   env: null,
+  qaQueue: null,
   activeRun: null,
   launching: false,
   initialized: false,
@@ -182,11 +196,13 @@ export const useWaveLauncher = create<WaveStore>((set, get) => ({
 
   refreshEnv: async () => {
     try {
-      const [env, savedPresets] = await Promise.all([
+      const [env, savedPresets, qaQueue] = await Promise.all([
         fetchWaves().catch(() => null),
         get().initialized ? Promise.resolve(get().savedPresets) : loadSavedWavePresets(),
+        fetchQaQueue().catch(() => null),
       ]);
       const patch: Partial<WaveStore> = { initialized: true, savedPresets };
+      if (qaQueue) patch.qaQueue = qaQueue;
       if (env) {
         patch.env = env;
         const cur = get().activeRun;
@@ -199,6 +215,15 @@ export const useWaveLauncher = create<WaveStore>((set, get) => ({
     } catch { /* ignore when offline */ }
   },
 
+  refreshQaQueue: async () => {
+    try {
+      const qaQueue = await fetchQaQueue();
+      set({ qaQueue });
+    } catch { /* ignore when offline */ }
+  },
+
+  setActiveRun: (activeRun) => set({ activeRun }),
+
   pollRun: async (id) => {
     try {
       const prevDone = get().activeRun?.done_chars ?? 0;
@@ -206,9 +231,16 @@ export const useWaveLauncher = create<WaveStore>((set, get) => ({
       set({ activeRun: run });
       if (run.done_chars > prevDone || run.status === "done") {
         void reloadCharacters();
+        fetchQaQueue().then((qaQueue) => set({ qaQueue })).catch(() => {});
       }
       if (run.status !== "running" && run.status !== "paused") {
-        fetchWaves().then((env) => set({ env })).catch(() => {});
+        fetchWaves().then(async (env) => {
+          set({ env });
+          if (env.active_id && env.active_id !== run.id) {
+            const nextRun = await fetchWaveRun(env.active_id).catch(() => null);
+            if (nextRun) set({ activeRun: nextRun });
+          }
+        }).catch(() => {});
       }
     } catch { /* ignore transient poll errors */ }
   },
@@ -405,9 +437,9 @@ export function WaveLauncherDrawer() {
   const chars = useCharacters(useShallow((s) => s.list.filter((c) => isAdult(c) && !!masterPackRef(c))));
   const toast = useJobs((s) => s.toast);
   const {
-    waveId, shots, selectedIds, quickUploads, options, savedPresets, env, activeRun,
+    waveId, shots, selectedIds, quickUploads, options, savedPresets, env, qaQueue, activeRun,
     selectPreset, setSelectedIds, toggleChar, addQuickUpload, updateQuickUpload, removeQuickUpload, clearQuickUploads,
-    setOptions, saveAsPreset, deleteSavedPreset,
+    setOptions, setEditorTab, saveAsPreset, deleteSavedPreset, refreshQaQueue,
   } = useWaveLauncher();
   const [search, setSearch] = useState("");
   const [uploading, setUploading] = useState(false);
@@ -729,6 +761,31 @@ export function WaveLauncherDrawer() {
             <b>Auto-push finished sets to UrGF</b> <span className="text-dim">(<code>sets_only</code> — leave off to inspect locally first)</span>
           </span>
         </label>
+        <label className="flex cursor-pointer items-start gap-2 rounded border border-amber-400/35 bg-amber-400/[.06] p-2 text-[12px] text-ink">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={qaQueue?.auto_run_after_waves ?? true}
+            onChange={(e) => {
+              void patchQaQueue({ auto_run_after_waves: e.target.checked })
+                .then(() => refreshQaQueue())
+                .catch((err) => toast((err as Error).message, "bad", "batch"));
+            }}
+          />
+          <span className="flex-1">
+            <b>Auto-run "To Be Fixed" after Waves</b>{" "}
+            <span className="text-dim">
+              ({qaQueue?.counts.queued ?? 0} queued · {qaQueue?.counts.sample_ready ?? 0} samples)
+            </span>
+            <button
+              type="button"
+              onClick={(e) => { e.preventDefault(); setEditorTab("qa_queue"); }}
+              className="ml-1.5 text-[11px] font-semibold text-accent hover:underline"
+            >
+              Open queue →
+            </button>
+          </span>
+        </label>
         <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
           <input type="checkbox" className="mt-0.5" checked={options.drive_backup} onChange={(e) => setOptions({ drive_backup: e.target.checked })} />
           <span>Auto Google Drive backup every 15 chars &amp; at end</span>
@@ -799,15 +856,17 @@ export function WaveWorkspace() {
   const chars = useCharacters(useShallow((s) => s.list.filter((c) => isAdult(c) && !!masterPackRef(c))));
   const toast = useJobs((s) => s.toast);
   const {
-    waveId, waveName, globalPrefix, globalSuffix, bulkDefault, shots, bulkText, selectedIds, quickUploads, options, editorTab, activeRun,
-    setBulkText, setShots, setBulkDefault, setGlobalPrefix, setGlobalSuffix, setWaveName, setEditorTab, launch, clearMonitor,
+    waveId, waveName, globalPrefix, globalSuffix, bulkDefault, shots, bulkText, selectedIds, quickUploads, options, editorTab, qaQueue, activeRun,
+    setBulkText, setShots, setBulkDefault, setGlobalPrefix, setGlobalSuffix, setWaveName, setEditorTab, refreshQaQueue, setActiveRun, launch, clearMonitor,
   } = useWaveLauncher();
 
   const textRef = useRef<HTMLTextAreaElement>(null);
+  const qaImportRef = useRef<HTMLInputElement>(null);
   const [findStr, setFindStr] = useState("");
   const [replaceStr, setReplaceStr] = useState("");
   const [previewCharId, setPreviewCharId] = useState("");
   const [showLog, setShowLog] = useState(false);
+  const [qaBusy, setQaBusy] = useState(false);
 
   const enabledShots = useMemo(() => shots.filter((s) => s.enabled && s.prompt.trim()), [shots]);
   const issues = useMemo(() => lintWaveShots(shots, globalPrefix, globalSuffix), [shots, globalPrefix, globalSuffix]);
@@ -1037,21 +1096,29 @@ export function WaveWorkspace() {
         </div>
       )}
 
-      {/* Main 3-Tab Bulk Prompt Editor */}
+      {/* Main 4-Tab Bulk Prompt Editor + QA Fix Queue */}
       <div className="card flex flex-col gap-3 border border-line p-3.5">
         <div className="flex flex-wrap items-center gap-2 border-b border-line pb-2.5">
           {([
             ["bulk", `Bulk Text (Paste / Edit All)`],
             ["cards", `Shot Cards (${enabledShots.length}/${shots.length})`],
             ["preview", "Preview Resolved Prompts"],
+            ["qa_queue", `To Be Fixed on Queue (${qaQueue?.counts.queued ?? 0}${qaQueue?.counts.sample_ready ? ` · ${qaQueue.counts.sample_ready} samples` : ""})`],
           ] as const).map(([id, label]) => (
             <button
               key={id}
               type="button"
-              onClick={() => setEditorTab(id)}
+              onClick={() => {
+                setEditorTab(id);
+                if (id === "qa_queue") void refreshQaQueue();
+              }}
               className={cx(
                 "press h-8 rounded px-3 text-[12.5px] font-medium",
-                editorTab === id ? "bg-accent text-accentink font-semibold" : "bg-raised2 text-muted hover:text-ink",
+                editorTab === id
+                  ? "bg-accent text-accentink font-semibold"
+                  : id === "qa_queue" && (qaQueue?.counts.queued ?? 0) > 0
+                    ? "border border-amber-400/50 bg-amber-400/10 text-amber-200 hover:bg-amber-400/20"
+                    : "bg-raised2 text-muted hover:text-ink",
               )}
             >
               {label}
@@ -1304,7 +1371,264 @@ export function WaveWorkspace() {
             )}
           </div>
         )}
+
+        {/* TAB 4: TO BE FIXED ON QUEUE (Auto-Drain After Waves + Fix Samples) */}
+        {editorTab === "qa_queue" && (
+          <QaFixQueuePanel
+            qaQueue={qaQueue}
+            busy={qaBusy}
+            fileRef={qaImportRef}
+            onSyncUrGF={async () => {
+              setQaBusy(true);
+              try {
+                const res = await syncQaQueueFromUrGF();
+                useWaveLauncher.setState({ qaQueue: res });
+                toast(`Synced UrGF /review: +${res.added} new, ${res.merged} updated (${res.urgf_regen_count} regen sets on UrGF).`, "good", "batch");
+              } catch (e) {
+                toast((e as Error).message, "bad", "batch");
+              } finally {
+                setQaBusy(false);
+              }
+            }}
+            onImportFile={async (file) => {
+              setQaBusy(true);
+              try {
+                const parsed = JSON.parse(await file.text());
+                const items = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.items) ? parsed.items : [];
+                if (!items.length) throw new Error("JSON file has no items array.");
+                const res = await addQaQueueItems(items);
+                useWaveLauncher.setState({ qaQueue: res });
+                toast(`Imported QA rejections: +${res.added} queued, ${res.merged} merged.`, "good", "batch");
+              } catch (e) {
+                toast((e as Error).message, "bad", "batch");
+              } finally {
+                setQaBusy(false);
+              }
+            }}
+            onTogglePref={async (patch) => {
+              try {
+                const res = await patchQaQueue(patch);
+                useWaveLauncher.setState({ qaQueue: res });
+              } catch (e) {
+                toast((e as Error).message, "bad", "batch");
+              }
+            }}
+            onPatchItem={async (itemId, patch) => {
+              try {
+                const res = await patchQaQueue({ item_id: itemId, item_patch: patch });
+                useWaveLauncher.setState({ qaQueue: res });
+              } catch (e) {
+                toast((e as Error).message, "bad", "batch");
+              }
+            }}
+            onDeleteItem={async (itemId) => {
+              try {
+                const res = await deleteQaQueueItem(itemId);
+                useWaveLauncher.setState({ qaQueue: res });
+              } catch (e) {
+                toast((e as Error).message, "bad", "batch");
+              }
+            }}
+            onClearDone={async () => {
+              try {
+                const res = await clearDoneQaQueue();
+                useWaveLauncher.setState({ qaQueue: res });
+                toast("Cleared completed & sample-ready items.", "info", "batch");
+              } catch (e) {
+                toast((e as Error).message, "bad", "batch");
+              }
+            }}
+            onRunNow={async (sampleMode, itemIds) => {
+              setQaBusy(true);
+              try {
+                const res = await runQaQueueNow({
+                  sample_mode: sampleMode,
+                  item_ids: itemIds,
+                  shots_catalog: allBuiltinWaveShots(),
+                });
+                if (res.ok && res.run) {
+                  setActiveRun(res.run);
+                  toast(`Started QA Fix Queue (${res.queued_items} set${res.queued_items === 1 ? "" : "s"} · ${sampleMode ? "Sample Sheets" : "Repair & Save"}).`, "good", "batch");
+                } else {
+                  toast(res.message || "Nothing queued to run.", "info", "batch");
+                }
+                await refreshQaQueue();
+              } catch (e) {
+                toast((e as Error).message, "bad", "batch");
+              } finally {
+                setQaBusy(false);
+              }
+            }}
+          />
+        )}
       </div>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ QA Fix Queue ("To Be Fixed on Queue") Panel
+function QaFixQueuePanel({
+  qaQueue, busy, fileRef, onSyncUrGF, onImportFile, onTogglePref, onPatchItem, onDeleteItem, onClearDone, onRunNow,
+}: {
+  qaQueue: QaFixQueueState | null;
+  busy: boolean;
+  fileRef: React.RefObject<HTMLInputElement | null>;
+  onSyncUrGF: () => Promise<void>;
+  onImportFile: (file: File) => Promise<void>;
+  onTogglePref: (patch: { auto_run_after_waves?: boolean; sample_only_default?: boolean }) => Promise<void>;
+  onPatchItem: (itemId: string, patch: Partial<Pick<QaFixItem, "status" | "rebuild_cutout" | "sample_mode">>) => Promise<void>;
+  onDeleteItem: (itemId: string) => Promise<void>;
+  onClearDone: () => Promise<void>;
+  onRunNow: (sampleMode: boolean, itemIds?: string[]) => Promise<void>;
+}) {
+  const items = qaQueue?.items ?? [];
+  const counts = qaQueue?.counts ?? { total: 0, queued: 0, running: 0, sample_ready: 0, done: 0, error: 0 };
+  const sampleDefault = qaQueue?.sample_only_default ?? true;
+
+  return (
+    <div className="flex flex-col gap-3 text-[12px]">
+      {/* Controls & Auto-Drain Banner */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-400/35 bg-amber-400/[.06] p-3">
+        <div className="flex flex-col gap-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-ink">To Be Fixed on Queue</span>
+            <span className="rounded bg-amber-400/20 px-1.5 py-0.5 font-mono text-[10.5px] text-amber-200">{counts.queued} queued</span>
+            <span className="rounded bg-good/20 px-1.5 py-0.5 font-mono text-[10.5px] text-good">{counts.sample_ready} sample ready</span>
+            {counts.done > 0 && <span className="rounded bg-raised2 px-1.5 py-0.5 font-mono text-[10.5px] text-muted">{counts.done} done</span>}
+            {counts.error > 0 && <span className="rounded bg-bad/20 px-1.5 py-0.5 font-mono text-[10.5px] text-bad">{counts.error} error</span>}
+          </div>
+          <p className="text-[11.5px] text-dim">
+            After any Wave finishes, Studio automatically rebuilds flagged cutouts (e.g. white-glove leaks), regenerates ONLY rejected slots using the fixed recipes, and stitches labeled fix sample contact sheets before pushing.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Btn disabled={busy} onClick={() => void onSyncUrGF()}>Sync UrGF /review</Btn>
+          <Btn disabled={busy} onClick={() => fileRef.current?.click()}>Import QA JSON</Btn>
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".json,application/json"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void onImportFile(f);
+              e.target.value = "";
+            }}
+          />
+          {(counts.done > 0 || counts.sample_ready > 0) && (
+            <Btn disabled={busy} onClick={() => void onClearDone()}>Clear done</Btn>
+          )}
+          <Btn
+            kind="primary"
+            disabled={busy || counts.queued === 0 || !!qaQueue?.running}
+            onClick={() => void onRunNow(sampleDefault)}
+          >
+            <Icon name="play" size={12} /> {sampleDefault ? `Generate Samples (${counts.queued})` : `Run Fixes (${counts.queued})`}
+          </Btn>
+        </div>
+      </div>
+
+      {/* Automation Toggles */}
+      <div className="flex flex-wrap items-center gap-4 rounded border border-line bg-black/20 px-3 py-2">
+        <label className="flex cursor-pointer items-center gap-2 text-ink">
+          <input
+            type="checkbox"
+            checked={qaQueue?.auto_run_after_waves ?? true}
+            onChange={(e) => void onTogglePref({ auto_run_after_waves: e.target.checked })}
+          />
+          <span><b>Auto-run right after Waves finish</b> (unattended post-wave drain)</span>
+        </label>
+        <label className="flex cursor-pointer items-center gap-2 text-ink">
+          <input
+            type="checkbox"
+            checked={sampleDefault}
+            onChange={(e) => void onTogglePref({ sample_only_default: e.target.checked })}
+          />
+          <span><b>Sample-first mode</b> (stitch labeled <code>studio/qa_samples</code> sheets first; keep live UrGF sets untouched until approved)</span>
+        </label>
+      </div>
+
+      {/* Queue List */}
+      {items.length === 0 ? (
+        <div className="rounded border border-dashed border-line p-6 text-center text-dim">
+          No rejected sets queued yet. Click <b>Sync UrGF /review</b> to pull live <code>needs_regen</code> sets, or <b>Import QA JSON</b> to load our parallel QA agent rejections.
+        </div>
+      ) : (
+        <div className="flex max-h-[520px] flex-col gap-2 overflow-y-auto pr-1">
+          {items.map((it) => {
+            const stCls =
+              it.status === "sample_ready" ? "bg-good/20 text-good"
+              : it.status === "done" ? "bg-good/15 text-good"
+              : it.status === "running" ? "bg-accent/20 text-accent"
+              : it.status === "error" ? "bg-bad/20 text-bad"
+              : "bg-amber-400/20 text-amber-200";
+            return (
+              <div key={it.id} className="flex flex-col gap-1.5 rounded border border-line2 bg-black/25 p-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-ink">{it.char_name}</span>
+                  <code className="rounded bg-raised2 px-1.5 py-0.5 font-mono text-[11px] text-accent">{it.set_key}</code>
+                  <span className={cx("rounded px-1.5 py-0.5 font-mono text-[10px] uppercase", stCls)}>{it.status.replace("_", " ")}</span>
+                  <span className="font-mono text-[11px] text-muted">
+                    {it.slots.length ? `Slots: #${it.slots.join(", #")}` : "All slots in set"}
+                  </span>
+                  {it.defects.slice(0, 4).map((d) => (
+                    <span key={d} className="rounded bg-bad/15 px-1.5 py-0.5 font-mono text-[10px] text-bad">{d}</span>
+                  ))}
+                  <div className="ml-auto flex flex-wrap items-center gap-2">
+                    <label className="flex cursor-pointer items-center gap-1 text-[11px] text-muted" title="Purge stale cached cutout and rebuild bare-hands cutout first">
+                      <input
+                        type="checkbox"
+                        checked={it.rebuild_cutout}
+                        onChange={(e) => void onPatchItem(it.id, { rebuild_cutout: e.target.checked })}
+                      />
+                      <span>Rebuild cutout</span>
+                    </label>
+                    {it.sample_sheet && (
+                      <button
+                        type="button"
+                        onClick={() => openViewer([{ url: viewUrl(it.sample_sheet!), kind: "image", label: `${it.char_name} · ${it.set_key} QA Fix Sample` }])}
+                        className="press rounded bg-good/20 px-2 py-0.5 text-[11px] font-semibold text-good hover:bg-good/30"
+                      >
+                        View Sample Sheet
+                      </button>
+                    )}
+                    {it.status === "sample_ready" && (
+                      <button
+                        type="button"
+                        disabled={busy || !!qaQueue?.running}
+                        onClick={() => void onRunNow(false, [it.id])}
+                        className="press rounded bg-accent/20 px-2 py-0.5 text-[11px] font-semibold text-accent hover:bg-accent/30"
+                      >
+                        Approve &amp; Replace
+                      </button>
+                    )}
+                    {it.status !== "queued" && it.status !== "running" && (
+                      <button
+                        type="button"
+                        onClick={() => void onPatchItem(it.id, { status: "queued" })}
+                        className="text-[11px] text-muted hover:text-ink"
+                      >
+                        Re-queue
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      title="Remove from QA Fix Queue"
+                      onClick={() => void onDeleteItem(it.id)}
+                      className="px-1 text-dim hover:text-bad"
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+                <p className="text-[11.5px] leading-snug text-muted">{it.reason}</p>
+                {it.fix_note && <p className="text-[11px] text-accent">Fix recipe: {it.fix_note}</p>}
+                {it.error && <p className="text-[11px] text-bad">Error: {it.error}</p>}
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
