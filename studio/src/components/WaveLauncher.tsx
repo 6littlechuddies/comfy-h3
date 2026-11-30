@@ -40,6 +40,7 @@ import {
   saveWavePresets,
   shotsToBulkText,
   startWave,
+  syncKreaRefPoses,
   syncQaQueueFromUrGF,
   waveSetCoverage,
   type BulkDefaultSet,
@@ -751,8 +752,30 @@ export function WaveLauncherDrawer() {
         </label>
         <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
           <input type="checkbox" className="mt-0.5" checked={options.face_lock} onChange={(e) => setOptions({ face_lock: e.target.checked })} />
-          <span>Pass 3 · SAM 3 1024px Gen-0 Face Lock</span>
+          <span>Pass 3 · SAM 3 768px Gen-0 Face Lock <span className="text-dim">(6 steps · 1.9× faster, 1:1 lossless)</span></span>
         </label>
+        <div className="flex items-center justify-between gap-2 rounded border border-line2 bg-black/20 px-2 py-1.5 text-[11.5px] text-muted">
+          <span>
+            <b>CivitAI <code>krea ref</code> Poses:</b>{" "}
+            <span className="text-ink font-mono">{env?.pose_pools?.total ?? 50}</span>{" "}
+            <span className="text-dim">(auto-rotated, zero repeats)</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              void syncKreaRefPoses()
+                .then((res) => {
+                  useWaveLauncher.setState((s) => (s.env ? { env: { ...s.env, pose_pools: res.pose_pools } } : {}));
+                  toast(`Synced krea ref poses (+${res.added} new · ${res.pose_pools.total} total across ${res.scanned} refs)`, "good", "batch");
+                })
+                .catch((err) => toast((err as Error).message, "bad", "batch"));
+            }}
+            className="press tag-btn !h-6 !px-2 !text-[11px] !border-accent/50 text-accent"
+            title="Fetch newly bookmarked poses from your CivitAI krea ref collection (id=18193631) into the rotating pose pools"
+          >
+            Sync krea ref
+          </button>
+        </div>
         <label className="flex cursor-pointer items-start gap-2 rounded border border-good/35 bg-good/[.06] p-2 text-[12px] text-ink">
           <input type="checkbox" className="mt-0.5" checked={options.stage_batch} onChange={(e) => setOptions({ stage_batch: e.target.checked })} />
           <span>
