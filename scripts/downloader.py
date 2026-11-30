@@ -976,7 +976,22 @@ def main() -> int:
                     resolve(f, quiet=quiet)
                     if not f.get("error"): log(f"{f['name']}: CivitAI gave the link now"); f.pop("tries", None)
                     else: f["tries"] = f.get("tries", 0) + 1
-        want = [f for g in order for f in g["files"] if wanted(f) and not complete(f) and not f.get("error")]
+        # Photo-first fast boot: when a pictures-then-video preset (real / anime) is active, finish the primary
+        # picture groups before starting the huge FOLLOW groups (70 GB H3 video) so Studio unlocks in ~60-90 s
+        # instead of sharing slots and burning HF keys against video models. Clicking Next / Download now overrides.
+        sw_now = set(switches().get("now") or [])
+        follow_hold = set(FOLLOW.get(preset_id(), ())) - set(nxt) - sw_now
+        primary_pending = bool(follow_hold) and any(
+            wanted(f) and not complete(f) and not f.get("error")
+            for g in order if g["id"] not in follow_hold and g["id"] != "library" and not g.get("later")
+            for f in g["files"]
+        )
+        want = [
+            f for g in order
+            if not (primary_pending and g["id"] in follow_hold)
+            for f in g["files"]
+            if wanted(f) and not complete(f) and not f.get("error")
+        ]
         keys = {f["path"] for f in want}
         by_path = {f["path"]: f for g in groups for f in g["files"]}
         # restart only when you switched something: a group added or dropped, or a group moved up with "Next"
@@ -984,7 +999,7 @@ def main() -> int:
         changed = bool(keys - RUNNING) or any(not complete(by_path[x]) and not by_path[x].get("error") for x in RUNNING - keys) \
             or tuple(nxt) != launched_order
         if p is not None and p.poll() is None and changed:
-            log("queue changed (Later, Download now or Next was pressed) — restarting it")
+            log("queue changed (primary pictures done, or Later / Download now / Next pressed) — restarting it")
             p.terminate()
             try: p.wait(timeout=30)
             except subprocess.TimeoutExpired: p.kill(); p.wait()
