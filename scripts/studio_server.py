@@ -9778,6 +9778,30 @@ def _wave_expr_profile(shot: dict) -> dict | None:
     ftag = str(shot.get("ftag") or "").lower()
     tags = {str(t).strip().lower() for t in (shot.get("tags") or [])}
 
+    if ("finish_" in ftag and ("cuckold" in ftag or "cuckold_pov" in tags)):
+        if "bbc" in ftag or "bbc" in tags:
+            # Style 2 · Open-Mouth Tongue-Out Craving (14/14 anatomy-verified: ZERO TheLook in Pass 1!)
+            return {
+                "key": "cuck_finish_craving",
+                "p1_loras": [("emo", 0.32)],
+                "p3_loras": [("emo", 0.34)],
+                "p3_denoise": 0.23,
+                "p3_rb": 1.26,
+                "trig": "Detailed Emotions and Expressions,",
+                "p3_trig": "Detailed Emotions and Expressions,",
+                "expr_lock": "mouth clearly opened wide in needy pleasure with glossy tongue slightly extended catching cum drops, heavy-lidded glassy bedroom eyes gazing intensely at the camera, glistening white cum splashes preserved on her cheeks and lips, exact natural even skin tone matching the second picture cleanly",
+            }
+        # Style 1 · Wicked Cuckold Smirk (14/14 anatomy-verified: ZERO TheLook in Pass 1; TheLook isolated strictly inside Pass 3 SAM 3 face crop!)
+        return {
+            "key": "cuck_finish_smirk",
+            "p1_loras": [("emo", 0.30)],
+            "p3_loras": [("look", 0.34), ("emo", 0.24)],
+            "p3_denoise": 0.25,
+            "p3_rb": 1.28,
+            "trig": "Detailed Emotions and Expressions,",
+            "p3_trig": "LookDaal, Detailed Emotions and Expressions,",
+            "expr_lock": "wicked confident teasing half-smirk with lips slightly parted and corners curved playfully upward, narrowed intense hooded bedroom eyes sparkling mischievously straight at the viewer, playful arched brow, glistening white cum splashes preserved on her cheeks and lips, exact natural even skin tone matching the second picture cleanly",
+        }
     if "tongue" in ftag or "tongue_out" in tags or "facial_target" in tags:
         return {
             "key": "tongue_ecstasy",
@@ -9885,10 +9909,10 @@ def _wave_build_shot_graph(
             add_lora(p1_loras, "cum", 0.55)
             add_lora(p1_loras, "wet", 0.35)
         elif recipe == "combo_c":
-            add_lora(p1_loras, "cum", 0.72)
-            add_lora(p1_loras, "wet", 0.45)
-            add_lora(p1_loras, "snofs", 0.35)
-            add_lora(p1_loras, "look", 0.30)
+            # Lean cum matrix (1.20 base, ZERO TheLook in Pass 1 so total stays <= 1.52 with Emotions_V1 and standing-man anatomy never breaks)
+            add_lora(p1_loras, "cum", 0.65)
+            add_lora(p1_loras, "wet", 0.30)
+            add_lora(p1_loras, "snofs", 0.25)
         elif recipe == "solo_creampie":
             add_lora(p1_loras, "cum", 0.60)
             add_lora(p1_loras, "wet", 0.40)
@@ -10015,8 +10039,9 @@ def _wave_build_sam3_edit_graph(
     krea_unet = _wave_resolve_asset(_WAVE_KREA_UNET, env["unets"]) or _WAVE_KREA_UNET
     id_v2 = _wave_resolve_asset(_WAVE_ID_V2, env["loras"]) or _WAVE_ID_V2
     if expr:
+        p3_trig = expr.get("p3_trig") or expr["trig"]
         inst = (
-            f"{expr['trig']} crisp modern iPhone close-up crop of this exact woman's face from the second picture: "
+            f"{p3_trig} crisp modern iPhone close-up crop of this exact woman's face from the second picture: "
             f"lock her exact bone structure, eyes, nose, eyebrows, makeup, hair, and exact natural even complexion from the second picture "
             f"while preserving this crop's expression — {expr['expr_lock']}, accurate neutral room lighting, clean unretouched natural skin."
         )
@@ -10034,12 +10059,16 @@ def _wave_build_sam3_edit_graph(
         "2": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": id_v2, "strength_model": 1.0}},
     }
     mnode = ["2", 0]
-    if expr and expr.get("p3_lora"):
-        lk, lw = expr["p3_lora"]
+    p3_list = list(expr.get("p3_loras") or []) if expr else []
+    if expr and expr.get("p3_lora") and not p3_list:
+        p3_list = [expr["p3_lora"]]
+    p3_nid = 30
+    for lk, lw in p3_list:
         hit = _wave_resolve_asset(_WAVE_LORAS[lk], env["loras"])
         if hit:
-            eg["30"] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": mnode, "lora_name": hit, "strength_model": lw}}
-            mnode = ["30", 0]
+            eg[str(p3_nid)] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": mnode, "lora_name": hit, "strength_model": lw}}
+            mnode = [str(p3_nid), 0]
+            p3_nid += 1
     eg.update({
         "3": {"class_type": "ModelAttentionBackend", "inputs": {"model": mnode, "attention": "comfy kitchen attention"}},
         "4": {"class_type": "CLIPLoader", "inputs": {"clip_name": _WAVE_KREA_CLIP, "type": "krea2", "device": "default"}},
