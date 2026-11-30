@@ -28,6 +28,9 @@ async function j<T>(r: Response): Promise<T> {
 export function viewUrl(f: FileRef): string {
   if (f.type === "kept") return `/studio-api/kept/${f.subfolder ? f.subfolder + "/" : ""}${f.filename}${f.v ? `?v=${f.v}` : ""}`;
   const q = new URLSearchParams({ filename: f.filename, subfolder: f.subfolder || "", type: f.type });
+  if (f.type === "output" && (!f.subfolder || f.subfolder === "studio" || f.subfolder.startsWith("studio/"))) {
+    return `/studio-api/view?${q}${f.v ? `&v=${f.v}` : ""}`;
+  }
   return `/view?${q}`;
 }
 /** a small preview of a picture or a video's frame (made once on the rental, ~30 KB): for grids — the full file is viewUrl */

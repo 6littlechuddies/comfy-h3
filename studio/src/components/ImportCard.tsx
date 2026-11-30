@@ -37,12 +37,20 @@ function line(r: ImportRun): string {
     case "unpacking": return r.total ? `Unpacking pictures · ${r.done} of ${r.total}` : "Unpacking…";
     case "done": {
       const resNote = r.results === "copying"
-        ? r.res_bundle === "downloading"
-          ? ` · downloading your results bundle from ${cloud}${r.res_bundle_size ? ` · ${mb(r.res_bundle_got ?? 0)} of ${mb(r.res_bundle_size)}` : ""}`
-          : r.res_bundle === "unpacking"
-            ? ` · unpacking your results bundle${r.res_total ? ` · ${(r.res_have ?? 0).toLocaleString()} of ${r.res_total.toLocaleString()}` : "…"}`
-            : ` · your results are still coming from ${cloud}${r.res_total ? ` (pictures first, newest first) · ${(r.res_have ?? 0).toLocaleString()} of ${r.res_total.toLocaleString()}${resPace(r)}` : ""}`
-        : r.results === "failed" ? ` · some results didn't come back from ${cloud}` : "";
+        ? r.res_bundle === "indexing"
+          ? ` · indexing your catalog from ${cloud}…`
+          : r.res_bundle === "thumbs"
+            ? ` · streaming preview thumbnails from ${cloud}${r.res_bundle_size ? ` · ${mb(r.res_bundle_got ?? 0)} of ${mb(r.res_bundle_size)}` : ""}`
+            : r.res_bundle === "recent"
+              ? ` · streaming recent pictures from ${cloud}${r.res_bundle_size ? ` · ${mb(r.res_bundle_got ?? 0)} of ${mb(r.res_bundle_size)}` : ""}`
+              : r.res_bundle === "downloading"
+                ? ` · streaming your results bundle from ${cloud}${r.res_bundle_size ? ` · ${mb(r.res_bundle_got ?? 0)} of ${mb(r.res_bundle_size)}` : ""}`
+                : r.res_bundle === "unpacking"
+                  ? ` · unpacking your results bundle${r.res_total ? ` · ${(r.res_have ?? 0).toLocaleString()} of ${r.res_total.toLocaleString()}` : "…"}`
+                  : ` · your results are still coming from ${cloud}${r.res_total ? ` (pictures first, newest first) · ${(r.res_have ?? 0).toLocaleString()} of ${r.res_total.toLocaleString()}${resPace(r)}` : ""}`
+        : r.results === "done" && r.res_mode === "lazy" && (r.res_total ?? 0) > 0
+          ? ` · catalog ready (${(r.res_total ?? 0).toLocaleString()} files: ${(r.res_have ?? 0).toLocaleString()} local · ${(r.res_cloud ?? 0).toLocaleString()} on-demand${r.res_saved_bytes ? ` · ${mb(r.res_saved_bytes)} saved` : ""})`
+          : r.results === "failed" ? ` · some results didn't come back from ${cloud}` : "";
       return (r.result ? importNote(r.result) : "Done") + resNote;
     }
     case "error": return r.error || "Couldn't import that file";
@@ -78,7 +86,10 @@ export function ImportCard() {
   }, [r?.state, r?.results, hide]);
   if (!r || hidden || r.state === "none") return null;
   if (mini && r.state === "done" && r.results === "copying") {
-    const label = r.res_bundle === "downloading" ? `Bundle ${mb(r.res_bundle_got ?? 0)} / ${mb(r.res_bundle_size ?? 0)}`
+    const label = r.res_bundle === "indexing" ? "Indexing catalog…"
+      : r.res_bundle === "thumbs" ? `Thumbs ${mb(r.res_bundle_got ?? 0)} / ${mb(r.res_bundle_size ?? 0)}`
+      : r.res_bundle === "recent" ? `Recent ${mb(r.res_bundle_got ?? 0)} / ${mb(r.res_bundle_size ?? 0)}`
+      : r.res_bundle === "downloading" ? `Bundle ${mb(r.res_bundle_got ?? 0)} / ${mb(r.res_bundle_size ?? 0)}`
       : r.res_bundle === "unpacking" ? `Unpacking ${(r.res_have ?? 0).toLocaleString()} / ${(r.res_total ?? 0).toLocaleString()}`
       : r.res_total ? `Restoring ${(r.res_have ?? 0).toLocaleString()} / ${r.res_total.toLocaleString()}` : "Restoring…";
     return (

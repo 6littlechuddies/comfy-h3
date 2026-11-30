@@ -8,7 +8,7 @@
   GET     /studio-api/finish/<id>    job progress + result
   GET     /studio-api/cost           what this rental has cost so far (via the Vast API)
 """
-import asyncio, hashlib, html, json, os, re, shutil, subprocess, tarfile, time, uuid
+import asyncio, hashlib, html, json, os, random, re, shutil, subprocess, tarfile, time, uuid
 import aiohttp
 from urllib.parse import urlparse, quote, unquote
 from aiohttp import web
@@ -97,7 +97,7 @@ async def get_state(req):
 # when a machine happened to upload. A machine that restored an old copy uploads it with the old time, so it never wins.
 STAMP_FILE = os.path.join(STATE, "last_change.txt")
 WORK_STATE = {"characters", "scenes", "presets", "scene_presets", "lora_sets", "my_recipes", "settings", "styles", "loras", "models", "pose_blueprints",
-              "prefs", "edit_chats", "favorites", "inspo", "wordbank", "site_addr", "site_media", "speed", "plans", "chat_tests"}
+              "prefs", "edit_chats", "favorites", "inspo", "wordbank", "site_addr", "site_media", "speed", "plans", "chat_tests", "wave_presets"}
 
 
 def last_change() -> float:
@@ -150,8 +150,16 @@ async def delete_output(req):
         n += 1
         if isinstance(meta, dict) and meta.pop(f"{sub}/{fn}", None) is not None: meta_changed = True
         if os.path.abspath(p).startswith(studio_dir + os.sep):
-            cloud.append(os.path.relpath(os.path.abspath(p), studio_dir).replace(os.sep, "/"))
+            rel_c = os.path.relpath(os.path.abspath(p), studio_dir).replace(os.sep, "/")
+            cloud.append(rel_c)
+            CLOUD_DELETED.add(rel_c)
+            CLOUD_INDEX.pop(rel_c, None)
+            ct = _cloud_thumb_path(rel_c)
+            if ct:
+                try: os.remove(ct)
+                except OSError: pass
     if meta_changed: _state_write("catalog_meta", meta)
+    if cloud: _cloud_save_index()
     _CAT["at"] = 0.0
     if cloud and _proton_on():
         folder_ = (os.environ.get("PROTON_FOLDER") or "H3 Studio").strip("/")
@@ -196,6 +204,7 @@ async def upload(req):
 async def to_input(req):
     d = await req.json()
     src = safe_join(folder(d.get("type", "output")), d.get("subfolder", ""), d["filename"])
+    if d.get("type", "output") == "output": await _cloud_ensure_path(src)
     if not os.path.isfile(src): raise web.HTTPNotFound()
     if d.get("type") == "input" and not d.get("subfolder"):
         name = d["filename"]
@@ -233,6 +242,8 @@ async def inputs_ensure(req):
             src = safe_join(folder(s_.get("type", "output")), s_.get("subfolder", ""), s_["filename"]) if isinstance(s_, dict) and s_.get("filename") else None
         except web.HTTPException:
             src = None
+        if src and not os.path.isfile(src) and isinstance(s_, dict) and s_.get("type", "output") == "output":
+            await _cloud_ensure_path(src)
         if src and os.path.isfile(src):
             shutil.copy2(src, dest); continue
         missing.append(n)
@@ -352,8 +363,10 @@ async def make_board(req):
     srcs = []
     for f in files:
         p = safe_join(folder(f.get("type", "output")), f.get("subfolder", ""), f["filename"])
-        if not os.path.isfile(p): raise web.HTTPNotFound(text=f"{f['filename']} not found")
         srcs.append(p)
+    await _cloud_ensure_many(srcs)
+    for f, p in zip(files, srcs):
+        if not os.path.isfile(p): raise web.HTTPNotFound(text=f"{f['filename']} not found")
     import hashlib
     key = hashlib.sha1("|".join(f"{p}:{os.path.getmtime(p)}" for p in srcs).encode()).hexdigest()[:12]
     name = f"board_{key}.png"
@@ -365,13 +378,24 @@ async def make_board(req):
 async def recent(req):
     limit = int(req.query.get("limit", "40"))
     items = []
-    for root, _, files in os.walk(os.path.join(OUTPUT, "studio")):
+    seen_rel: set[str] = set()
+    studio_root = os.path.join(OUTPUT, "studio")
+    for root, _, files in os.walk(studio_root):
         if _CAT_SKIP.search(os.path.relpath(root, OUTPUT).replace(os.sep, "/")): continue
         for fn in files:
             k = kind_of(fn)
             if not k or _WORK_FILE.match(fn): continue
             p = os.path.join(root, fn)
-            items.append((os.path.getmtime(p), fn, os.path.relpath(root, OUTPUT), k))
+            rel_s = os.path.relpath(p, studio_root).replace(os.sep, "/")
+            seen_rel.add(rel_s)
+            items.append((os.path.getmtime(p), fn, os.path.relpath(root, OUTPUT).replace(os.sep, "/"), k))
+    for rel, meta in _cloud_load_index().items():
+        if rel in seen_rel or rel in CLOUD_DELETED or _is_result_junk(rel): continue
+        sub_part, fn = (rel.rsplit("/", 1) if "/" in rel else ("", rel))
+        sub = f"studio/{sub_part}" if sub_part else "studio"
+        k = meta.get("kind") or kind_of(fn)
+        if not k: continue
+        items.append((float(meta.get("mtime") or 0), fn, sub, k))
     items.sort(reverse=True)
     return web.json_response([{"filename": f, "subfolder": s, "type": "output", "kind": k, "mtime": m} for m, f, s, k in items[:limit]])
 
@@ -387,6 +411,7 @@ async def keep(req):
     d = await req.json()
     src_ref, dest = d["from"], kept_path(d["path"])
     src = safe_join(folder(src_ref.get("type", "output")), src_ref.get("subfolder", ""), src_ref["filename"])
+    if src_ref.get("type", "output") == "output": await _cloud_ensure_path(src)
     if not os.path.isfile(src): raise web.HTTPNotFound()
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     shutil.copy2(src, dest)
@@ -655,10 +680,11 @@ async def _drive_storage() -> dict | None:
     out: dict = {"name": _cloud(), "folder": folder}
     try:
         await _proton_setup()
-        (rc1, about), (rc2, size), (rc3, ex) = await asyncio.gather(
+        (rc1, about), (rc2, size), (rc3, ex), (rc4, top) = await asyncio.gather(
             _rclone("about", "proton:", "--json", timeout=60),
             _rclone("size", f"proton:{folder}", "--json", timeout=120),
-            _rclone("lsjson", f"proton:{folder}/exports", timeout=60))
+            _rclone("lsjson", f"proton:{folder}/exports", timeout=60),
+            _rclone("lsjson", f"proton:{folder}", "--files-only", timeout=60))
         def js(t: str, a: str = "{", b: str = "}"):
             try: return json.loads(t[t.index(a): t.rindex(b) + 1])
             except ValueError: return None
@@ -667,13 +693,19 @@ async def _drive_storage() -> dict | None:
         if rc3 == 0 and isinstance(e := js(ex, "[", "]"), list):
             out["exports"] = sorted(({"name": f.get("Name"), "size": f.get("Size", 0), "when": f.get("ModTime", "")} for f in e if not f.get("IsDir")),
                                     key=lambda f: f["when"], reverse=True)
+        if rc4 == 0 and isinstance(tf := js(top, "[", "]"), list):
+            top_map = {str(f.get("Name") or ""): int(f.get("Size") or 0) for f in tf if not f.get("IsDir")}
+            CLOUD_META["legacy_bundle_bytes"] = top_map.get("results.tar", 0)
+            out["legacy_bundle_bytes"] = top_map.get("results.tar", 0)
+            out["thumbs_bundle_bytes"] = top_map.get("thumbs.tar", 0)
+            out["recent_bundle_bytes"] = top_map.get("recent.tar", 0)
     except Exception as e:  # noqa: BLE001
         out["error"] = _redact(str(e))[:200]
     return out
 
 
 async def storage(req):
-    """GET (?refresh=1) → the rental's disk (models / results / other), results by project, and your drive"""
+    """GET (?refresh=1) → the rental's disk (models / results / other), results by project, lazy cloud status, and your drive"""
     du = shutil.disk_usage(COMFY_DIR)
     (mb, _), (rb, rn), (ib, _) = await asyncio.gather(*(asyncio.to_thread(_dir_bytes, d) for d in (MODELS, OUTPUT, INPUT)))
     items = await asyncio.to_thread(_catalog_scan)
@@ -687,25 +719,28 @@ async def storage(req):
         STORAGE["busy"] = True
         try: STORAGE.update(drive=await _drive_storage(), at=time.time())
         finally: STORAGE["busy"] = False
+    lazy = await asyncio.to_thread(_cloud_stats)
     return web.json_response({
         "disk": {"total": du.total, "used": du.used, "free": du.free},
         "models": mb, "results": rb, "results_files": rn, "inputs": ib,
         "projects": sorted(proj.values(), key=lambda p: -p["bytes"]),
         "drive": STORAGE["drive"], "drive_checked": STORAGE["at"],
+        "lazy": lazy,
     })
 
 
 async def storage_act(req):
-    """POST {do: "empty-trash" | "prune-exports", keep?: n}"""
+    """POST {do: "empty-trash" | "prune-exports" | "purge-legacy-bundle" | "purge-drive-work" | "rebuild-thumbs" | "download-all", keep?: n}"""
     d = await req.json()
     if not _proton_on(): raise web.HTTPBadRequest(text="No drive is set up in the template")
     await _proton_setup()
     folder = (os.environ.get("PROTON_FOLDER") or "H3 Studio").strip("/")
-    if d.get("do") == "empty-trash":
+    act = d.get("do")
+    if act == "empty-trash":
         rc, out = await _rclone("cleanup", "proton:", timeout=600)
         if rc: raise web.HTTPBadGateway(text=f"Couldn't empty the trash: {_redact(out)[-200:]}")
         msg = "Your drive's trash is empty"
-    elif d.get("do") == "prune-exports":
+    elif act == "prune-exports":
         keep = max(1, int(d.get("keep") or 3))
         rc, out = await _rclone("lsjson", f"proton:{folder}/exports", timeout=120)
         try: files = [f for f in json.loads(out[out.index("["): out.rindex("]") + 1]) if not f.get("IsDir") and str(f.get("Name", "")).endswith(".zip")]
@@ -714,6 +749,29 @@ async def storage_act(req):
         for f in files[keep:]:
             await _rclone("deletefile", "--drive-use-trash=false", f"proton:{folder}/exports/{f['Name']}", timeout=240)
         msg = f"Deleted {max(0, len(files) - keep)} older export{'s' if len(files) - keep != 1 else ''} — kept the newest {keep}"
+    elif act == "purge-legacy-bundle":
+        rc, out = await _rclone("deletefile", "--drive-use-trash=false", f"proton:{folder}/results.tar", timeout=300)
+        if rc != 0 and "not found" not in out.lower():
+            raise web.HTTPBadGateway(text=f"Couldn't delete old results.tar: {_redact(out)[-200:]}")
+        freed_gb = round(int(CLOUD_META.get("legacy_bundle_bytes") or 0) / (1 << 30), 2)
+        CLOUD_META["legacy_bundle_bytes"] = 0
+        msg = f"Deleted old results.tar{f' ({freed_gb} GB freed)' if freed_gb else ''} — Lazy Catalog stays active"
+    elif act == "purge-drive-work":
+        removed = []
+        for sub in ("_work", "_tmp", "tmp", "chat-draft", "Testing"):
+            rc, out = await _rclone("purge", "--drive-use-trash=false", f"proton:{folder}/results/{sub}", timeout=600)
+            if rc == 0: removed.append(sub)
+        msg = (f"Cleaned scratch folders from your drive ({', '.join(removed)})"
+               if removed else "No scratch folders (_work / _tmp / Testing) were found on your drive")
+    elif act == "rebuild-thumbs":
+        res = await _update_lazy_bundles(folder, force=True)
+        msg = f"Synced lazy catalog ({res['indexed']} indexed · {res['thumbs_uploaded']} thumbs · {res['recent_uploaded']} recent pics)"
+    elif act == "download-all":
+        if CLOUD_META.get("downloading_all"):
+            msg = "Full local download is already running in the background"
+        else:
+            _spawn(_cloud_download_all(folder))
+            msg = "Downloading all full-res files in the background — watch the bottom-left progress pill"
     else:
         raise web.HTTPBadRequest(text="unknown action")
     STORAGE["at"] = 0.0
@@ -2571,6 +2629,7 @@ async def media_meta(req):
     """What's inside one of your files (an upload, an output, a tray item)?"""
     d = await req.json()
     src = safe_join(folder(d.get("type", "input")), d.get("subfolder", ""), d["filename"])
+    if d.get("type", "input") == "output": await _cloud_ensure_path(src)
     if not os.path.isfile(src): raise web.HTTPNotFound()
     try:
         out = await asyncio.get_running_loop().run_in_executor(None, read_media_meta, src)
@@ -2588,6 +2647,7 @@ async def catalog_graph(req):
     """Return the embedded ComfyUI API graph of a picture so the Catalog can remake it in place with a fresh seed."""
     d = await req.json()
     src = safe_join(folder(d.get("type", "output")), d.get("subfolder", ""), d["filename"])
+    if d.get("type", "output") == "output": await _cloud_ensure_path(src)
     if not os.path.isfile(src): raise web.HTTPNotFound()
     try:
         out = await asyncio.get_running_loop().run_in_executor(None, read_media_meta, src)
@@ -2848,6 +2908,7 @@ async def finish_job(job: dict, d: dict):
     try:
         clips = d["clips"]
         if not clips: raise RuntimeError("no clips")
+        await _cloud_ensure_many([safe_join(folder(c.get("type", "output")), c.get("subfolder", ""), c["filename"]) for c in clips])
         W, H = d.get("width"), d.get("height")
         first = probe(safe_join(folder(clips[0].get("type", "output")), clips[0].get("subfolder", ""), clips[0]["filename"]))
         W = int(W or first.get("width") or 1344) // 2 * 2
@@ -3855,7 +3916,7 @@ async def proton_sync(full: bool = False, force: bool = False) -> None:
         if not err: await _proton_prune(folder)
         src = os.path.join(OUTPUT, "studio")
         if os.path.isdir(src):
-            args = ["copy", src, f"proton:{folder}/results", "--transfers", "4", "--checkers", "8", "--retries", "3", "--retries-sleep", "5s", "--low-level-retries", "15"]
+            args = ["copy", src, f"proton:{folder}/results", "--transfers", "4", "--checkers", "8", "--retries", "3", "--retries-sleep", "5s", "--low-level-retries", "15", *_RCLONE_JUNK_EXCLUDES]
             # only what's new since the last run that WORKED (+15 min margin) — a fixed window used to drop every result
             # made during a failing stretch (drive full, sign-in expired): once they aged past it they were never sent
             if not full and PROTON.get("last_ok"):
@@ -3868,7 +3929,7 @@ async def proton_sync(full: bool = False, force: bool = False) -> None:
         if err: raise RuntimeError(err)
         await _proton_prune(folder)
         PROTON.update(state="ok", last_ok=time.time(), error="")
-        # keep a single results.tar bundle on the drive so fresh rentals restore in ~20 s instead of one file per API call
+        # Lazy mode (default): sync tiny results_index.json + thumbs.tar + recent.tar (~5-15 s) instead of re-uploading a 28 GB results.tar
         if force: await _update_results_bundle(folder, force=True)
         else: _spawn(_update_results_bundle(folder, force=full))
     except Exception as e:  # noqa: BLE001
@@ -4192,21 +4253,543 @@ async def migrate_route(req):
     return web.json_response(MIGRATE)
 
 
-RESULTS_BUNDLE = {"count": 0, "at": 0.0, "running": False}
+RESULTS_BUNDLE = {"count": 0, "at": 0.0, "running": False, "thumbs": 0, "recent": 0}
 _PIC_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".json", ".txt")
+_IMG_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+_VID_EXTS = (".mp4", ".webm", ".mov", ".mkv")
+_JUNK_DIR_RE = re.compile(r"(^|/)(_work|_tmp|tmp|chat-draft|Testing)(/|$)", re.I)
+_JUNK_FILE_RE = re.compile(r"^(mask|plain|chat-draft)_\d+", re.I)
+_RCLONE_JUNK_EXCLUDES = [
+    "--exclude", "_work/**", "--exclude", "**/_work/**",
+    "--exclude", "_tmp/**", "--exclude", "**/_tmp/**",
+    "--exclude", "tmp/**", "--exclude", "**/tmp/**",
+    "--exclude", "chat-draft/**", "--exclude", "**/chat-draft/**",
+    "--exclude", "Testing/**", "--exclude", "**/Testing/**",
+    "--exclude", "mask_[0-9]*", "--exclude", "plain_[0-9]*", "--exclude", "chat-draft_[0-9]*",
+    "--exclude", ".*", "--exclude", "*.tmp", "--exclude", "*.part", "--exclude", "*.h3part", "--exclude", "*.h3fetch*",
+]
+
+# Lazy Catalog: instead of pulling a 28 GB monolithic results.tar on every boot, fresh rentals load a tiny
+# results_index.json (~300 KB) + streamed thumbs.tar (~50-150 MB WebP previews) + optional recent.tar (last 3 days
+# of pictures, capped at 250 MB). Any older full-res photo or video is fetched transparently from Drive on first click
+# and cached on disk. PROTON_LAZY=0 reverts to full upfront restore (still stream-unpacked and junk-free).
+CLOUD_INDEX_FILE = os.path.join(STATE, "cloud_index.json")
+CLOUD_THUMB_BASE = os.environ.get("H3_THUMBS") or os.path.join(os.path.dirname(os.path.realpath(OUTPUT)), "h3_thumbs")
+CLOUD_THUMB_DIR = os.path.join(CLOUD_THUMB_BASE, "cloud")
+CLOUD_INDEX: dict[str, dict] = {}
+CLOUD_DELETED: set[str] = set()
+CLOUD_META: dict = {"mode": "lazy", "indexed": 0, "thumbs_have": 0, "recent_have": 0, "legacy_bundle_bytes": 0,
+                    "fetched_count": 0, "fetched_bytes": 0, "at": 0.0, "downloading_all": False}
+_CLOUD_INDEX_LOADED = False
+_CLOUD_INFLIGHT: dict[str, asyncio.Future] = {}
+_CLOUD_FETCH_SEM: asyncio.Semaphore | None = None
+_CLOUD_THUMB_INFLIGHT: dict[str, asyncio.Future] = {}
+_CLOUD_THUMB_SEM: asyncio.Semaphore | None = None
+_DRIVE_TOK_CACHE = {"token": "", "exp": 0.0}
+_DRIVE_TOK_LOCK: asyncio.Lock | None = None
+
+
+def _cloud_lazy_on() -> bool:
+    return os.environ.get("PROTON_LAZY", "1") != "0"
+
+
+def _cloud_recent_days() -> float:
+    try: return max(0.0, float(os.environ.get("PROTON_RECENT_DAYS", "3") or 0))
+    except ValueError: return 3.0
+
+
+def _cloud_recent_mb() -> int:
+    try: return max(0, int(os.environ.get("PROTON_RECENT_MB", "250") or 0))
+    except ValueError: return 250
+
+
+def _is_result_junk(rel: str) -> bool:
+    rel = (rel or "").replace("\\", "/").strip("/")
+    if not rel: return True
+    fn = rel.rsplit("/", 1)[-1]
+    if fn.startswith(".") or fn.endswith((".tmp", ".part", ".h3part")) or ".h3fetch" in fn: return True
+    if _JUNK_DIR_RE.search(rel): return True
+    if _JUNK_FILE_RE.match(fn): return True
+    return False
+
+
+def _cloud_kind(name: str) -> str | None:
+    lo = (name or "").lower()
+    if lo.endswith(_IMG_EXTS): return "image"
+    if lo.endswith(_VID_EXTS): return "video"
+    return None
+
+
+def _cloud_rel_from_path(p: str) -> str | None:
+    if not p: return None
+    try:
+        studio_root = os.path.realpath(os.path.join(OUTPUT, "studio"))
+        rp = os.path.realpath(p)
+        if not rp.startswith(studio_root + os.sep): return None
+        rel = os.path.relpath(rp, studio_root).replace("\\", "/")
+        if not rel or rel.startswith("..") or rel == ".": return None
+        return rel
+    except OSError:
+        return None
+
+
+def _cloud_thumb_path(rel: str) -> str | None:
+    rel = (rel or "").replace("\\", "/").strip("/")
+    if not rel or ".." in rel.split("/"): return None
+    try:
+        return safe_join(CLOUD_THUMB_DIR, rel + ".webp")
+    except web.HTTPException:
+        return None
+
+
+def _cloud_load_index() -> dict[str, dict]:
+    global _CLOUD_INDEX_LOADED
+    if _CLOUD_INDEX_LOADED: return CLOUD_INDEX
+    _CLOUD_INDEX_LOADED = True
+    try:
+        raw = json.load(open(CLOUD_INDEX_FILE))
+        items = raw.get("items") if isinstance(raw, dict) else None
+        if isinstance(items, dict):
+            for rel, meta in items.items():
+                if not isinstance(rel, str) or not isinstance(meta, dict) or _is_result_junk(rel): continue
+                k = meta.get("kind") or _cloud_kind(rel)
+                if not k: continue
+                CLOUD_INDEX[rel] = {
+                    "size": int(meta.get("size") or 0),
+                    "mtime": float(meta.get("mtime") or 0),
+                    "kind": k,
+                    **({"id": str(meta["id"])} if meta.get("id") else {}),
+                }
+            CLOUD_META["indexed"] = len(CLOUD_INDEX)
+            CLOUD_META["at"] = float(raw.get("at") or CLOUD_META.get("at") or 0)
+    except (OSError, ValueError):
+        pass
+    return CLOUD_INDEX
+
+
+def _cloud_save_index() -> None:
+    try:
+        os.makedirs(STATE, exist_ok=True)
+        payload = {"v": 1, "at": time.time(), "items": CLOUD_INDEX}
+        tmp = CLOUD_INDEX_FILE + f".{os.getpid()}.tmp"
+        with open(tmp, "w") as f: json.dump(payload, f, separators=(",", ":"))
+        os.replace(tmp, CLOUD_INDEX_FILE)
+        CLOUD_META["indexed"] = len(CLOUD_INDEX)
+        CLOUD_META["at"] = payload["at"]
+    except OSError as e:
+        print("!! cloud index save:", e, flush=True)
+
+
+def _cloud_entry_for_path(p: str) -> tuple[str | None, dict | None]:
+    rel = _cloud_rel_from_path(p)
+    if not rel or rel in CLOUD_DELETED: return None, None
+    idx = _cloud_load_index()
+    ent = idx.get(rel)
+    return (rel, ent) if ent is not None else (rel, None)
+
+
+def _cloud_has_path(p: str) -> bool:
+    _, ent = _cloud_entry_for_path(p)
+    return ent is not None
+
+
+def _parse_iso_mtime(mt: str) -> float:
+    if not mt: return 0.0
+    try:
+        from datetime import datetime
+        return datetime.fromisoformat(str(mt).replace("Z", "+00:00")[:32]).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _cloud_merge_lsjson(files: list) -> int:
+    """merge `rclone lsjson -R --fast-list --files-only proton:<folder>/results` output into CLOUD_INDEX"""
+    _cloud_load_index()
+    added = 0
+    seen_remote: set[str] = set()
+    for f in files or []:
+        if not isinstance(f, dict) or f.get("IsDir"): continue
+        rel = str(f.get("Path") or f.get("Name") or "").replace("\\", "/").lstrip("/")
+        if not rel or _is_result_junk(rel) or rel in CLOUD_DELETED: continue
+        k = _cloud_kind(rel)
+        if not k: continue
+        seen_remote.add(rel)
+        mt = _parse_iso_mtime(str(f.get("ModTime") or ""))
+        sz = int(f.get("Size") or 0)
+        fid = str(f.get("ID") or "")
+        prev = CLOUD_INDEX.get(rel)
+        if prev is None: added += 1
+        CLOUD_INDEX[rel] = {
+            "size": sz or (prev or {}).get("size", 0),
+            "mtime": mt or (prev or {}).get("mtime", 0.0),
+            "kind": k,
+            **({"id": fid} if fid else ({"id": prev["id"]} if prev and prev.get("id") else {})),
+        }
+    # drop stale index entries no longer on Drive AND not on local disk
+    if seen_remote:
+        studio_root = os.path.join(OUTPUT, "studio")
+        for rel in list(CLOUD_INDEX.keys()):
+            if rel not in seen_remote and not os.path.isfile(os.path.join(studio_root, rel)):
+                CLOUD_INDEX.pop(rel, None)
+    _cloud_save_index()
+    _CAT["at"] = 0.0
+    return added
+
+
+def _cloud_merge_local_into_index() -> int:
+    """record all non-junk local files in OUTPUT/studio into CLOUD_INDEX so results_index.json stays complete"""
+    _cloud_load_index()
+    src = os.path.join(OUTPUT, "studio")
+    if not os.path.isdir(src): return 0
+    n = 0
+    for dp, dirs, fs in os.walk(src):
+        rel_dir = os.path.relpath(dp, src).replace("\\", "/")
+        if rel_dir != "." and _JUNK_DIR_RE.search(rel_dir):
+            dirs[:] = []
+            continue
+        for fn in fs:
+            rel = fn if rel_dir == "." else f"{rel_dir}/{fn}"
+            if _is_result_junk(rel) or rel in CLOUD_DELETED: continue
+            k = _cloud_kind(fn)
+            if not k: continue
+            full = os.path.join(dp, fn)
+            try: st = os.stat(full)
+            except OSError: continue
+            prev = CLOUD_INDEX.get(rel) or {}
+            CLOUD_INDEX[rel] = {
+                "size": st.st_size,
+                "mtime": st.st_mtime,
+                "kind": k,
+                **({"id": prev["id"]} if prev.get("id") else {}),
+            }
+            n += 1
+    _cloud_save_index()
+    return n
+
+
+def _cloud_stats() -> dict:
+    """summary of lazy catalog state for Storage & import status"""
+    idx = _cloud_load_index()
+    studio_root = os.path.join(OUTPUT, "studio")
+    local_n = cloud_only_n = cloud_only_b = local_b = 0
+    local_rels: set[str] = set()
+    if os.path.isdir(studio_root):
+        for dp, dirs, fs in os.walk(studio_root):
+            rel_dir = os.path.relpath(dp, studio_root).replace("\\", "/")
+            if rel_dir != "." and _JUNK_DIR_RE.search(rel_dir):
+                dirs[:] = []
+                continue
+            for fn in fs:
+                rel = fn if rel_dir == "." else f"{rel_dir}/{fn}"
+                if _is_result_junk(rel) or not _cloud_kind(fn): continue
+                try: sz = os.path.getsize(os.path.join(dp, fn))
+                except OSError: continue
+                local_rels.add(rel); local_n += 1; local_b += sz
+    for rel, meta in idx.items():
+        if rel not in local_rels:
+            cloud_only_n += 1
+            cloud_only_b += int(meta.get("size") or 0)
+    thumbs_n = 0
+    if os.path.isdir(CLOUD_THUMB_DIR):
+        for _, _, fs in os.walk(CLOUD_THUMB_DIR):
+            thumbs_n += sum(1 for fn in fs if fn.endswith(".webp"))
+    return {
+        "mode": "lazy" if _cloud_lazy_on() else "full",
+        "indexed": max(len(idx), local_n + cloud_only_n),
+        "local": local_n,
+        "local_bytes": local_b,
+        "cloud_only": cloud_only_n,
+        "cloud_bytes": cloud_only_b,
+        "thumbs_cached": thumbs_n,
+        "legacy_bundle_bytes": int(CLOUD_META.get("legacy_bundle_bytes") or 0),
+        "fetched_count": int(CLOUD_META.get("fetched_count") or 0),
+        "fetched_bytes": int(CLOUD_META.get("fetched_bytes") or 0),
+        "recent_days": _cloud_recent_days(),
+        "recent_mb": _cloud_recent_mb(),
+        "downloading_all": bool(CLOUD_META.get("downloading_all")),
+    }
+
+
+def _read_drive_access_token() -> tuple[str, float]:
+    """read Google Drive OAuth access_token + expiry epoch directly from rclone's PROTON_CONF (rclone handles refresh)"""
+    import configparser
+    if not os.path.isfile(PROTON_CONF): return "", 0.0
+    cp = configparser.RawConfigParser()
+    try: cp.read(PROTON_CONF)
+    except Exception: return "", 0.0
+    if not cp.has_section("proton") or cp.get("proton", "type", fallback="") != "drive": return "", 0.0
+    raw = cp.get("proton", "token", fallback="").strip()
+    if not raw: return "", 0.0
+    try: tok = json.loads(raw)
+    except ValueError: return "", 0.0
+    at = str(tok.get("access_token") or "")
+    exp = _parse_iso_mtime(str(tok.get("expiry") or ""))
+    return at, exp
+
+
+async def _drive_access_token(force_refresh: bool = False) -> str:
+    """return a valid Google Drive Bearer token, letting rclone refresh PROTON_CONF when expired"""
+    global _DRIVE_TOK_LOCK
+    if not _gdrive_token(): return ""
+    now = time.time()
+    if not force_refresh and _DRIVE_TOK_CACHE["token"] and _DRIVE_TOK_CACHE["exp"] > now + 90:
+        return _DRIVE_TOK_CACHE["token"]
+    _DRIVE_TOK_LOCK = _DRIVE_TOK_LOCK or asyncio.Lock()
+    async with _DRIVE_TOK_LOCK:
+        now = time.time()
+        if not force_refresh and _DRIVE_TOK_CACHE["token"] and _DRIVE_TOK_CACHE["exp"] > now + 90:
+            return _DRIVE_TOK_CACHE["token"]
+        await _proton_setup()
+        tok, exp = _read_drive_access_token()
+        if force_refresh or not tok or (exp and exp <= now + 90):
+            await _rclone("about", "proton:", "--json", timeout=45)
+            tok, exp = _read_drive_access_token()
+        if tok:
+            _DRIVE_TOK_CACHE.update(token=tok, exp=exp or (now + 1800))
+        return tok
+
+
+def _save_webp_bytes(raw: bytes, dst: str, max_w: int = 384) -> bool:
+    import io
+    from PIL import Image, ImageOps
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    tmp = dst + f".{os.getpid()}.tmp.webp"
+    try:
+        im = Image.open(io.BytesIO(raw))
+        im = ImageOps.exif_transpose(im)
+        if im.mode in ("RGBA", "LA", "P"):
+            im = im.convert("RGBA"); bg = Image.new("RGB", im.size, (24, 24, 27)); bg.paste(im, mask=im.split()[-1]); im = bg
+        else:
+            im = im.convert("RGB")
+        im.thumbnail((max_w, max_w * 3), Image.LANCZOS)
+        im.save(tmp, "WEBP", quality=74, method=4)
+        os.replace(tmp, dst)
+        return True
+    except Exception:
+        try: os.remove(tmp)
+        except OSError: pass
+        return False
+
+
+async def _cloud_fetch_drive_thumb(rel: str, file_id: str) -> str | None:
+    """grab Google Drive's pre-rendered ~25 KB thumbnail for any image OR video without downloading the full file"""
+    global _CLOUD_THUMB_SEM
+    if not file_id or not _gdrive_token(): return None
+    dst = _cloud_thumb_path(rel)
+    if not dst: return None
+    if os.path.isfile(dst): return dst
+    inflight = _CLOUD_THUMB_INFLIGHT.get(rel)
+    if inflight is not None:
+        return await asyncio.shield(inflight)
+    loop = asyncio.get_running_loop()
+    fut: asyncio.Future = loop.create_future()
+    _CLOUD_THUMB_INFLIGHT[rel] = fut
+    _CLOUD_THUMB_SEM = _CLOUD_THUMB_SEM or asyncio.Semaphore(12)
+    try:
+        async with _CLOUD_THUMB_SEM:
+            if os.path.isfile(dst):
+                fut.set_result(dst); return dst
+            tok = await _drive_access_token()
+            if not tok:
+                fut.set_result(None); return None
+            s = _http()
+            meta_url = f"https://www.googleapis.com/drive/v3/files/{quote(file_id, safe='')}?fields=thumbnailLink&supportsAllDrives=true"
+            tlink = ""
+            for attempt in range(2):
+                async with s.get(meta_url, headers={"Authorization": f"Bearer {tok}"}, timeout=aiohttp.ClientTimeout(total=15)) as r:
+                    if r.status == 401 and attempt == 0:
+                        tok = await _drive_access_token(force_refresh=True)
+                        if not tok: break
+                        continue
+                    if r.status == 200:
+                        body = await r.json()
+                        tlink = str(body.get("thumbnailLink") or "")
+                    break
+            if not tlink:
+                fut.set_result(None); return None
+            hi_url = re.sub(r"=s\d+$", "=s512", tlink)
+            raw = b""
+            for hdrs in ({}, {"Authorization": f"Bearer {tok}"}):
+                try:
+                    async with s.get(hi_url, headers=hdrs, timeout=aiohttp.ClientTimeout(total=20)) as r2:
+                        if r2.status == 200:
+                            raw = await r2.read()
+                            if raw: break
+                except Exception:
+                    continue
+            if not raw and hi_url != tlink:
+                try:
+                    async with s.get(tlink, timeout=aiohttp.ClientTimeout(total=20)) as r3:
+                        if r3.status == 200: raw = await r3.read()
+                except Exception:
+                    pass
+            ok = bool(raw) and await asyncio.to_thread(_save_webp_bytes, raw, dst, 384)
+            res = dst if ok else None
+            fut.set_result(res)
+            return res
+    except Exception:
+        if not fut.done(): fut.set_result(None)
+        return None
+    finally:
+        _CLOUD_THUMB_INFLIGHT.pop(rel, None)
+
+
+async def _cloud_ensure_path(p: str) -> bool:
+    """transparently materialize a missing output/studio file from cloud Drive on first demand, with per-file dedup"""
+    global _CLOUD_FETCH_SEM
+    if not p: return False
+    if os.path.isfile(p): return True
+    if not _proton_on(): return False
+    rel, ent = _cloud_entry_for_path(p)
+    if not rel or rel in CLOUD_DELETED or _is_result_junk(rel): return False
+    # allow fetching indexed files, or unindexed files when index hasn't finished bootstrapping yet
+    if ent is None and CLOUD_META.get("at", 0) > 0: return False
+    inflight = _CLOUD_INFLIGHT.get(rel)
+    if inflight is not None:
+        return await asyncio.shield(inflight)
+    loop = asyncio.get_running_loop()
+    fut: asyncio.Future = loop.create_future()
+    _CLOUD_INFLIGHT[rel] = fut
+    _CLOUD_FETCH_SEM = _CLOUD_FETCH_SEM or asyncio.Semaphore(8)
+    tmp = f"{p}.h3fetch.{uuid.uuid4().hex[:8]}"
+    try:
+        async with _CLOUD_FETCH_SEM:
+            if os.path.isfile(p):
+                fut.set_result(True); return True
+            await _proton_setup()
+            folder_ = (os.environ.get("PROTON_FOLDER") or "H3 Studio").strip("/")
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            rc, out = await _rclone("copyto", f"proton:{folder_}/results/{rel}", tmp, "--retries", "2", "--low-level-retries", "6", timeout=600)
+            if rc == 0 and os.path.isfile(tmp):
+                mt = float((ent or {}).get("mtime") or 0)
+                if mt > 0:
+                    try: os.utime(tmp, (mt, mt))
+                    except OSError: pass
+                sz = os.path.getsize(tmp)
+                os.replace(tmp, p)
+                CLOUD_META["fetched_count"] = int(CLOUD_META.get("fetched_count") or 0) + 1
+                CLOUD_META["fetched_bytes"] = int(CLOUD_META.get("fetched_bytes") or 0) + sz
+                fut.set_result(True)
+                return True
+            try: os.remove(tmp)
+            except OSError: pass
+            fut.set_result(False)
+            return False
+    except Exception as e:  # noqa: BLE001
+        print(f"!! on-demand fetch {rel}:", _redact(str(e))[:200], flush=True)
+        try: os.remove(tmp)
+        except OSError: pass
+        if not fut.done(): fut.set_result(False)
+        return False
+    finally:
+        _CLOUD_INFLIGHT.pop(rel, None)
+
+
+async def _cloud_ensure_ref(ref: dict) -> str | None:
+    if not isinstance(ref, dict) or not ref.get("filename"): return None
+    try: p = _file_of(ref)
+    except web.HTTPException: return None
+    if os.path.isfile(p): return p
+    if ref.get("type", "output") == "output" and await _cloud_ensure_path(p):
+        return p
+    return p if os.path.isfile(p) else None
+
+
+async def _cloud_ensure_many(paths: list[str]) -> None:
+    need = [p for p in dict.fromkeys(paths) if p and not os.path.isfile(p)]
+    if need:
+        await asyncio.gather(*(_cloud_ensure_path(p) for p in need))
+
+
+class _CountingReader:
+    def __init__(self, raw, on_bytes=None):
+        self._raw = raw
+        self._on = on_bytes
+        self.got = 0
+        self._last = 0
+
+    def read(self, n: int = -1) -> bytes:
+        b = self._raw.read(n)
+        if b:
+            self.got += len(b)
+            if self._on and self.got - self._last >= 262144:
+                self._last = self.got
+                self._on(self.got)
+        return b
+
+
+def _stream_unpack_tar(remote_path: str, dest: str, on_bytes=None, on_file=None, skip_existing: bool = True,
+                       skip_junk: bool = False, timeout: int = 3600) -> tuple[int, int, str]:
+    """stream `rclone cat <remote_path>` directly into tarfile without buffering the archive on disk"""
+    os.makedirs(dest, exist_ok=True)
+    root = os.path.realpath(dest)
+    proc = subprocess.Popen(
+        ["rclone", "--config", PROTON_CONF, "cat", remote_path, "--retries", "3"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    n = 0
+    err_msg = ""
+    reader = _CountingReader(proc.stdout, on_bytes=on_bytes)
+    try:
+        with tarfile.open(fileobj=reader, mode="r|*") as tf:
+            for m in tf:
+                if not m.isfile(): continue
+                rel = os.path.normpath(m.name.lstrip("/\\"))
+                if rel in ("", ".") or rel.startswith("..") or os.path.isabs(rel): continue
+                if skip_junk and _is_result_junk(rel): continue
+                target = os.path.realpath(os.path.join(root, rel))
+                if target != root and not target.startswith(root + os.sep): continue
+                n += 1
+                if skip_existing and os.path.exists(target):
+                    if on_file and n % 25 == 0: on_file(n)
+                    continue
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                fsrc = tf.extractfile(m)
+                if fsrc is None: continue
+                tmp = target + ".h3part"
+                try:
+                    with open(tmp, "wb") as fdst:
+                        shutil.copyfileobj(fsrc, fdst, 1024 * 1024)
+                    if m.mtime:
+                        try: os.utime(tmp, (m.mtime, m.mtime))
+                        except OSError: pass
+                    os.replace(tmp, target)
+                except OSError:
+                    try: os.remove(tmp)
+                    except OSError: pass
+                if on_file and n % 25 == 0: on_file(n)
+    except Exception as e:  # noqa: BLE001
+        err_msg = str(e)[:200]
+        try: proc.kill()
+        except OSError: pass
+    finally:
+        try:
+            if proc.stdout: proc.stdout.close()
+        except OSError: pass
+        try:
+            _, stderr_b = proc.communicate(timeout=30)
+            if not err_msg and stderr_b: err_msg = stderr_b.decode(errors="ignore")[-250:]
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        if on_bytes: on_bytes(reader.got)
+        if on_file: on_file(n)
+    return proc.returncode or 0, n, err_msg
 
 
 def _pack_results_tar(src: str, tar_path: str) -> int:
-    """pack studio results into one uncompressed .tar (pictures first, newest first) so a fresh rental can pull
-    thousands of files in a single Drive request instead of hitting Google's per-file rate limit"""
+    """pack non-junk studio results into one uncompressed .tar (pictures first, newest first)"""
     items: list[tuple[int, float, str, str]] = []
-    for root, _, files in os.walk(src):
+    for root, dirs, files in os.walk(src):
+        rel_dir = os.path.relpath(root, src).replace("\\", "/")
+        if rel_dir != "." and _JUNK_DIR_RE.search(rel_dir):
+            dirs[:] = []
+            continue
         for fn in files:
-            if fn.startswith(".") or fn.endswith((".tmp", ".part")): continue
+            rel = fn if rel_dir == "." else f"{rel_dir}/{fn}"
+            if _is_result_junk(rel): continue
             full = os.path.join(root, fn)
             try: mt = os.path.getmtime(full)
             except OSError: continue
-            rel = os.path.relpath(full, src).replace("\\", "/")
             is_pic = 0 if fn.lower().endswith(_PIC_EXTS) else 1
             items.append((is_pic, -mt, rel, full))
     items.sort()
@@ -4219,6 +4802,90 @@ def _pack_results_tar(src: str, tar_path: str) -> int:
             except OSError:
                 continue
     return n
+
+
+def _pack_thumbs_tar(thumb_root: str, tar_path: str) -> int:
+    """pack cached 384px WebP thumbnails into a tiny uncompressed .tar (newest first)"""
+    if not os.path.isdir(thumb_root): return 0
+    items: list[tuple[float, str, str]] = []
+    for dp, _, fs in os.walk(thumb_root):
+        for fn in fs:
+            if not fn.endswith(".webp") or ".tmp." in fn: continue
+            full = os.path.join(dp, fn)
+            try: mt = os.path.getmtime(full)
+            except OSError: continue
+            rel = os.path.relpath(full, thumb_root).replace("\\", "/")
+            items.append((-mt, rel, full))
+    items.sort()
+    n = 0
+    with tarfile.open(tar_path, "w") as tf:
+        for _, rel, full in items:
+            try:
+                tf.add(full, arcname=rel, recursive=False)
+                n += 1
+            except OSError:
+                continue
+    return n
+
+
+def _pack_recent_tar(src: str, tar_path: str, days: float, max_mb: int) -> int:
+    """pack newest pictures from the last `days` (capped at `max_mb` MB, skipping junk & videos) for instant hybrid boot"""
+    if days <= 0 or max_mb <= 0 or not os.path.isdir(src): return 0
+    cutoff = time.time() - days * 86400.0
+    cap_b = max_mb * (1 << 20)
+    items: list[tuple[float, int, str, str]] = []
+    for root, dirs, files in os.walk(src):
+        rel_dir = os.path.relpath(root, src).replace("\\", "/")
+        if rel_dir != "." and _JUNK_DIR_RE.search(rel_dir):
+            dirs[:] = []
+            continue
+        for fn in files:
+            if not fn.lower().endswith(_IMG_EXTS): continue
+            rel = fn if rel_dir == "." else f"{rel_dir}/{fn}"
+            if _is_result_junk(rel): continue
+            full = os.path.join(root, fn)
+            try: st = os.stat(full)
+            except OSError: continue
+            if st.st_mtime >= cutoff:
+                items.append((-st.st_mtime, st.st_size, rel, full))
+    items.sort()
+    n = used = 0
+    with tarfile.open(tar_path, "w") as tf:
+        for _, sz, rel, full in items:
+            if used > 0 and used + sz > cap_b: break
+            try:
+                tf.add(full, arcname=rel, recursive=False)
+                used += sz; n += 1
+            except OSError:
+                continue
+    return n
+
+
+def _build_missing_cloud_thumbs(src: str, limit: int = 800) -> int:
+    """generate 384px WebP previews into CLOUD_THUMB_DIR for local non-junk studio outputs that don't have one yet"""
+    from concurrent.futures import ThreadPoolExecutor
+    if not os.path.isdir(src): return 0
+    todo: list[tuple[str, str]] = []
+    for dp, dirs, fs in os.walk(src):
+        rel_dir = os.path.relpath(dp, src).replace("\\", "/")
+        if rel_dir != "." and _JUNK_DIR_RE.search(rel_dir):
+            dirs[:] = []
+            continue
+        for fn in fs:
+            rel = fn if rel_dir == "." else f"{rel_dir}/{fn}"
+            if _is_result_junk(rel) or not _cloud_kind(fn): continue
+            dst = _cloud_thumb_path(rel)
+            if not dst or os.path.isfile(dst): continue
+            todo.append((os.path.join(dp, fn), dst))
+            if len(todo) >= limit: break
+        if len(todo) >= limit: break
+    if not todo: return 0
+    def one(pair: tuple[str, str]) -> int:
+        try: return 1 if _make_thumb(pair[0], pair[1], 384) else 0
+        except Exception: return 0
+    workers = max(2, min(6, (os.cpu_count() or 4) // 2))
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        return sum(ex.map(one, todo))
 
 
 def _unpack_results_tar(tar_path: str, dest: str, on_file=None) -> int:
@@ -4256,26 +4923,89 @@ def _unpack_results_tar(tar_path: str, dest: str, on_file=None) -> int:
     return n
 
 
+async def _update_lazy_bundles(folder: str, force: bool = False) -> dict:
+    """sync lightweight results_index.json (~300 KB) + thumbs.tar (~50-150 MB) + recent.tar (<=250 MB) instead of 28 GB results.tar"""
+    src = os.path.join(OUTPUT, "studio")
+    built = await asyncio.to_thread(_build_missing_cloud_thumbs, src)
+    await asyncio.to_thread(_cloud_merge_local_into_index)
+    out = {"built_thumbs": built, "indexed": len(CLOUD_INDEX), "thumbs_uploaded": 0, "recent_uploaded": 0}
+    os.makedirs(WORK, exist_ok=True)
+    # 1) results_index.json (always fast, ~300 KB)
+    if os.path.isfile(CLOUD_INDEX_FILE):
+        rc_i, _ = await _rclone("copyto", CLOUD_INDEX_FILE, f"proton:{folder}/results_index.json", "--retries", "2", timeout=180)
+        if rc_i == 0:
+            print(f"lazy catalog: uploaded results_index.json ({len(CLOUD_INDEX)} items)", flush=True)
+    # check which lazy bundles already exist on Drive
+    rc_ls, ls_out = await _rclone("lsjson", f"proton:{folder}", "--files-only", timeout=60)
+    try: rfiles = {str(f.get("Name") or ""): int(f.get("Size") or 0) for f in (json.loads(ls_out[ls_out.index("["): ls_out.rindex("]") + 1]) if rc_ls == 0 and "[" in ls_out else []) if not f.get("IsDir")}
+    except ValueError: rfiles = {}
+    if rfiles.get("results.tar"): CLOUD_META["legacy_bundle_bytes"] = rfiles["results.tar"]
+    # 2) thumbs.tar (~50-150 MB)
+    def count_thumbs():
+        if not os.path.isdir(CLOUD_THUMB_DIR): return 0
+        return sum(1 for _, _, fs in os.walk(CLOUD_THUMB_DIR) for fn in fs if fn.endswith(".webp"))
+    tn = await asyncio.to_thread(count_thumbs)
+    need_thumbs = tn > 0 and (force or not rfiles.get("thumbs.tar") or (tn - RESULTS_BUNDLE.get("thumbs", 0)) >= 15)
+    if need_thumbs:
+        tmp_th = os.path.join(WORK, f"thumbs-bundle-{uuid.uuid4().hex[:8]}.tar")
+        try:
+            packed = await asyncio.to_thread(_pack_thumbs_tar, CLOUD_THUMB_DIR, tmp_th)
+            if packed > 0:
+                rc_t, _ = await _rclone("copyto", tmp_th, f"proton:{folder}/thumbs.tar", "--retries", "2", timeout=900)
+                if rc_t == 0:
+                    RESULTS_BUNDLE["thumbs"] = packed
+                    out["thumbs_uploaded"] = packed
+                    print(f"lazy catalog: uploaded thumbs.tar ({packed} thumbs, {os.path.getsize(tmp_th) // (1<<20)} MB)", flush=True)
+        finally:
+            try: os.remove(tmp_th)
+            except OSError: pass
+    # 3) recent.tar (last N days pictures, capped at M MB)
+    rdays, rmb = _cloud_recent_days(), _cloud_recent_mb()
+    if rdays > 0 and rmb > 0 and os.path.isdir(src):
+        tmp_rec = os.path.join(WORK, f"recent-bundle-{uuid.uuid4().hex[:8]}.tar")
+        try:
+            rpacked = await asyncio.to_thread(_pack_recent_tar, src, tmp_rec, rdays, rmb)
+            need_rec = rpacked > 0 and (force or not rfiles.get("recent.tar") or abs(rpacked - RESULTS_BUNDLE.get("recent", 0)) >= 5)
+            if need_rec:
+                rc_r, _ = await _rclone("copyto", tmp_rec, f"proton:{folder}/recent.tar", "--retries", "2", timeout=900)
+                if rc_r == 0:
+                    RESULTS_BUNDLE["recent"] = rpacked
+                    out["recent_uploaded"] = rpacked
+                    print(f"lazy catalog: uploaded recent.tar ({rpacked} pics, {os.path.getsize(tmp_rec) // (1<<20)} MB)", flush=True)
+        finally:
+            try: os.remove(tmp_rec)
+            except OSError: pass
+    RESULTS_BUNDLE["at"] = time.time()
+    return out
+
+
 async def _update_results_bundle(folder: str, force: bool = False) -> None:
-    """build and upload proton:<folder>/results.tar when enough new results exist. Never fails a sync if Drive is full."""
+    """keep cloud fast-restore bundles up to date. In Lazy Mode (default), uploads tiny index+thumbs+recent instead of 28 GB results.tar."""
     if RESULTS_BUNDLE["running"] or not _proton_on() or os.environ.get("PROTON_BUNDLE", "1") == "0": return
     if any(v.get("source") == "proton" and v.get("results") in ("copying", "failed") for v in IMPORTS.values()): return
-    src = os.path.join(OUTPUT, "studio")
-    if not os.path.isdir(src): return
     RESULTS_BUNDLE["running"] = True
     tmp_tar = os.path.join(WORK, f"results-bundle-{uuid.uuid4().hex[:8]}.tar")
     try:
+        if _cloud_lazy_on():
+            await _update_lazy_bundles(folder, force=force)
+            return
+        src = os.path.join(OUTPUT, "studio")
+        if not os.path.isdir(src): return
         def scan():
             cnt, total_b = 0, 0
-            for r, _, fs in os.walk(src):
+            for r, dirs, fs in os.walk(src):
+                rel_dir = os.path.relpath(r, src).replace("\\", "/")
+                if rel_dir != "." and _JUNK_DIR_RE.search(rel_dir):
+                    dirs[:] = []
+                    continue
                 for fn in fs:
-                    if fn.startswith(".") or fn.endswith((".tmp", ".part")): continue
+                    rel = fn if rel_dir == "." else f"{rel_dir}/{fn}"
+                    if _is_result_junk(rel): continue
                     try: total_b += os.path.getsize(os.path.join(r, fn)); cnt += 1
                     except OSError: pass
             return cnt, total_b
         local_n, local_b = await asyncio.to_thread(scan)
         if local_n < 30: return
-        # check whether a bundle already exists on Drive if we haven't seen one yet on this rental
         has_remote = RESULTS_BUNDLE["count"] > 0
         if not has_remote:
             rc, out = await _rclone("lsjson", f"proton:{folder}", "--files-only", "--include", "results.tar", timeout=60)
@@ -4306,10 +5036,177 @@ async def _update_results_bundle(folder: str, force: bool = False) -> None:
         except OSError: pass
 
 
+async def _cloud_download_all(folder: str) -> None:
+    """explicit Storage → Download all locally escape hatch: pulls every non-junk result onto this rental's disk"""
+    if CLOUD_META.get("downloading_all") or not _proton_on(): return
+    CLOUD_META["downloading_all"] = True
+    iid = uuid.uuid4().hex[:12]
+    dest = os.path.join(OUTPUT, "studio")
+    os.makedirs(dest, exist_ok=True)
+    st0 = _cloud_stats()
+    it = {"path": "", "size": 0, "got": 0, "state": "done", "done": 0, "total": 0, "name": "Full local copy",
+          "source": "proton", "at": time.time(), "results": "copying", "res_mode": "full",
+          "res_total": st0["indexed"], "res_have": st0["local"], "res_start": st0["local"], "res_at": time.time(),
+          "res_own": bool(DRIVE_HOW.get("own")) if _gdrive_token() else None}
+    IMPORTS[iid] = it
+    try:
+        await _proton_setup()
+        count = lambda: sum(len(f) for _, _, f in os.walk(dest)) if os.path.isdir(dest) else 0
+        async def tick():
+            while it.get("results") == "copying":
+                it["res_have"] = min(it.get("res_total") or 10**9, await asyncio.to_thread(count))
+                await asyncio.sleep(5)
+        ticker = asyncio.get_running_loop().create_task(tick())
+        fast = ["--drive-pacer-min-sleep", "10ms", "--drive-pacer-burst", "200"] if it["res_own"] else []
+        common = ["--ignore-existing", "--transfers", "48", "--checkers", "48", "--fast-list", "--order-by", "modtime,descending",
+                  "--retries", "3", "--low-level-retries", "20", *_RCLONE_JUNK_EXCLUDES, *fast]
+        pics = [x for e in ("png", "jpg", "jpeg", "webp", "json", "txt") for x in ("--include", f"*.{e}")]
+        rc, out = await _rclone("copy", f"proton:{folder}/results", dest, *common, *pics, timeout=4 * 3600)
+        rc2, out2 = await _rclone("copy", f"proton:{folder}/results", dest, *common, timeout=4 * 3600)
+        if rc == 0: rc, out = rc2, out2
+        it["res_have"] = min(it.get("res_total") or 10**9, await asyncio.to_thread(count))
+        it["results"] = "done" if rc == 0 or "not found" in out.lower() else "failed"
+        ticker.cancel()
+        _CAT["at"] = 0.0
+    except Exception as e:  # noqa: BLE001
+        it["results"] = "failed"
+        print("!! download all results:", _redact(str(e))[:200], flush=True)
+    finally:
+        CLOUD_META["downloading_all"] = False
+
+
+async def _proton_restore_lazy(folder: str, dest: str, it: dict) -> None:
+    """~100x faster boot restore: loads cloud catalog index (~300 KB) + streams thumbs.tar (~50-150 MB) + optional
+    recent.tar (last 3 days pictures, <=250 MB). Everything older stays in the cloud until clicked."""
+    os.makedirs(dest, exist_ok=True)
+    os.makedirs(CLOUD_THUMB_DIR, exist_ok=True)
+    it.update(results="copying", res_mode="lazy", res_bundle="indexing", res_bundle_got=0, res_bundle_size=0,
+              res_own=bool(DRIVE_HOW.get("own")) if _gdrive_token() else None, res_at=time.time())
+    # 1) inspect top-level folder once to see which bundles exist
+    rc_top, ls_top = await _rclone("lsjson", f"proton:{folder}", "--files-only", timeout=60)
+    try: top_files = {str(f.get("Name") or ""): int(f.get("Size") or 0) for f in (json.loads(ls_top[ls_top.index("["): ls_top.rindex("]") + 1]) if rc_top == 0 and "[" in ls_top else []) if not f.get("IsDir")}
+    except ValueError: top_files = {}
+    has_idx = bool(top_files.get("results_index.json"))
+    thumbs_sz = int(top_files.get("thumbs.tar") or 0)
+    recent_sz = int(top_files.get("recent.tar") or 0)
+    CLOUD_META["legacy_bundle_bytes"] = int(top_files.get("results.tar") or 0)
+
+    # 2) if results_index.json exists, load it first (<1 s) so Catalog shows up immediately
+    if has_idx:
+        rc_i, txt_i = await _rclone("cat", f"proton:{folder}/results_index.json", timeout=120)
+        if rc_i == 0 and "{" in txt_i:
+            try:
+                raw_i = json.loads(txt_i[txt_i.index("{"): txt_i.rindex("}") + 1])
+                if isinstance(raw_i, dict) and isinstance(raw_i.get("items"), dict):
+                    _cloud_load_index()
+                    for rel, meta in raw_i["items"].items():
+                        if isinstance(rel, str) and isinstance(meta, dict) and not _is_result_junk(rel) and rel not in CLOUD_DELETED:
+                            k = meta.get("kind") or _cloud_kind(rel)
+                            if k:
+                                CLOUD_INDEX[rel] = {
+                                    "size": int(meta.get("size") or 0),
+                                    "mtime": float(meta.get("mtime") or 0),
+                                    "kind": k,
+                                    **({"id": str(meta["id"])} if meta.get("id") else {}),
+                                }
+                    _cloud_save_index()
+                    _CAT["at"] = 0.0
+                    it["res_total"] = len(CLOUD_INDEX)
+            except ValueError:
+                pass
+
+    # 3) overlap fresh `lsjson -R --fast-list` (catches any newer loose files + Drive IDs for instant ~25 KB thumbs)
+    #    with streaming `thumbs.tar` directly into CLOUD_THUMB_DIR (zero temp file!)
+    async def refresh_ls():
+        rc_l, out_l = await _rclone("lsjson", "-R", "--fast-list", "--files-only", f"proton:{folder}/results", timeout=300)
+        if rc_l == 0 and "[" in out_l:
+            try:
+                files = json.loads(out_l[out_l.index("["): out_l.rindex("]") + 1])
+                await asyncio.to_thread(_cloud_merge_lsjson, files)
+            except ValueError:
+                pass
+
+    async def stream_thumbs():
+        if thumbs_sz <= 0: return 0
+        it.update(res_bundle="thumbs", res_bundle_size=thumbs_sz, res_bundle_got=0)
+        rc_t, tn, _ = await asyncio.to_thread(
+            _stream_unpack_tar, f"proton:{folder}/thumbs.tar", CLOUD_THUMB_DIR,
+            lambda b: it.update(res_bundle_got=min(thumbs_sz, b)),
+            lambda n: it.update(res_thumbs=n),
+            True, False, 1200,
+        )
+        if rc_t == 0 and tn > 0:
+            RESULTS_BUNDLE["thumbs"] = tn
+            CLOUD_META["thumbs_have"] = tn
+        return tn
+
+    await asyncio.gather(refresh_ls(), stream_thumbs())
+    it["res_total"] = len(CLOUD_INDEX)
+
+    # 4) optional hybrid recent restore: stream last N days of pictures (<=250 MB) so active work is already local
+    rdays, rmb = _cloud_recent_days(), _cloud_recent_mb()
+    if rdays > 0 and rmb > 0:
+        if recent_sz > 0:
+            it.update(res_bundle="recent", res_bundle_size=recent_sz, res_bundle_got=0)
+            rc_r, rn, _ = await asyncio.to_thread(
+                _stream_unpack_tar, f"proton:{folder}/recent.tar", dest,
+                lambda b: it.update(res_bundle_got=min(recent_sz, b)),
+                lambda n: it.update(res_have=n),
+                True, True, 1200,
+            )
+            if rc_r == 0:
+                RESULTS_BUNDLE["recent"] = rn
+                CLOUD_META["recent_have"] = rn
+        else:
+            # first boot before recent.tar exists: pull only the newest <=40 recent pictures (capped at 150 MB), skipping 28 GB of history
+            cutoff = time.time() - rdays * 86400.0
+            cap_b = min(rmb, 150) * (1 << 20)
+            picks: list[tuple[float, int, str]] = []
+            for rel, meta in CLOUD_INDEX.items():
+                if meta.get("kind") != "image": continue
+                if float(meta.get("mtime") or 0) >= cutoff and not os.path.isfile(os.path.join(dest, rel)):
+                    picks.append((-float(meta.get("mtime") or 0), int(meta.get("size") or 0), rel))
+            picks.sort()
+            want_rels: list[str] = []
+            used_b = 0
+            for _, sz, rel in picks[:40]:
+                if used_b > 0 and used_b + sz > cap_b: break
+                want_rels.append(rel); used_b += sz
+            if want_rels:
+                it.update(res_bundle="recent", res_bundle_size=used_b, res_bundle_got=0)
+                lst = os.path.join(WORK, f".recent-{uuid.uuid4().hex[:8]}.txt")
+                os.makedirs(WORK, exist_ok=True)
+                try:
+                    with open(lst, "w") as fh: fh.write("\n".join(want_rels))
+                    fast = ["--drive-pacer-min-sleep", "10ms", "--drive-pacer-burst", "200"] if it.get("res_own") else []
+                    await _rclone("copy", f"proton:{folder}/results", dest, "--files-from-raw", lst,
+                                  "--ignore-existing", "--transfers", "16", "--checkers", "16", "--retries", "2", *fast, timeout=600)
+                finally:
+                    try: os.remove(lst)
+                    except OSError: pass
+
+    st = await asyncio.to_thread(_cloud_stats)
+    it.update(res_bundle="", res_bundle_got=0, res_bundle_size=0, results="done",
+              res_total=st["indexed"], res_have=st["local"], res_cloud=st["cloud_only"],
+              res_saved_bytes=st["cloud_bytes"], res_thumbs=st["thumbs_cached"])
+    _CAT["at"] = 0.0
+    print(f"lazy catalog ready: {st['indexed']} indexed ({st['local']} local, {st['cloud_only']} on-demand, {st['thumbs_cached']} thumbs, saved {st['cloud_bytes'] // (1<<20)} MB disk)", flush=True)
+    # first-time bootstrap: upload results_index.json immediately in the background so next boot starts in <1 s
+    if not has_idx and CLOUD_INDEX:
+        async def _push_first_index():
+            try:
+                await _rclone("copyto", CLOUD_INDEX_FILE, f"proton:{folder}/results_index.json", "--retries", "2", timeout=180)
+                if thumbs_sz == 0 and st["local"] > 0:
+                    await _update_results_bundle(folder, force=False)
+            except Exception:
+                pass
+        _spawn(_push_first_index())
+
+
 async def _proton_restore(force: bool = False):
     """a fresh rental (no characters yet) brings back your newest export from Proton Drive by itself — characters, chats,
-    presets, settings — then your results in the background. PROTON_RESTORE=0 turns it off. Shown on the startup screen and
-    in the Studio like an import."""
+    presets, settings — then restores the Catalog in seconds via Lazy Mode (tiny index + WebP thumbs + recent stream,
+    full-res files fetched transparently on demand). PROTON_RESTORE=0 turns it off; PROTON_LAZY=0 pulls all files upfront."""
     try:
         if not _proton_on() or os.environ.get("PROTON_RESTORE", "1") == "0": return
         try: have = json.load(open(CHAR_FILE))
@@ -4350,6 +5247,7 @@ async def _proton_restore(force: bool = False):
         cloud_t = _export_time(newest)
         if have and not force and cloud_t <= last_change() + 1:
             # this machine already has the newest work: say so (the card stops looking) — Import brings in a .zip anyway
+            _cloud_load_index()
             it.update(state="none", name=newest["Name"], error="This rental already has your newest backup"); return
         it.update(name=newest["Name"], size=int(newest.get("Size") or 0), state="fetching", at=time.time())
         job = asyncio.create_task(_rclone("copyto", f"proton:{newest['Where']}/{newest['Name']}", it["path"], "--retries", "3", timeout=3600))
@@ -4367,11 +5265,13 @@ async def _proton_restore(force: bool = False):
         if it["state"] == "done":
             # what's here now is that copy: same change time, and nothing to upload until you change something
             set_last_change(max(cloud_t, 0) or time.time()); PROTON["sent_change"] = last_change()
-        if it["state"] == "done":  # the result files follow in the background (they sync to Proton on their own)
-            it["results"] = "copying"
+        if it["state"] == "done":
             dest = os.path.join(OUTPUT, "studio")
-            # how many there are (shown as "N of M"), then the copy: newest first, 16 at a time (it was 4, in no order —
-            # a thousand pictures took ages and the Catalog filled in at random)
+            if _cloud_lazy_on():
+                await _proton_restore_lazy(folder, dest, it)
+                return
+            # legacy full-restore opt-out (PROTON_LAZY=0): stream-unpack results.tar directly (zero double disk) + delta sync
+            it["results"] = "copying"; it["res_mode"] = "full"
             rc0, sz = await _rclone("size", f"proton:{folder}/results", "--json", "--fast-list", timeout=600)
             try: it["res_total"] = int(json.loads(sz[sz.index("{"): sz.rindex("}") + 1]).get("count") or 0)
             except ValueError: it["res_total"] = 0
@@ -4383,8 +5283,6 @@ async def _proton_restore(force: bool = False):
             ticker = asyncio.get_running_loop().create_task(tick())
             it["res_start"] = await asyncio.to_thread(count); it["res_at"] = time.time()
             it["res_own"] = bool(DRIVE_HOW.get("own")) if _gdrive_token() else None
-            # fast path: pull proton:<folder>/results.tar in ONE request and unpack it, then let rclone copy only the
-            # handful of newer loose files added since the bundle was made
             bundle_n = 0
             if os.environ.get("PROTON_BUNDLE", "1") != "0":
                 rc_b, ls_b = await _rclone("lsjson", f"proton:{folder}", "--files-only", "--include", "results.tar", timeout=60)
@@ -4392,36 +5290,26 @@ async def _proton_restore(force: bool = False):
                 except ValueError: bfiles = []
                 bsize = int((bfiles[0].get("Size") or 0)) if bfiles else 0
                 os.makedirs(dest, exist_ok=True)
-                if bsize > 0 and shutil.disk_usage(IMPORT_DIR).free > bsize + 2_000_000_000:
-                    tmp_tar = os.path.join(IMPORT_DIR, f"results-{iid}.tar")
+                if bsize > 0 and shutil.disk_usage(dest).free > bsize + 2_000_000_000:
                     try:
                         it.update(res_bundle="downloading", res_bundle_size=bsize, res_bundle_got=0)
-                        bjob = asyncio.create_task(_rclone("copyto", f"proton:{folder}/results.tar", tmp_tar,
-                                                           "--multi-thread-streams", "4", "--retries", "3", timeout=3600))
-                        while not bjob.done():
-                            await asyncio.sleep(1.0)
-                            bsizes = [os.path.getsize(f) for f in _glob.glob(tmp_tar + "*") if os.path.isfile(f)]
-                            if bsizes: it["res_bundle_got"] = max(bsizes)
-                        rc_dl, _ = bjob.result()
-                        if rc_dl == 0 and os.path.isfile(tmp_tar):
-                            it.update(res_bundle="unpacking", res_bundle_got=bsize)
-                            bundle_n = await asyncio.to_thread(_unpack_results_tar, tmp_tar, dest, lambda n: it.update(res_have=min(it.get("res_total") or 10**9, n)))
+                        rc_dl, bundle_n, _ = await asyncio.to_thread(
+                            _stream_unpack_tar, f"proton:{folder}/results.tar", dest,
+                            lambda b: it.update(res_bundle_got=min(bsize, b)),
+                            lambda n: it.update(res_have=min(it.get("res_total") or 10**9, n)),
+                            True, True, 3600,
+                        )
+                        if rc_dl == 0 and bundle_n > 0:
                             RESULTS_BUNDLE.update(count=bundle_n, at=time.time())
                     except Exception as e:  # noqa: BLE001
                         print("!! results bundle restore (falling back to per-file copy):", _redact(str(e))[:200], flush=True)
                     finally:
                         it["res_bundle"] = ""
-                        try: os.remove(tmp_tar)
-                        except OSError: pass
                     it["res_have"] = min(it.get("res_total") or 10**9, await asyncio.to_thread(count))
                     it["res_start"] = it["res_have"]; it["res_at"] = time.time()
-            # Google hands out files one request each, so the speed is requests per second, not bandwidth. rclone waits 100 ms
-            # between requests by default; with your own Google client that wait can drop to 10 ms (its quota is yours
-            # alone). rclone's shared client is throttled by Google for everyone, so it keeps the default (faster only
-            # gets "rate limit" errors and retries). Pictures come first (the Catalog needs them), videos after.
             fast = ["--drive-pacer-min-sleep", "10ms", "--drive-pacer-burst", "200"] if it["res_own"] else []
             common = ["--ignore-existing", "--transfers", "48", "--checkers", "48", "--fast-list", "--order-by", "modtime,descending",
-                      "--retries", "3", "--low-level-retries", "20", *fast]
+                      "--retries", "3", "--low-level-retries", "20", *_RCLONE_JUNK_EXCLUDES, *fast]
             pics = [x for e in ("png", "jpg", "jpeg", "webp", "json", "txt") for x in ("--include", f"*.{e}")]
             rc, out = await _rclone("copy", f"proton:{folder}/results", dest, *common, *pics, timeout=4 * 3600)
             rc2, out2 = await _rclone("copy", f"proton:{folder}/results", dest, *common, timeout=4 * 3600)
@@ -4429,7 +5317,6 @@ async def _proton_restore(force: bool = False):
             it["res_have"] = min(it.get("res_total") or 10**9, await asyncio.to_thread(count))
             it["results"] = "done" if rc == 0 or "not found" in out.lower() else "failed"  # no results folder yet is fine
             ticker.cancel()
-            # if there was no bundle on Drive yet (or it was far behind), pack one now so the next rental restores in seconds
             if it["results"] == "done" and (bundle_n == 0 or it["res_have"] - bundle_n >= 50):
                 _spawn(_update_results_bundle(folder, force=False))
     except Exception as e:  # noqa: BLE001
@@ -4869,6 +5756,7 @@ async def packs_text(req):
 async def last_frame(req):
     d = await req.json()
     src = safe_join(folder(d.get("type", "output")), d.get("subfolder", ""), d["filename"])
+    if d.get("type", "output") == "output": await _cloud_ensure_path(src)
     if not os.path.isfile(src): raise web.HTTPNotFound()
     name = unique_input_name(os.path.splitext(os.path.basename(src))[0] + "_last.png")
     dest = os.path.join(INPUT, name)
@@ -4911,6 +5799,7 @@ async def live_anchor(req):
     d = await req.json()
     cid = str(d.get("cid") or ""); folder_ = _live_dir(cid)
     src = _file_of(d["ref"]) if isinstance(d.get("ref"), dict) else safe_join(INPUT, str(d.get("input") or ""))
+    if isinstance(d.get("ref"), dict) and d["ref"].get("type", "output") == "output": await _cloud_ensure_path(src)
     if not os.path.isfile(src): raise web.HTTPNotFound(text="that picture isn't on this rental")
     with Image.open(src) as im: still = _live_fit(im)
     name = f"live_{cid}_anchor_{int(time.time())}.png"
@@ -4981,6 +5870,7 @@ async def live_encode(req):
     cid, key = str(d.get("cid") or ""), str(d.get("key") or "")
     if not LIVE_ID.match(key): raise web.HTTPBadRequest(text="bad clip key")
     src = _file_of(d["src"])
+    if isinstance(d.get("src"), dict) and d["src"].get("type", "output") == "output": await _cloud_ensure_path(src)
     if not os.path.isfile(src): raise web.HTTPNotFound(text="that video isn't on this rental")
     dst = os.path.join(_live_dir(cid), f"{key}.mp4")
     try: info = await asyncio.to_thread(_live_encode, src, dst, d.get("start") or None, d.get("end") or None, f"live_{cid}_{key}_last.png")
@@ -5110,6 +6000,7 @@ async def sheet_split(req):
     f = d.get("from") or {}
     base = {"output": OUTPUT, "input": INPUT, "temp": TEMP}.get(f.get("type", "output"), OUTPUT)
     src = safe_join(base, os.path.join(f.get("subfolder", ""), f.get("filename", "")))
+    if f.get("type", "output") == "output": await _cloud_ensure_path(src)
     if not os.path.isfile(src): raise web.HTTPNotFound(text="sheet not found")
     n = max(2, min(8, int(d.get("n", 4))))
     from PIL import Image
@@ -5534,10 +6425,16 @@ def _state_json(name: str, default=None):
         return default
 
 
+_STATE_WRITE_LOCK = __import__("threading").Lock()
+
+
 def _state_write(name: str, data):
+    os.makedirs(STATE, exist_ok=True)
     p = os.path.join(STATE, name + ".json")
-    with open(p + ".tmp", "w") as f: json.dump(data, f)
-    os.replace(p + ".tmp", p)
+    tmp = f"{p}.{uuid.uuid4().hex[:6]}.tmp"
+    with _STATE_WRITE_LOCK:
+        with open(tmp, "w") as f: json.dump(data, f)
+        os.replace(tmp, p)
 
 
 async def characters_export(req):
@@ -5603,6 +6500,7 @@ async def trainset_zip(req):
     tmp = tempfile.NamedTemporaryFile(prefix="h3-trainset-", suffix=".zip", dir=WORK, delete=False)
     tmp.close()
     n = 0
+    await _cloud_ensure_many([_file_of(x["file"]) for x in items if isinstance(x.get("file"), dict) and x["file"].get("type", "output") == "output"])
     with zipfile.ZipFile(tmp.name, "w", zipfile.ZIP_DEFLATED) as z:
         for x in items:
             try: p = _file_of(x["file"])
@@ -5650,6 +6548,8 @@ async def files_zip(req):
         for x in files:
             try: path = _file_of(x)
             except web.HTTPException: continue
+            if x.get("type", "output") == "output" and not os.path.isfile(path):
+                await _cloud_ensure_path(path)
             if not os.path.isfile(path): continue
             base = re.sub(r"[^\w .()-]+", "_", str(x.get("as") or os.path.basename(path))).strip() or os.path.basename(path)
             name, ext = os.path.splitext(base)
@@ -5739,6 +6639,13 @@ async def _train(job: dict, d: dict):
         work = os.path.join(TRAIN_DIR, job["id"]); img_dir = os.path.join(work, "images"); cache = os.path.join(work, "cache"); out = os.path.join(work, "out")
         for x in (img_dir, cache, out): os.makedirs(x, exist_ok=True)
         n = 0
+        train_paths = []
+        for it in d.get("items") or []:
+            try:
+                if isinstance(it.get("file"), dict) and it["file"].get("type", "output") == "output":
+                    train_paths.append(_file_of(it["file"]))
+            except Exception: continue  # noqa: BLE001
+        await _cloud_ensure_many(train_paths)
         for it in d.get("items") or []:
             try: src = _file_of(it["file"])
             except Exception: continue  # noqa: BLE001
@@ -5884,7 +6791,7 @@ def _import_extras(z, refused_ids: set | None = None, tick=None, pictures: bool 
     if isinstance(sc, list) and sc:
         have = _state_json("scenes", []) or []
         got["scenes"] = _merge_list(have, sc); _state_write("scenes", have)
-    for name in ("presets", "scene_presets", "lora_sets", "my_recipes", "favorites", "styles", "plans"):
+    for name in ("presets", "scene_presets", "lora_sets", "my_recipes", "favorites", "styles", "plans", "wave_presets"):
         d = rd(f"{name}.json") if f"{name}.json" in names else None
         if d is None: continue
         cur = _state_json(name)
@@ -6195,9 +7102,7 @@ def _restoring() -> bool:
 
 
 async def results_missing(req):
-    """POST {files: [{subfolder, filename}]} → which of these result files aren't on this rental. A fresh rental's results
-    list comes from your newest export, which can still name pictures you deleted after making it — those files are gone
-    from your drive too, so they'd show as empty black cards. {restoring: true} = files may still be on their way."""
+    """POST {files: [{subfolder, filename}]} → which of these result files aren't on this rental (and aren't in the lazy cloud index)."""
     d = await req.json()
     missing = []
     for f in (d.get("files") or [])[:5000]:
@@ -6206,21 +7111,21 @@ async def results_missing(req):
         if not fn or "/" in fn: continue
         try: p = safe_join(OUTPUT, sub, fn) if sub else safe_join(OUTPUT, fn)
         except web.HTTPException: continue
-        if not os.path.exists(p): missing.append({"subfolder": sub, "filename": fn})
+        if not os.path.exists(p) and not _cloud_has_path(p): missing.append({"subfolder": sub, "filename": fn})
     return web.json_response({"missing": missing, "restoring": _restoring()})
 
 
 async def import_status(req):
     it = IMPORTS.get(req.match_info["id"])
     if not it: raise web.HTTPNotFound()
-    return web.json_response({**{k: it.get(k) for k in ("state", "size", "got", "done", "total", "result", "error", "name", "source", "results")}, "cloud": _cloud()})
+    return web.json_response({**{k: it.get(k) for k in ("state", "size", "got", "done", "total", "result", "error", "name", "source", "results", "res_mode", "res_cloud", "res_saved_bytes", "res_thumbs")}, "cloud": _cloud()})
 
 
 async def import_latest(req):
     """the import running (or just finished) on this rental — the startup screen and the Studio both show it"""
     if not IMPORTS: return web.json_response(None)
     iid, it = max(IMPORTS.items(), key=lambda kv: kv[1]["at"])
-    return web.json_response({"id": iid, **{k: it.get(k) for k in ("state", "size", "got", "done", "total", "result", "error", "name", "source", "results", "res_total", "res_have", "res_start", "res_at", "res_own", "res_bundle", "res_bundle_got", "res_bundle_size")}, "cloud": _cloud()})
+    return web.json_response({"id": iid, **{k: it.get(k) for k in ("state", "size", "got", "done", "total", "result", "error", "name", "source", "results", "res_mode", "res_total", "res_have", "res_cloud", "res_saved_bytes", "res_thumbs", "res_start", "res_at", "res_own", "res_bundle", "res_bundle_got", "res_bundle_size")}, "cloud": _cloud()})
 
 
 # ------------------------------------------------------------------ download switches ("later" / "Download now")
@@ -7126,6 +8031,30 @@ async def _site_push(job: dict, d: dict):
         sets = [x for x in (site.get("sets") or []) if isinstance(x, dict) and x.get("items") and (not d.get("sets") or x.get("set_key") in d["sets"])]
         if sets_only and not sets:
             raise RuntimeError("No photo sets to send for this character.")
+        # Lazy Catalog: pre-fetch any referenced output/studio files not yet materialized on local disk (8 in parallel)
+        prefetch_refs = []
+        if not sets_only:
+            for rk in ("avatarFile", "coverFile", "bannerFile", "mainFrom", "loopFile"):
+                if isinstance(site.get(rk), dict): prefetch_refs.append(site[rk])
+            if isinstance(c.get("cover"), dict): prefetch_refs.append(c["cover"])
+            for g in (site.get("galleryFiles") or []):
+                if isinstance(g, dict): prefetch_refs.append(g)
+            for vref in views.values():
+                if isinstance(vref, dict): prefetch_refs.append(vref)
+        for st_ in sets:
+            for it_ref in st_["items"]:
+                if isinstance(it_ref, dict): prefetch_refs.append(it_ref)
+        prefetch_paths = []
+        for r_ in prefetch_refs:
+            if r_.get("type", "output") == "output" and r_.get("filename"):
+                try:
+                    rp = _file_of(r_)
+                    if not os.path.isfile(rp) and _cloud_has_path(rp): prefetch_paths.append(rp)
+                except web.HTTPException:
+                    pass
+        if prefetch_paths:
+            job["step"] = f"fetching {len(set(prefetch_paths))} files from drive"
+            await _cloud_ensure_many(prefetch_paths)
         files = []  # (role, path)
         def own_path(ref):
             if not (isinstance(ref, dict) and ref.get("filename")): return None
@@ -7414,20 +8343,42 @@ def _catalog_scan() -> list:
     if time.time() - _CAT["at"] < 8: return _CAT["items"]
     root = os.path.join(OUTPUT, "studio")
     items = []
+    seen_rel: set[str] = set()
     for dirpath, dirs, files in os.walk(root):
         rel = os.path.relpath(dirpath, OUTPUT).replace(os.sep, "/")
-        if _CAT_SKIP.search(rel): continue
+        if _CAT_SKIP.search(rel):
+            dirs[:] = []
+            continue
         for fn in files:
             ext = os.path.splitext(fn)[1].lower()
             kind = "image" if ext in (".png", ".jpg", ".jpeg", ".webp") else "video" if ext in (".mp4", ".webm", ".mov") else None
-            if not kind or _WORK_FILE.match(fn): continue
-            try: st = os.stat(os.path.join(dirpath, fn))
+            if not kind or _WORK_FILE.match(fn) or fn.endswith((".h3part", ".tmp", ".part")) or ".h3fetch" in fn: continue
+            full = os.path.join(dirpath, fn)
+            try: st = os.stat(full)
             except OSError: continue
+            rel_s = os.path.relpath(full, root).replace(os.sep, "/")
+            seen_rel.add(rel_s)
             parts = rel.split("/")
             # studio/<project>/<tab>/… — files from before projects had folders are studio/<tab>/…
             old_style = len(parts) > 1 and parts[1] in _TABS
             items.append({"filename": fn, "subfolder": rel, "type": "output", "kind": kind, "size": st.st_size, "mtime": st.st_mtime,
+                          "local": True,
                           "folder": "" if old_style else parts[1] if len(parts) > 1 else "", "tab": parts[1] if old_style else parts[2] if len(parts) > 2 else ""})
+    # Merge cloud-only items from Lazy Catalog index so full history is immediately browsable & searchable
+    for rel_s, meta in _cloud_load_index().items():
+        if rel_s in seen_rel or rel_s in CLOUD_DELETED or _is_result_junk(rel_s): continue
+        sub_part, fn = (rel_s.rsplit("/", 1) if "/" in rel_s else ("", rel_s))
+        rel = f"studio/{sub_part}" if sub_part else "studio"
+        if _CAT_SKIP.search(rel) or _WORK_FILE.match(fn): continue
+        ext = os.path.splitext(fn)[1].lower()
+        kind = meta.get("kind") or ("image" if ext in (".png", ".jpg", ".jpeg", ".webp") else "video" if ext in (".mp4", ".webm", ".mov") else None)
+        if not kind: continue
+        parts = rel.split("/")
+        old_style = len(parts) > 1 and parts[1] in _TABS
+        items.append({"filename": fn, "subfolder": rel, "type": "output", "kind": kind,
+                      "size": int(meta.get("size") or 0), "mtime": float(meta.get("mtime") or 0),
+                      "local": False,
+                      "folder": "" if old_style else parts[1] if len(parts) > 1 else "", "tab": parts[1] if old_style else parts[2] if len(parts) > 2 else ""})
     items.sort(key=lambda x: -x["mtime"])
     _CAT.update(at=time.time(), items=items)
     return items
@@ -7503,7 +8454,10 @@ async def catalog(req):
         sel = [it for it, h in ((it, hay(it)) for it in sel) if all(w in h for w in words)]
     off, lim = max(0, int(req.query.get("offset", 0) or 0)), min(500, max(1, int(req.query.get("limit", 120) or 120)))
     page = [{**it, **({"meta": meta[k]} if (k := f"{it['subfolder']}/{it['filename']}") in meta else {})} for it in sel[off:off + lim]]
-    return web.json_response({"items": page, "total": len(sel), "folders": sorted(({"name": k, "count": v, "thumb": thumbs.get(k)} for k, v in counts.items() if k != "Testing"), key=lambda x: -x["count"])})
+    local_n = sum(1 for it in items if it.get("local", True))
+    cloud_n = len(items) - local_n
+    return web.json_response({"items": page, "total": len(sel), "local_count": local_n, "cloud_count": cloud_n,
+                              "folders": sorted(({"name": k, "count": v, "thumb": thumbs.get(k)} for k, v in counts.items() if k != "Testing"), key=lambda x: -x["count"])})
 
 
 async def catalog_project(req):
@@ -7856,14 +8810,41 @@ def _make_thumb(src: str, dst: str, w: int) -> bool:
 
 
 async def thumb(req):
-    """/studio-api/thumb?filename&subfolder&type&w=384 — a small preview of a picture (or a video's frame)"""
+    """/studio-api/thumb?filename&subfolder&type&w=384 — a small preview of a picture (or a video's frame).
+    In Lazy Mode, serves pre-restored cloud WebP previews or Google Drive's ~25 KB thumbnailLink without pulling full files."""
     global _THUMB_GATE
     q = req.query
     try: w = int(q.get("w", 384))
     except ValueError: w = 384
     w = min(THUMB_SIZES, key=lambda x: abs(x - w))
-    p = safe_join(folder(q.get("type", "output")), q.get("subfolder", "") or "", q.get("filename", ""))
-    if not os.path.isfile(p): raise web.HTTPNotFound()
+    ftype = q.get("type", "output")
+    p = safe_join(folder(ftype), q.get("subfolder", "") or "", q.get("filename", ""))
+    if not os.path.isfile(p):
+        if ftype == "output":
+            rel, ent = _cloud_entry_for_path(p)
+            if rel:
+                ct = _cloud_thumb_path(rel)
+                if ct and os.path.isfile(ct):
+                    return web.FileResponse(ct, headers={"Cache-Control": "public, max-age=31536000, immutable", "Content-Type": "image/webp"})
+                if ent is not None:
+                    # Try Google Drive's built-in ~25 KB thumbnail first (works for both images AND videos!)
+                    fid = str(ent.get("id") or "")
+                    if fid:
+                        got_t = await _cloud_fetch_drive_thumb(rel, fid)
+                        if got_t and os.path.isfile(got_t):
+                            return web.FileResponse(got_t, headers={"Cache-Control": "public, max-age=31536000, immutable", "Content-Type": "image/webp"})
+                    # Fallback for images (non-Google remote or missing Drive thumb): materialize the single image on demand
+                    if ent.get("kind") == "image" and int(ent.get("size") or 0) <= 45 * (1 << 20):
+                        if not await _cloud_ensure_path(p):
+                            raise web.HTTPNotFound()
+                    else:
+                        raise web.HTTPNotFound()
+                else:
+                    raise web.HTTPNotFound()
+            else:
+                raise web.HTTPNotFound()
+        else:
+            raise web.HTTPNotFound()
     st = os.stat(p)
     key = hashlib.sha1(f"{p}|{st.st_mtime_ns}|{st.st_size}|{w}".encode()).hexdigest()
     dst = os.path.join(THUMB_DIR, key[:2], key + ".webp")
@@ -7874,6 +8855,15 @@ async def thumb(req):
             if not os.path.isfile(dst):
                 try: ok = await asyncio.to_thread(_make_thumb, p, dst, w)
                 except Exception as e: print("thumb:", type(e).__name__, str(e)[:120], flush=True)  # noqa: BLE001
+            if ok and w == 384 and ftype == "output":
+                rel_c = _cloud_rel_from_path(p)
+                ct = _cloud_thumb_path(rel_c) if rel_c else None
+                if ct and not os.path.isfile(ct):
+                    try:
+                        os.makedirs(os.path.dirname(ct), exist_ok=True)
+                        shutil.copy2(dst, ct)
+                    except OSError:
+                        pass
             if not ok and not os.path.isfile(dst):
                 # couldn't make one (an odd format): the file itself, or nothing for a video
                 if re.search(r"\.(mp4|webm|mov|mkv)$", p, re.I): raise web.HTTPNotFound()
@@ -7881,14 +8871,45 @@ async def thumb(req):
     return web.FileResponse(dst, headers={"Cache-Control": "public, max-age=31536000, immutable", "Content-Type": "image/webp"})
 
 
+async def studio_view(req):
+    """GET/HEAD /studio-api/view?filename&subfolder&type — serves output/studio files directly from disk, or transparently
+    fetches them on-demand from Drive in Lazy Mode (~0.3-1 s) and caches locally. HEAD never downloads from Drive."""
+    import mimetypes
+    q = req.query
+    ftype = q.get("type", "output")
+    try:
+        p = safe_join(folder(ftype), q.get("subfolder", "") or "", q.get("filename", ""))
+    except web.HTTPException:
+        raise web.HTTPNotFound()
+    if req.method == "HEAD":
+        ctype = mimetypes.guess_type(p)[0] or "application/octet-stream"
+        if os.path.isfile(p):
+            return web.Response(status=200, headers={"Content-Type": ctype, "Content-Length": str(os.path.getsize(p)), "Accept-Ranges": "bytes", "Cache-Control": "public, max-age=86400"})
+        if ftype == "output":
+            _, ent = _cloud_entry_for_path(p)
+            if ent is not None:
+                return web.Response(status=200, headers={"Content-Type": ctype, "Content-Length": str(int(ent.get("size") or 0)), "Accept-Ranges": "bytes", "X-H3-Source": "cloud"})
+        raise web.HTTPNotFound()
+    if not os.path.isfile(p) and ftype == "output":
+        await _cloud_ensure_path(p)
+    if os.path.isfile(p):
+        return web.FileResponse(p, headers={"Cache-Control": "public, max-age=86400"})
+    if LOCAL:
+        return await comfy_proxy(req)
+    raise web.HTTPNotFound()
+
+
 async def local_view(req):
     """pictures and videos straight from the folders (faster than going through ComfyUI, and ComfyUI Desktop may not serve
     every folder the Studio uses); anything not found here still goes to ComfyUI"""
     q = req.query
+    ftype = q.get("type", "output")
     try:
-        p = safe_join(folder(q.get("type", "output")), q.get("subfolder", "") or "", q.get("filename", ""))
+        p = safe_join(folder(ftype), q.get("subfolder", "") or "", q.get("filename", ""))
     except web.HTTPException:
         p = ""
+    if p and not os.path.isfile(p) and ftype == "output" and req.method == "GET":
+        await _cloud_ensure_path(p)
     if p and os.path.isfile(p):
         return web.FileResponse(p, headers={"Cache-Control": "public, max-age=86400"})
     return await comfy_proxy(req)
@@ -7985,6 +9006,1737 @@ async def comfy_proxy(req):
         return web.Response(status=502, text="ComfyUI isn't running — open the ComfyUI app first, then reload this page.")
 
 
+# ------------------------------------------------------------------ manual wave launcher (Wave A / B / C / Custom bulk runner)
+WAVE_RUNS: dict[str, dict] = {}
+_WAVE_CHAR_LOCK: asyncio.Lock | None = None
+_WAVE_META_LOCK: asyncio.Lock | None = None
+
+_WAVE_KREA_UNET = "krea2_turbo_fp8_scaled.safetensors"
+_WAVE_FINEPORN_UNET = "civitai/FinePorn_V_fp8.safetensors"
+_WAVE_DESIREX_UNET = "civitai/BSS_DesireX2_INT8_ConvRot.safetensors"
+_WAVE_KREA_CLIP = "qwen3VL4BAbliteratedComfyui_v10_full_fp8.safetensors"
+_WAVE_KREA_VAE = "qwen_image_vae.safetensors"
+_WAVE_ID_V2 = "Krea2/krea2_identity_edit_v2.safetensors"
+_WAVE_GEN_V2 = "Krea2/krea2_general_edit_v2.safetensors"
+_WAVE_SAM3_CKPT = "sam3.1_multiplex_fp16.safetensors"
+
+_WAVE_LORAS = {
+    "snap_v2": "civitai/RealisticSnapshotKrea2V2.safetensors",
+    "hotshot": "civitai/hotShotKreaSelfie_v1.safetensors",
+    "nude": "civitai/realistic_nudes_krea2_v2.safetensors",
+    "wet": "civitai/wetness_krea2_loraholic.safetensors",
+    "pawg22": "civitai/PAWGK2.2.safetensors",
+    "snofs": "civitai/snofs_krea_v1_5.safetensors",
+    "cum": "civitai/realcumk4.safetensors",
+    "cowgirl": "civitai/Cowgirl_Position_Krea2.safetensors",
+    "nsfw_helper": "civitai/nsfw_helper_slider_loraholic.safetensors",
+    "look": "civitai/TheLook-Krea2Turbo.safetensors",
+    "emo": "civitai/Emotions_V1.safetensors",
+}
+
+_WAVE_MINOR_RE = re.compile(
+    r"\b(?:underage|preteen|pre-teen|child|children|toddler|infant|baby|loli|lolita|shota|kid|kids|"
+    r"schoolgirl|schoolboy|high\s*school(?:er)?|middle\s*school|elementary\s*school|junior\s*high|"
+    r"minor|minors|teenager|barely\s*legal|1[0-7]\s*(?:yo|y/o|years?\s*old))\b",
+    re.I,
+)
+
+_WAVE_DOMMY_HOURGLASS = {
+    "alcine", "tsuna", "rangi", "cantara", "eve", "kafra", "flory", "nox",
+    "oleane", "albado", "arle", "makia", "makime", "makina", "satsu", "mavi",
+    "nicolette", "namiko", "eulia", "felicity", "marla",
+}
+_WAVE_SLIM_THICK = {
+    "janey", "tiva", "bernie", "mika", "harleen", "ahry", "bulme", "ori",
+    "sylke", "elektre", "larissa", "jillian", "kaisa", "camila", "lumi", "lupe", "rin", "raven",
+}
+_WAVE_ATHLETIC_TONED = {
+    "mirka", "brigid", "brigitta", "wren", "natasha", "ito", "shea", "hale",
+    "pola", "sabra", "somra", "gwennie", "rova", "jube", "pura", "dell",
+}
+_WAVE_PETITE_SLENDER = {
+    "frier", "huta", "hatsu", "ruki", "amelie", "furine", "kobie", "momoko",
+    "pau", "bubbles", "shizu", "tohsake", "kasene", "fiona", "elin", "gwena",
+}
+_WAVE_DOM_ATTITUDE = {
+    "alcine", "makime", "makia", "makina", "arle", "eve", "kafra", "satsu",
+    "albado", "nox", "oleane", "flory", "mavi", "camila", "eulia", "cantara",
+}
+
+
+def _wave_locks():
+    global _WAVE_CHAR_LOCK, _WAVE_META_LOCK
+    if _WAVE_CHAR_LOCK is None:
+        _WAVE_CHAR_LOCK = asyncio.Lock()
+    if _WAVE_META_LOCK is None:
+        _WAVE_META_LOCK = asyncio.Lock()
+    return _WAVE_CHAR_LOCK, _WAVE_META_LOCK
+
+
+def _wave_detect_gpus() -> int:
+    bk = [x.strip() for x in os.environ.get("COMFY_BACKENDS", "").split(",") if x.strip()]
+    if bk:
+        return max(1, len(bk))
+    try:
+        out = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True, timeout=8).stdout
+        n = sum(1 for ln in out.splitlines() if ln.strip().startswith("GPU "))
+        if n >= 1:
+            return n
+    except Exception:  # noqa: BLE001
+        pass
+    return 1
+
+
+def _wave_resolve_asset(want: str, installed: dict[str, str]) -> str | None:
+    if not want:
+        return None
+    low = want.replace("\\", "/").lower()
+    if low in installed:
+        return installed[low]
+    base = low.split("/")[-1]
+    for k, v in installed.items():
+        if k.split("/")[-1] == base:
+            return v
+    return None
+
+
+def _wave_classify_dna(c: dict, use_body_dna: bool = True, tier_override: str = "") -> dict:
+    s = c.get("site") or {}
+    nm = str(s.get("name") or c.get("name") or "").strip().lower()
+    body_raw = str(c.get("body") or "").lower()
+    src = str(c.get("source") or "").lower()
+    tags_s = " ".join(str(t) for t in (s.get("tags") or []) if t).lower()
+    pers = str(s.get("personality") or c.get("personality") or "").lower()
+    vibe_raw = str(c.get("_vibe") or "").strip()
+    if "_is_dom" in c and c["_is_dom"] is not None:
+        is_dom = bool(c["_is_dom"])
+    else:
+        is_dom = nm in _WAVE_DOM_ATTITUDE or bool(re.search(r"\bdom|mommy|dominant|queen|mistress|aristocrat|sadist|vampire", f"{tags_s} {pers} {src} {vibe_raw.lower()}"))
+
+    ov = str(tier_override or "").strip().lower()
+    if ov == "image_faithful" or (not ov and not use_body_dna):
+        tier = "image_faithful"
+        pawg_w = 0.0
+        body_desc = "her exact natural adult body proportions directly from the reference picture"
+        body_desc_front = body_desc
+    elif ov == "dommy_voluptuous_hourglass" or (not ov and (nm in _WAVE_DOMMY_HOURGLASS or "large bust" in body_raw or "large chest" in body_raw)):
+        tier = "dommy_voluptuous_hourglass"
+        pawg_w = 0.45
+        body_desc = (
+            "tall statuesque voluptuous hourglass adult woman with large full heavy natural breasts, "
+            "flat tight cinched waist, shapely feminine hips, fit curvy thighs, and a full lifted round ass with pronounced lower curve"
+        )
+        body_desc_front = (
+            "tall statuesque voluptuous hourglass adult woman with large full heavy natural breasts, "
+            "flat tight cinched waist, and shapely feminine hips and toned thighs"
+        )
+    elif ov == "slim_thick_curvy" or (not ov and (nm in _WAVE_SLIM_THICK or "hourglass" in body_raw)):
+        tier = "slim_thick_curvy"
+        pawg_w = 0.48
+        body_desc = (
+            "fit slim-thick hourglass adult woman with a flat toned stomach, tight narrow pinched waist, "
+            "shapely hips, sculpted athletic thighs, and a full firm lifted round bubble ass with pronounced lower glute curve"
+        )
+        body_desc_front = (
+            "fit slim-thick hourglass adult woman with natural perky breasts, a flat toned stomach, "
+            "tight narrow pinched waist, shapely feminine hips, and sculpted athletic thighs"
+        )
+    elif ov == "athletic_toned" or (not ov and (nm in _WAVE_ATHLETIC_TONED or "athletic" in body_raw or "muscular" in body_raw)):
+        tier = "athletic_toned"
+        pawg_w = 0.25
+        body_desc = (
+            "lean athletic toned adult woman with sculpted shoulders, flat defined toned stomach and subtle abs, "
+            "firm natural athletic breasts, narrow waist, and strong sculpted athletic thighs and lifted glutes"
+        )
+        body_desc_front = (
+            "lean athletic toned adult woman with sculpted shoulders, firm natural athletic breasts, "
+            "flat defined toned stomach and subtle abs, narrow waist, and strong sculpted thighs"
+        )
+    elif ov == "petite_slender" or (not ov and (nm in _WAVE_PETITE_SLENDER or "petite" in body_raw)):
+        tier = "petite_slender"
+        pawg_w = 0.0
+        body_desc = (
+            "compact petite slender adult woman with a delicate narrow frame, small perky natural breasts, "
+            "flat slim waist, delicate narrow hips, and slender legs"
+        )
+        body_desc_front = body_desc
+    else:
+        tier = "soft_classic_curvy"
+        pawg_w = 0.32
+        body_desc = (
+            "sleek classic curvy feminine adult woman with balanced full natural breasts, flat graceful waist, "
+            "shapely feminine hips, and smooth toned legs with natural rounded glutes"
+        )
+        body_desc_front = (
+            "sleek classic curvy feminine adult woman with balanced full natural breasts, flat graceful waist, "
+            "shapely feminine hips, and smooth toned thighs"
+        )
+
+    if nm in ("alcine", "ade", "arle", "makime", "makia", "makina", "mavi", "wren", "harleen"):
+        lingerie = "deep wine-red velvet and black-gold opaque lace lingerie with sheer black thigh-high stockings"
+    elif nm in ("cantara", "eve", "kafra", "somra", "sylke", "nox", "shizu"):
+        lingerie = "deep plum-violet and charcoal sheer-trimmed opaque lace lingerie with thigh-high stockings"
+    elif nm in ("frier", "sabina", "sabra", "albado", "emiliana", "peachie", "asune", "flory", "lumi"):
+        lingerie = "delicate ivory-white and pale-gold floral opaque lace lingerie with sheer white thigh-high stockings"
+    elif nm in ("mirka", "brigid", "brigitta", "natasha", "kaisa", "shea", "gwennie", "marla"):
+        lingerie = "crisp white-and-gold or charcoal strappy athletic mesh lingerie directly on bare skin"
+    elif nm in ("janey", "tiva", "bernie", "elektre", "larissa", "jillian", "satsu"):
+        lingerie = "charcoal-black and deep crimson strappy opaque lace lingerie with sheer thigh-high stockings"
+    else:
+        lingerie = "delicate burgundy-and-black lined opaque lace lingerie with sheer thigh-high stockings"
+
+    fx = s.get("facts") or {}
+    home = str(fx.get("home") or s.get("setting") or "").strip()
+    blob = f"{home} {tags_s} {src} {vibe_raw}".lower()
+    if vibe_raw and not re.search(r"palazzo|castle|manor|estate|crypt|cathedral|dojo|shrine|temple|penthouse|lab|ship|station", blob):
+        room = f"{vibe_raw}, calm uncluttered background and warm natural ambient room light"
+        bath = "her lived-in personal bathroom with warm mirror vanity light and neutral tile"
+    elif re.search(r"palazzo|castle|manor|estate|goth|vampire|crypt|cathedral|belfry|clocktower|medieval|fortress|citadel", blob):
+        room = "her quiet moody stone-and-dark-wood bedroom chamber with heavy velvet drapery, dark rumpled sheets, and soft warm bedside lamp glow"
+        bath = "her dim vintage marble-and-dark-tile bathroom with warm brass vanity sconce lighting"
+    elif re.search(r"dojo|shrine|temple|kyoto|tatami|teahouse|bamboo|sakura|inazuma|liyue", blob):
+        room = "her calm minimalist dark-wood bedroom with soft woven bedding, warm shoji lantern light, and quiet uncluttered walls"
+        bath = "her serene warm cedar-and-stone soaking bathroom with soft natural vanity light"
+    elif re.search(r"penthouse|lab|ship|station|cyber|sci-?fi|high-?rise|tower|suite|container|garage|loft|mech", blob):
+        room = "her sleek quiet high-floor loft bedroom with rumpled charcoal cotton sheets, concrete-and-wood accents, and soft warm ambient window light"
+        bath = "her clean modern apartment bathroom with warm vanity mirror light and neutral stone tile"
+    else:
+        room = "her lived-in personal bedroom with messy rumpled sheets, calm uncluttered walls, and warm natural ambient room light"
+        bath = "her lived-in personal bathroom with warm mirror vanity light and neutral tile"
+
+    hair = re.sub(r"\bwet\b", "natural", str(c.get("hair") or "").strip(), flags=re.I) or "her exact hair color, hairstyle, and accessories from the reference picture"
+    attitude = (
+        "low-angle commanding presence looking slightly down her nose with a confident predatory dommy smirk"
+        if is_dom else "confident direct sultry eye contact straight into the lens"
+    )
+    return {
+        "tier": tier, "is_dom": is_dom, "pawg_weight": pawg_w,
+        "body_desc": body_desc, "body_desc_front": body_desc_front,
+        "lingerie": lingerie, "room": room, "bath": bath,
+        "hair": hair, "attitude": attitude,
+        "name": str(s.get("name") or c.get("name") or "her").strip(),
+    }
+
+
+def _wave_fill_tokens(text: str, dna: dict, is_rear: bool = False) -> str:
+    rep = {
+        "room": dna["room"],
+        "bath": dna["bath"],
+        "lingerie": dna["lingerie"],
+        "body": dna["body_desc"] if is_rear else dna["body_desc_front"],
+        "body_rear": dna["body_desc"],
+        "body_front": dna["body_desc_front"],
+        "hair": dna["hair"],
+        "attitude": dna["attitude"],
+        "name": dna["name"],
+    }
+    return re.sub(r"\{([a-z_]+)\}", lambda m: rep.get(m.group(1), m.group(0)), text or "")
+
+
+def _wave_to_input_local(ref: dict) -> str:
+    src = safe_join(folder(ref.get("type", "output")), ref.get("subfolder", ""), ref["filename"])
+    if not os.path.isfile(src):
+        raise FileNotFoundError(f"missing reference file: {ref.get('subfolder', '')}/{ref.get('filename', '')}")
+    if ref.get("type") == "input" and not ref.get("subfolder"):
+        return ref["filename"]
+    name = unique_input_name(ref["filename"])
+    os.makedirs(INPUT, exist_ok=True)
+    shutil.copy2(src, os.path.join(INPUT, name))
+    _remember_input(name, {"type": ref.get("type", "output"), "subfolder": ref.get("subfolder", ""), "filename": ref["filename"]})
+    return name
+
+
+def _wave_first_image(outputs: dict) -> dict | None:
+    for node_out in (outputs or {}).values():
+        imgs = (node_out or {}).get("images") or []
+        for im in imgs:
+            if im.get("type", "output") == "output":
+                return im
+        if imgs:
+            return imgs[0]
+    return None
+
+
+def _wave_first_text(outputs: dict) -> str:
+    for node_out in (outputs or {}).values():
+        txt = (node_out or {}).get("text")
+        if isinstance(txt, list) and txt:
+            return "\n".join(str(x) for x in txt)
+        if isinstance(txt, str) and txt:
+            return txt
+    return ""
+
+
+def _wave_parse_boxes(text: str) -> list[dict]:
+    out = []
+    for m in re.finditer(r"\{[^{}]*\}", text or ""):
+        vals = {}
+        for k in ("x", "y", "width", "height", "score"):
+            km = re.search(rf"""["']?{k}["']?\s*:\s*(-?\d+(?:\.\d+)?)""", m.group(0))
+            if km:
+                vals[k] = float(km.group(1))
+        if all(k in vals for k in ("x", "y", "width", "height")) and vals["width"] > 8 and vals["height"] > 8:
+            vals.setdefault("score", 1.0)
+            out.append(vals)
+    out.sort(key=lambda b: b["width"] * b["height"], reverse=True)
+    return out
+
+
+def _wave_face_window(b: dict, W: int, H: int, context: float = 2.1) -> dict:
+    side = int(round(min(min(W, H), max(256, max(b["width"], b["height"]) * context))))
+    x = int(round(min(max(0, b["x"] + b["width"] / 2.0 - side / 2.0), W - side)))
+    y = int(round(min(max(0, b["y"] + b["height"] / 2.0 - side / 2.0), H - side)))
+    return {"x": x, "y": y, "width": side, "height": side}
+
+
+async def _wave_comfy_info(session: aiohttp.ClientSession) -> dict:
+    loras: dict[str, str] = {}
+    unets: dict[str, str] = {}
+    has_sam3 = False
+    has_torch_compile = False
+    torch_compile_inputs: dict = {"backend": "inductor"}
+    try:
+        async with session.get(f"{COMFY}/object_info/LoraLoader", timeout=aiohttp.ClientTimeout(total=15)) as r:
+            if r.status == 200:
+                d = await r.json()
+                for x in (d.get("LoraLoader", {}).get("input", {}).get("required", {}).get("lora_name", [[]])[0] or []):
+                    loras[str(x).replace("\\", "/").lower()] = str(x).replace("\\", "/")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        async with session.get(f"{COMFY}/object_info/UNETLoader", timeout=aiohttp.ClientTimeout(total=15)) as r:
+            if r.status == 200:
+                d = await r.json()
+                for x in (d.get("UNETLoader", {}).get("input", {}).get("required", {}).get("unet_name", [[]])[0] or []):
+                    unets[str(x).replace("\\", "/").lower()] = str(x).replace("\\", "/")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        async with session.get(f"{COMFY}/object_info/SAM3_Detect", timeout=aiohttp.ClientTimeout(total=10)) as r:
+            if r.status == 200:
+                d = await r.json()
+                has_sam3 = "SAM3_Detect" in (d or {})
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        async with session.get(f"{COMFY}/object_info/TorchCompileModel", timeout=aiohttp.ClientTimeout(total=10)) as r:
+            if r.status == 200:
+                d = await r.json()
+                spec = (d or {}).get("TorchCompileModel")
+                if isinstance(spec, dict):
+                    has_torch_compile = True
+                    req = (spec.get("input") or {}).get("required") or {}
+                    defaults: dict = {}
+                    for k, v in req.items():
+                        if k == "model":
+                            continue
+                        if isinstance(v, list) and v:
+                            if isinstance(v[0], list) and v[0]:
+                                defaults[k] = "inductor" if "inductor" in v[0] else v[0][0]
+                            elif len(v) > 1 and isinstance(v[1], dict) and "default" in v[1]:
+                                defaults[k] = v[1]["default"]
+                    if defaults:
+                        torch_compile_inputs = defaults
+    except Exception:  # noqa: BLE001
+        pass
+    return {
+        "loras": loras,
+        "unets": unets,
+        "has_sam3": has_sam3,
+        "has_torch_compile": has_torch_compile,
+        "torch_compile_inputs": torch_compile_inputs,
+    }
+
+
+class _WaveComfyWS:
+    """Persistent ComfyUI WebSocket listener for 0-ms job handoff (with resilient /history fallback if WS drops)."""
+
+    def __init__(self, session: aiohttp.ClientSession, client_id: str):
+        self.session = session
+        self.client_id = client_id
+        self.connected = False
+        self._closed = False
+        self._task: asyncio.Task | None = None
+        self._ws = None
+        self._events: dict[str, asyncio.Event] = {}
+        self._outputs: dict[str, dict] = {}
+        self._errors: dict[str, str] = {}
+
+    def start(self):
+        if self._task is None:
+            self._task = asyncio.get_running_loop().create_task(self._loop())
+
+    async def close(self):
+        self._closed = True
+        if self._ws is not None:
+            try: await self._ws.close()
+            except Exception: pass  # noqa: BLE001
+        if self._task and not self._task.done():
+            self._task.cancel()
+            try: await self._task
+            except (asyncio.CancelledError, Exception): pass  # noqa: BLE001
+
+    def _ws_url(self) -> str:
+        base = COMFY.rstrip("/")
+        if base.startswith("https://"): base = "wss://" + base[8:]
+        elif base.startswith("http://"): base = "ws://" + base[7:]
+        return f"{base}/ws?clientId={quote(self.client_id, safe='')}"
+
+    def _ev(self, pid: str) -> asyncio.Event:
+        ev = self._events.get(pid)
+        if ev is None:
+            ev = asyncio.Event()
+            self._events[pid] = ev
+        return ev
+
+    async def _loop(self):
+        while not self._closed:
+            try:
+                async with self.session.ws_connect(self._ws_url(), heartbeat=20, timeout=15) as ws:
+                    self._ws = ws
+                    self.connected = True
+                    async for msg in ws:
+                        if self._closed:
+                            break
+                        if msg.type != aiohttp.WSMsgType.TEXT:
+                            continue
+                        try:
+                            pkt = json.loads(msg.data)
+                        except ValueError:
+                            continue
+                        mtype = pkt.get("type")
+                        data = pkt.get("data") if isinstance(pkt.get("data"), dict) else {}
+                        pid = str(data.get("prompt_id") or "")
+                        if not pid:
+                            continue
+                        if mtype == "executed":
+                            node = str(data.get("node") or "")
+                            out = data.get("output")
+                            if node and isinstance(out, dict):
+                                self._outputs.setdefault(pid, {})[node] = out
+                        elif mtype == "executing" and data.get("node") is None:
+                            self._ev(pid).set()
+                        elif mtype == "execution_error":
+                            em = data.get("exception_message") or data.get("exception_type") or "ComfyUI execution error"
+                            nt = data.get("node_type") or ""
+                            self._errors[pid] = f"{nt}: {em}" if nt else str(em)
+                            self._ev(pid).set()
+                        elif mtype == "execution_interrupted":
+                            self._errors[pid] = "ComfyUI job interrupted"
+                            self._ev(pid).set()
+            except asyncio.CancelledError:
+                break
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                self.connected = False
+                self._ws = None
+            if not self._closed:
+                await asyncio.sleep(1.5)
+
+    def clear_pid(self, pid: str):
+        self._events.pop(pid, None)
+        self._outputs.pop(pid, None)
+        self._errors.pop(pid, None)
+
+
+def _wave_maybe_compile(g: dict, model_ref: list, nid: str, env: dict, use_compile: bool) -> list:
+    if not (use_compile and env.get("has_torch_compile")):
+        return model_ref
+    inp = {"model": model_ref, **(env.get("torch_compile_inputs") or {"backend": "inductor"})}
+    g[nid] = {"class_type": "TorchCompileModel", "inputs": inp}
+    return [nid, 0]
+
+
+def _wave_is_compile_error(msg: str) -> bool:
+    return bool(re.search(r"torchcompile|inductor|triton|dynamo|compile", msg or "", re.I))
+
+
+async def _wave_queue_and_wait(
+    session: aiohttp.ClientSession, graph: dict, run: dict, timeout: int = 360, ws: _WaveComfyWS | None = None
+) -> dict:
+    if run.get("cancelled"):
+        raise asyncio.CancelledError("wave cancelled")
+    body: dict = {"prompt": graph}
+    if ws is not None:
+        body["client_id"] = ws.client_id
+    if _WIN:
+        body = _slashes(body, "\\")
+    if LOCAL:
+        _use_gguf(body)
+    async with session.post(f"{COMFY}/prompt", json=body, timeout=aiohttp.ClientTimeout(total=30)) as r:
+        if r.status != 200:
+            raise RuntimeError(f"ComfyUI refused job ({r.status}): {(await r.text())[:240]}")
+        res = await r.json()
+    pid = res.get("prompt_id")
+    if not pid:
+        raise RuntimeError(f"ComfyUI returned no prompt_id: {str(res)[:200]}")
+    run.setdefault("_pids", set()).add(pid)
+    ev = ws._ev(pid) if ws is not None else None
+    deadline = time.time() + timeout
+    try:
+        while time.time() < deadline:
+            if run.get("cancelled"):
+                raise asyncio.CancelledError("wave cancelled")
+            if ev is not None:
+                wait_s = 1.5 if ws.connected else 0.5
+                try:
+                    await asyncio.wait_for(ev.wait(), timeout=min(wait_s, max(0.05, deadline - time.time())))
+                except asyncio.TimeoutError:
+                    pass
+                if ev.is_set():
+                    if ws._errors.get(pid):
+                        raise RuntimeError(f"ComfyUI job failed: {ws._errors[pid][:280]}")
+                    if ws._outputs.get(pid):
+                        return ws._outputs[pid]
+            else:
+                await asyncio.sleep(0.6)
+            try:
+                async with session.get(f"{COMFY}/history/{pid}", timeout=aiohttp.ClientTimeout(total=20)) as r:
+                    if r.status != 200:
+                        continue
+                    h = await r.json()
+            except Exception:  # noqa: BLE001
+                continue
+            if isinstance(h, dict) and pid in h:
+                entry = h[pid]
+                st = entry.get("status") or {}
+                if st.get("status_str") == "error":
+                    raise RuntimeError(f"ComfyUI job failed: {json.dumps(st.get('messages'))[:280]}")
+                return entry.get("outputs") or {}
+        raise TimeoutError(f"ComfyUI job {pid} timed out after {timeout}s")
+    finally:
+        run.get("_pids", set()).discard(pid)
+        if ws is not None:
+            ws.clear_pid(pid)
+
+
+def _wave_log(run: dict, msg: str) -> None:
+    stamp = time.strftime("%H:%M:%S")
+    line = f"[{stamp}] {msg}"
+    run["log"] = (run.get("log") or [])[-149:] + [line]
+    print(f"[WAVE {run['id']}] {msg}", flush=True)
+
+
+async def _wave_wait_if_paused(run: dict) -> None:
+    ev: asyncio.Event | None = run.get("_resume")
+    if ev is not None and not ev.is_set():
+        while not ev.is_set():
+            if run.get("cancelled"):
+                raise asyncio.CancelledError("wave cancelled")
+            await asyncio.sleep(0.5)
+
+
+def _wave_find_cached_cutouts(slug: str, want_neutral: bool, needs_nude: bool) -> tuple[dict | None, dict | None]:
+    work_dir = os.path.join(OUTPUT, "studio", "_work")
+    if not os.path.isdir(work_dir):
+        return None, None
+    def _newest_work(prefixes):
+        for pref in prefixes:
+            head = f"{pref}_{slug}_"
+            hits = [fn for fn in os.listdir(work_dir) if fn.startswith(head) and fn.lower().endswith(".png")]
+            if hits:
+                hits.sort(key=lambda fn: os.path.getmtime(os.path.join(work_dir, fn)), reverse=True)
+                return hits[0]
+        return None
+    cut_prefixes = ("wave_neutral", "cosA_neutral", "wave_cut", "cosA_cut", "cosB_cut", "cosC_cut") if want_neutral else ("wave_cut", "cosA_cut", "cosB_cut", "cosC_cut")
+    hit_cut = _newest_work(cut_prefixes)
+    cut_ref = {"filename": hit_cut, "subfolder": "studio/_work", "type": "output"} if hit_cut else None
+    nude_ref = None
+    if needs_nude:
+        hit_nude = _newest_work(("wave_nude", "cosA_nude", "cosB_nude", "cosC_nude"))
+        if hit_nude:
+            nude_ref = {"filename": hit_nude, "subfolder": "studio/_work", "type": "output"}
+    return cut_ref, nude_ref
+
+
+def _wave_birefnet_graph(base_inp: str, slug: str) -> dict:
+    return {
+        "1": {"class_type": "LoadImage", "inputs": {"image": base_inp}},
+        "2": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["1", 0], "upscale_method": "lanczos", "megapixels": 0.78, "resolution_steps": 16}},
+        "3": {"class_type": "BiRefNetRMBG", "inputs": {"image": ["2", 0], "model": "BiRefNet-HR-matting", "sensitivity": 1, "mask_blur": 0, "mask_offset": 0, "invert_output": False, "refine_foreground": True, "unload_model": False, "background": "Color", "background_color": "#808080"}},
+        "4": {"class_type": "SaveImage", "inputs": {"images": ["3", 0], "filename_prefix": f"studio/_work/wave_cut_{slug}"}},
+    }
+
+
+def _wave_neutral_cutout_graph(orig_cut_inp: str, slug: str, dna: dict, env: dict, use_compile: bool = False) -> dict:
+    krea_unet = _wave_resolve_asset(_WAVE_KREA_UNET, env["unets"]) or _WAVE_KREA_UNET
+    id_v2 = _wave_resolve_asset(_WAVE_ID_V2, env["loras"]) or _WAVE_ID_V2
+    neut_prompt = (
+        f"Straight-on neutral standing reference portrait from full head to mid-thigh of this exact adult woman facing forward "
+        f"on flat #808080 solid neutral grey background, relaxed natural posture with BOTH arms hanging comfortably straight down at her sides "
+        f"and empty relaxed bare open hands resting down beside her hips, calm slight smile, sculpted as a {dna['body_desc_front']}, "
+        f"keeping her exact face, eyes, makeup, hairstyle, exact outfit, and exact natural body proportions directly from the reference picture. Clean dry matte skin."
+    )
+    g = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": krea_unet, "weight_dtype": "default"}},
+        "2": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": id_v2, "strength_model": 1.0}},
+        "3": {"class_type": "ModelAttentionBackend", "inputs": {"model": ["2", 0], "attention": "comfy kitchen attention"}},
+        "4": {"class_type": "CLIPLoader", "inputs": {"clip_name": _WAVE_KREA_CLIP, "type": "krea2", "device": "default"}},
+        "5": {"class_type": "VAELoader", "inputs": {"vae_name": _WAVE_KREA_VAE}},
+        "6": {"class_type": "LoadImage", "inputs": {"image": orig_cut_inp}},
+        "7": {"class_type": "EmptyImage", "inputs": {"width": 768, "height": 1152, "batch_size": 1, "color": 8421504}},
+        "8": {"class_type": "VAEEncode", "inputs": {"pixels": ["7", 0], "vae": ["5", 0]}},
+        "9": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["6", 0], "upscale_method": "lanczos", "megapixels": 0.78, "resolution_steps": 16}},
+        "10": {"class_type": "VAEEncode", "inputs": {"pixels": ["9", 0], "vae": ["5", 0]}},
+    }
+    mod = _wave_maybe_compile(g, ["3", 0], "70", env, use_compile)
+    g.update({
+        "11": {"class_type": "Krea2EditModelPatch", "inputs": {"model": mod, "source_latent": ["8", 0], "ref_boost": 1.45, "ref_boost_a": 1.0, "fit_mode": "fit", "vae": ["5", 0], "source_image": ["7", 0], "target_latent": ["8", 0], "source_latent_b": ["10", 0], "source_image_b": ["9", 0], "ref_position": "beside (right of target)", "ref_position_a": "aligned (trained)"}},
+        "12": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": neut_prompt, "grounding_px": 768, "system_prompt": "", "image": ["7", 0], "image_b": ["9", 0]}},
+        "13": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": "", "grounding_px": 768, "system_prompt": "", "image": ["7", 0], "image_b": ["9", 0]}},
+        "14": {"class_type": "KSampler", "inputs": {"model": ["11", 0], "seed": random.randint(1, 2**31 - 1), "steps": 8, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["12", 0], "negative": ["13", 0], "latent_image": ["8", 0], "denoise": 1.0}},
+        "15": {"class_type": "VAEDecode", "inputs": {"samples": ["14", 0], "vae": ["5", 0]}},
+        "16": {"class_type": "SaveImage", "inputs": {"images": ["15", 0], "filename_prefix": f"studio/_work/wave_neutral_{slug}"}},
+    })
+    return g
+
+
+def _wave_nude_cutout_graph(cut_inp: str, slug: str, dna: dict, env: dict, use_compile: bool = False) -> dict:
+    krea_unet = _wave_resolve_asset(_WAVE_KREA_UNET, env["unets"]) or _WAVE_KREA_UNET
+    fineporn_unet = _wave_resolve_asset(_WAVE_FINEPORN_UNET, env["unets"]) or _wave_resolve_asset(_WAVE_DESIREX_UNET, env["unets"]) or krea_unet
+    gen_v2 = _wave_resolve_asset(_WAVE_GEN_V2, env["loras"]) or _WAVE_GEN_V2
+    nude_prompt = (
+        f"Completely naked bare skin head to toe, bare neck, bare shoulders, bare arms hanging relaxed straight down at her sides, "
+        f"empty bare hands and bare fingers resting beside her hips, bare breasts, bare stomach, bare hips and bare legs, "
+        f"sculpted as a {dna['body_desc']}, keeping her exact face, eyes, hair color, hairstyle, and skin tone on flat #808080 neutral grey background. Clean dry matte bare skin."
+    )
+    g = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": fineporn_unet, "weight_dtype": "default"}},
+        "2": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": gen_v2, "strength_model": 1.0}},
+        "3": {"class_type": "ModelAttentionBackend", "inputs": {"model": ["2", 0], "attention": "comfy kitchen attention"}},
+        "4": {"class_type": "CLIPLoader", "inputs": {"clip_name": _WAVE_KREA_CLIP, "type": "krea2", "device": "default"}},
+        "5": {"class_type": "VAELoader", "inputs": {"vae_name": _WAVE_KREA_VAE}},
+        "6": {"class_type": "LoadImage", "inputs": {"image": cut_inp}},
+        "7": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["6", 0], "upscale_method": "lanczos", "megapixels": 1.0, "resolution_steps": 16}},
+        "8": {"class_type": "VAEEncode", "inputs": {"pixels": ["7", 0], "vae": ["5", 0]}},
+    }
+    mod = _wave_maybe_compile(g, ["3", 0], "70", env, use_compile)
+    g.update({
+        "9": {"class_type": "Krea2EditModelPatch", "inputs": {"model": mod, "source_latent": ["8", 0], "ref_boost": 1.0, "ref_boost_a": 1.0, "fit_mode": "fit", "vae": ["5", 0], "source_image": ["7", 0], "target_latent": ["8", 0]}},
+        "10": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": nude_prompt, "grounding_px": 768, "system_prompt": "", "image": ["7", 0]}},
+        "11": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": "", "grounding_px": 768, "system_prompt": "", "image": ["7", 0]}},
+        "12": {"class_type": "KSampler", "inputs": {"model": ["9", 0], "seed": random.randint(1, 2**31 - 1), "steps": 8, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["10", 0], "negative": ["11", 0], "latent_image": ["8", 0], "denoise": 1.0}},
+        "13": {"class_type": "VAEDecode", "inputs": {"samples": ["12", 0], "vae": ["5", 0]}},
+        "14": {"class_type": "SaveImage", "inputs": {"images": ["13", 0], "filename_prefix": f"studio/_work/wave_nude_{slug}"}},
+    })
+    return g
+
+
+async def _wave_build_cutouts(
+    session: aiohttp.ClientSession, gpu_sem: asyncio.Semaphore, run: dict,
+    base_inp: str, slug: str, dna: dict, env: dict, opts: dict, needs_nude: bool,
+    ws: _WaveComfyWS | None = None
+) -> tuple[str, str, dict | None, dict | None]:
+    reuse = opts.get("reuse_cutouts", True)
+    want_neutral = opts.get("neutral_cutout", True)
+    cut_inp = None
+    nude_inp = None
+    cut_out_ref = None
+    nude_out_ref = None
+
+    if reuse:
+        hit_cut, hit_nude = _wave_find_cached_cutouts(slug, want_neutral, needs_nude)
+        if hit_cut:
+            cut_out_ref = hit_cut
+            cut_inp = await asyncio.to_thread(_wave_to_input_local, cut_out_ref)
+        if hit_nude:
+            nude_out_ref = hit_nude
+            nude_inp = await asyncio.to_thread(_wave_to_input_local, nude_out_ref)
+
+    if not cut_inp:
+        await _wave_wait_if_paused(run)
+        async with gpu_sem:
+            cut_ref = _wave_first_image(await _wave_queue_and_wait(session, _wave_birefnet_graph(base_inp, slug), run, 180, ws=ws))
+        if not cut_ref:
+            raise RuntimeError("BiRefNet cutout returned no image")
+        orig_cut_inp = await asyncio.to_thread(_wave_to_input_local, cut_ref)
+        cut_out_ref = {"filename": cut_ref["filename"], "subfolder": cut_ref.get("subfolder", ""), "type": cut_ref.get("type", "output")}
+
+        if want_neutral:
+            await _wave_wait_if_paused(run)
+            async with gpu_sem:
+                neut_ref = _wave_first_image(await _wave_queue_and_wait(session, _wave_neutral_cutout_graph(orig_cut_inp, slug, dna, env), run, 200, ws=ws))
+            if neut_ref:
+                cut_inp = await asyncio.to_thread(_wave_to_input_local, neut_ref)
+                cut_out_ref = {"filename": neut_ref["filename"], "subfolder": neut_ref.get("subfolder", ""), "type": neut_ref.get("type", "output")}
+            else:
+                cut_inp = orig_cut_inp
+        else:
+            cut_inp = orig_cut_inp
+
+    if needs_nude and not nude_inp:
+        await _wave_wait_if_paused(run)
+        async with gpu_sem:
+            nude_ref = _wave_first_image(await _wave_queue_and_wait(session, _wave_nude_cutout_graph(cut_inp, slug, dna, env), run, 200, ws=ws))
+        if not nude_ref:
+            raise RuntimeError("Nude cutout returned no image")
+        nude_inp = await asyncio.to_thread(_wave_to_input_local, nude_ref)
+        nude_out_ref = {"filename": nude_ref["filename"], "subfolder": nude_ref.get("subfolder", ""), "type": nude_ref.get("type", "output")}
+
+    return cut_inp, (nude_inp or cut_inp), cut_out_ref, nude_out_ref
+
+
+def _wave_shot_primary_unet(shot: dict, env: dict) -> str:
+    mode = str(shot.get("mode") or "nude")
+    recipe = str(shot.get("recipe") or "auto")
+    if recipe == "auto":
+        recipe = "nude_solo" if mode == "nude" else "sfw_snap"
+    krea_unet = _wave_resolve_asset(_WAVE_KREA_UNET, env["unets"]) or _WAVE_KREA_UNET
+    fineporn_unet = _wave_resolve_asset(_WAVE_FINEPORN_UNET, env["unets"]) or _wave_resolve_asset(_WAVE_DESIREX_UNET, env["unets"]) or krea_unet
+    return krea_unet if (recipe in ("sfw_snap", "keyholder") or mode != "nude") else fineporn_unet
+
+
+def _wave_build_shot_graph(
+    ref_inp: str, shot: dict, resolved_prompt: str, dna: dict, env: dict,
+    opts: dict, global_prefix: str, global_suffix: str, seed: int, prefix: str,
+    use_compile: bool = False
+) -> dict:
+    mode = str(shot.get("mode") or "nude")
+    recipe = str(shot.get("recipe") or "auto")
+    is_rear = bool(shot.get("isRear"))
+    ftag = str(shot.get("ftag") or "").lower()
+    loras_map = env["loras"]
+    unets_map = env["unets"]
+
+    krea_unet = _wave_resolve_asset(_WAVE_KREA_UNET, unets_map) or _WAVE_KREA_UNET
+    fineporn_unet = _wave_resolve_asset(_WAVE_FINEPORN_UNET, unets_map) or _wave_resolve_asset(_WAVE_DESIREX_UNET, unets_map) or krea_unet
+    id_v2 = _wave_resolve_asset(_WAVE_ID_V2, loras_map) or _WAVE_ID_V2
+
+    def add_lora(lst: list, key: str, weight: float):
+        hit = _wave_resolve_asset(_WAVE_LORAS[key], loras_map)
+        if hit:
+            lst.append((hit, weight))
+
+    p1_loras: list[tuple[str, float]] = []
+    p2_loras: list[tuple[str, float]] = []
+
+    if recipe == "auto":
+        recipe = "nude_solo" if mode == "nude" else "sfw_snap"
+
+    if recipe in ("sfw_snap", "keyholder") or mode != "nude":
+        unet = krea_unet
+        p2_unet = krea_unet
+        rb = 1.42 if mode == "sfw_keep" else 1.32
+        p2_den = 0.18 if mode != "nude" else 0.14
+        if recipe == "sfw_snap":
+            add_lora(p1_loras, "snap_v2", 0.45)
+            add_lora(p1_loras, "hotshot", 0.40)
+            add_lora(p2_loras, "snap_v2", 0.35)
+    else:
+        unet = fineporn_unet
+        p2_unet = fineporn_unet
+        rb = 1.28
+        p2_den = 0.14
+        if recipe == "pov_cowgirl" or ("cowgirl" in ftag and recipe == "pov"):
+            add_lora(p1_loras, "cowgirl", 0.82)
+            add_lora(p1_loras, "nsfw_helper", 0.35)
+            add_lora(p1_loras, "wet", 0.25)
+        elif recipe in ("pov", "pov_doggy"):
+            add_lora(p1_loras, "snofs", 0.42 if is_rear else 0.36)
+            add_lora(p1_loras, "nude", 0.30)
+        elif recipe == "pov_cum":
+            add_lora(p1_loras, "snofs", 0.36)
+            add_lora(p1_loras, "cum", 0.55)
+            add_lora(p1_loras, "wet", 0.35)
+        elif recipe == "combo_c":
+            add_lora(p1_loras, "cum", 0.72)
+            add_lora(p1_loras, "wet", 0.45)
+            add_lora(p1_loras, "snofs", 0.35)
+            add_lora(p1_loras, "look", 0.30)
+        elif recipe == "solo_creampie":
+            add_lora(p1_loras, "cum", 0.60)
+            add_lora(p1_loras, "wet", 0.40)
+            add_lora(p1_loras, "nude", 0.30)
+        elif recipe == "clean_target":
+            add_lora(p1_loras, "look", 0.35)
+            add_lora(p1_loras, "emo", 0.30)
+            add_lora(p1_loras, "nude", 0.30)
+        elif recipe == "cuck_clean":
+            add_lora(p1_loras, "snofs", 0.35)
+            add_lora(p1_loras, "nude", 0.30)
+        else:  # nude_solo
+            add_lora(p1_loras, "nude", 0.35)
+            if "vibrator" in ftag or "fingering" in ftag or "wet" in ftag:
+                add_lora(p1_loras, "wet", 0.30)
+
+    # CRITICAL: PAWGK2.2 ONLY on true rear/doggy shots — NEVER on front-facing poses (prevents front-boobs + rear-butt anatomies!)
+    if is_rear and dna["pawg_weight"] > 0:
+        add_lora(p1_loras, "pawg22", dna["pawg_weight"])
+
+    bdesc = dna["body_desc"] if is_rear else dna["body_desc_front"]
+    if mode == "lingerie":
+        dress_clause = f"dressed SOLELY in {dna['lingerie']} worn directly against her bare skin (bare shoulders, bare midriff, bare back, bare hands)"
+    elif mode == "sfw_swap":
+        dress_clause = "completely dressed in the full solid opaque garment described below covering her chest, torso, and hips cleanly against her bare shoulders and bare hands"
+    elif mode == "sfw_keep":
+        dress_clause = "dressed in her exact outfit from the reference picture"
+    else:
+        dress_clause = "completely naked bare skin with bare arms and bare hands" if "topless" not in ftag else "topless bare breasts as described with bare arms and bare hands"
+
+    gp = (global_prefix or "").strip()
+    gs = (global_suffix or "").strip()
+    head = gp or "Crisp authentic candid modern iPhone 15 photograph filling the frame edge to edge"
+    body_text = f"{resolved_prompt.strip()} {gs}".strip() if gs else resolved_prompt.strip()
+    wrapped = (
+        f"{head} of this exact adult woman from the reference picture, "
+        f"keeping her exact face, eyes, makeup, {dna['hair']}, skin tone, and sculpted as a {bdesc}, {dress_clause}: {body_text} "
+        f"Calm low-noise background, accurate natural room color balance, realistic unretouched matte skin pores, natural bare hands and anatomy. Everyone is an adult."
+    )
+
+    g: dict = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": unet, "weight_dtype": "default"}},
+        "2": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": id_v2, "strength_model": 1.0}},
+    }
+    prev = ["2", 0]
+    nid = 30
+    for ln, ls in p1_loras:
+        g[str(nid)] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": prev, "lora_name": ln, "strength_model": ls}}
+        prev = [str(nid), 0]
+        nid += 1
+    g.update({
+        "3": {"class_type": "ModelAttentionBackend", "inputs": {"model": prev, "attention": "comfy kitchen attention"}},
+        "4": {"class_type": "CLIPLoader", "inputs": {"clip_name": _WAVE_KREA_CLIP, "type": "krea2", "device": "default"}},
+        "5": {"class_type": "VAELoader", "inputs": {"vae_name": _WAVE_KREA_VAE}},
+        "6": {"class_type": "LoadImage", "inputs": {"image": ref_inp}},
+        "7": {"class_type": "EmptyImage", "inputs": {"width": 832, "height": 1216, "batch_size": 1, "color": 16777215}},
+        "8": {"class_type": "VAEEncode", "inputs": {"pixels": ["7", 0], "vae": ["5", 0]}},
+        "9": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["6", 0], "upscale_method": "lanczos", "megapixels": 0.75, "resolution_steps": 16}},
+        "10": {"class_type": "VAEEncode", "inputs": {"pixels": ["9", 0], "vae": ["5", 0]}},
+    })
+    p1_mod = _wave_maybe_compile(g, ["3", 0], "70", env, use_compile)
+    g.update({
+        "11": {"class_type": "Krea2EditModelPatch", "inputs": {"model": p1_mod, "source_latent": ["8", 0], "ref_boost": rb, "ref_boost_a": 1.0, "fit_mode": "fit", "vae": ["5", 0], "source_image": ["7", 0], "target_latent": ["8", 0], "source_latent_b": ["10", 0], "source_image_b": ["9", 0], "ref_position": "beside (right of target)", "ref_position_a": "aligned (trained)"}},
+        "12": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": wrapped, "grounding_px": 768, "system_prompt": "", "image": ["7", 0], "image_b": ["9", 0]}},
+        "13": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": "", "grounding_px": 768, "system_prompt": "", "image": ["7", 0], "image_b": ["9", 0]}},
+        "14": {"class_type": "KSampler", "inputs": {"model": ["11", 0], "seed": seed, "steps": 8, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["12", 0], "negative": ["13", 0], "latent_image": ["8", 0], "denoise": 1.0}},
+        "15": {"class_type": "VAEDecode", "inputs": {"samples": ["14", 0], "vae": ["5", 0]}},
+    })
+    if opts.get("body_polish", True):
+        g["16"] = {"class_type": "ImageScaleBy", "inputs": {"image": ["15", 0], "upscale_method": "lanczos", "scale_by": 1.4}}
+        g["17"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["16", 0], "vae": ["5", 0]}}
+        if p2_unet == unet:
+            p2 = ["1", 0]
+        else:
+            g["18"] = {"class_type": "UNETLoader", "inputs": {"unet_name": p2_unet, "weight_dtype": "default"}}
+            p2 = ["18", 0]
+        nid2 = 50
+        for ln, ls in p2_loras:
+            g[str(nid2)] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": p2, "lora_name": ln, "strength_model": ls}}
+            p2 = [str(nid2), 0]
+            nid2 += 1
+        g["19"] = {"class_type": "ModelAttentionBackend", "inputs": {"model": p2, "attention": "comfy kitchen attention"}}
+        p2_mod = _wave_maybe_compile(g, ["19", 0], "71", env, use_compile)
+        g.update({
+            "20": {"class_type": "CLIPTextEncode", "inputs": {"text": f"Crisp unedited modern iPhone 15 candid photo: {body_text} Accurate natural color balance, realistic dry matte skin pores, natural anatomy.", "clip": ["4", 0]}},
+            "21": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["20", 0]}},
+            "22": {"class_type": "KSampler", "inputs": {"model": p2_mod, "seed": seed + 7, "steps": 4, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["20", 0], "negative": ["21", 0], "latent_image": ["17", 0], "denoise": p2_den}},
+            "23": {"class_type": "VAEDecode", "inputs": {"samples": ["22", 0], "vae": ["5", 0]}},
+            "24": {"class_type": "SaveImage", "inputs": {"images": ["23", 0], "filename_prefix": prefix}},
+        })
+    else:
+        g["24"] = {"class_type": "SaveImage", "inputs": {"images": ["15", 0], "filename_prefix": prefix}}
+    return g
+
+
+async def _wave_sam3_detect_one(
+    session: aiohttp.ClientSession, run: dict, shot_ref: dict, ws: _WaveComfyWS | None = None
+) -> tuple[str, int, int, list[dict]]:
+    img_inp = await asyncio.to_thread(_wave_to_input_local, shot_ref)
+    src_path = safe_join(folder(shot_ref.get("type", "output")), shot_ref.get("subfolder", ""), shot_ref["filename"])
+    def _dim():
+        from PIL import Image  # noqa: PLC0415
+        with Image.open(src_path) as im:
+            return im.size
+    W, H = await asyncio.to_thread(_dim)
+    find_g = {
+        "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": _WAVE_SAM3_CKPT}},
+        "2": {"class_type": "LoadImage", "inputs": {"image": img_inp}},
+        "3": {"class_type": "CLIPTextEncode", "inputs": {"text": "woman face", "clip": ["1", 1]}},
+        "4": {"class_type": "SAM3_Detect", "inputs": {"model": ["1", 0], "image": ["2", 0], "conditioning": ["3", 0], "threshold": 0.35, "refine_iterations": 1, "individual_masks": False}},
+        "5": {"class_type": "PreviewAny", "inputs": {"source": ["4", 1]}},
+    }
+    boxes = [b for b in _wave_parse_boxes(_wave_first_text(await _wave_queue_and_wait(session, find_g, run, 90, ws=ws))) if b["score"] >= 0.35]
+    return img_inp, W, H, boxes
+
+
+def _wave_build_sam3_edit_graph(
+    img_inp: str, W: int, H: int, box: dict, face_ref_inp: str, env: dict, seed: int, prefix: str,
+    use_compile: bool = False
+) -> dict:
+    r = _wave_face_window(box, W, H, 2.1)
+    f = max(8, int(round(min(r["width"], r["height"]) * 0.12)))
+    krea_unet = _wave_resolve_asset(_WAVE_KREA_UNET, env["unets"]) or _WAVE_KREA_UNET
+    id_v2 = _wave_resolve_asset(_WAVE_ID_V2, env["loras"]) or _WAVE_ID_V2
+    inst = (
+        "Crisp modern iPhone close-up crop of this exact woman's face from the second picture: exact face shape, eyes, eyebrows, eyeliner, nose, lips, "
+        "clean natural unretouched matte skin, accurate room lighting. Preserve this crop's exact expression, head angle, gaze, and hair."
+    )
+    eg = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": krea_unet, "weight_dtype": "default"}},
+        "2": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": id_v2, "strength_model": 1.0}},
+        "3": {"class_type": "ModelAttentionBackend", "inputs": {"model": ["2", 0], "attention": "comfy kitchen attention"}},
+        "4": {"class_type": "CLIPLoader", "inputs": {"clip_name": _WAVE_KREA_CLIP, "type": "krea2", "device": "default"}},
+        "5": {"class_type": "VAELoader", "inputs": {"vae_name": _WAVE_KREA_VAE}},
+        "6": {"class_type": "LoadImage", "inputs": {"image": img_inp}},
+        "7": {"class_type": "LoadImage", "inputs": {"image": face_ref_inp}},
+        "8": {"class_type": "ImageCrop", "inputs": {"image": ["6", 0], "width": r["width"], "height": r["height"], "x": r["x"], "y": r["y"]}},
+        "9": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["8", 0], "upscale_method": "lanczos", "megapixels": 1.0, "resolution_steps": 16}},
+        "10": {"class_type": "VAEEncode", "inputs": {"pixels": ["9", 0], "vae": ["5", 0]}},
+        "11": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["7", 0], "upscale_method": "lanczos", "megapixels": 1.0, "resolution_steps": 16}},
+        "12": {"class_type": "VAEEncode", "inputs": {"pixels": ["11", 0], "vae": ["5", 0]}},
+    }
+    mod = _wave_maybe_compile(eg, ["3", 0], "70", env, use_compile)
+    eg.update({
+        "13": {"class_type": "Krea2EditModelPatch", "inputs": {"model": mod, "source_latent": ["10", 0], "ref_boost": 1.48, "ref_boost_a": 1.0, "fit_mode": "fit", "vae": ["5", 0], "source_image": ["9", 0], "target_latent": ["10", 0], "source_latent_b": ["12", 0], "source_image_b": ["11", 0]}},
+        "14": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": inst, "grounding_px": 768, "system_prompt": "", "image": ["9", 0], "image_b": ["11", 0]}},
+        "15": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": "", "grounding_px": 768, "system_prompt": "", "image": ["9", 0], "image_b": ["11", 0]}},
+        "16": {"class_type": "KSampler", "inputs": {"model": ["13", 0], "seed": seed + 19, "steps": 6, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["14", 0], "negative": ["15", 0], "latent_image": ["10", 0], "denoise": 0.36}},
+        "17": {"class_type": "VAEDecode", "inputs": {"samples": ["16", 0], "vae": ["5", 0]}},
+        "18": {"class_type": "ImageScale", "inputs": {"image": ["17", 0], "upscale_method": "lanczos", "width": r["width"], "height": r["height"], "crop": "disabled"}},
+        "19": {"class_type": "SolidMask", "inputs": {"value": 1.0, "width": r["width"], "height": r["height"]}},
+        "20": {"class_type": "FeatherMask", "inputs": {"mask": ["19", 0], "left": f, "top": f, "right": f, "bottom": f}},
+        "21": {"class_type": "ImageCompositeMasked", "inputs": {"destination": ["6", 0], "source": ["18", 0], "x": r["x"], "y": r["y"], "resize_source": False, "mask": ["20", 0]}},
+        "22": {"class_type": "SaveImage", "inputs": {"images": ["21", 0], "filename_prefix": prefix}},
+    })
+    return eg
+
+
+async def _wave_sam3_face_lock(
+    session: aiohttp.ClientSession, run: dict, shot_ref: dict, face_ref_inp: str, env: dict, seed: int, prefix: str,
+    ws: _WaveComfyWS | None = None, use_compile: bool = False
+) -> dict:
+    img_inp, W, H, boxes = await _wave_sam3_detect_one(session, run, shot_ref, ws=ws)
+    if not boxes:
+        return shot_ref
+    eg = _wave_build_sam3_edit_graph(img_inp, W, H, boxes[0], face_ref_inp, env, seed, prefix, use_compile=use_compile)
+    return _wave_first_image(await _wave_queue_and_wait(session, eg, run, 160, ws=ws)) or shot_ref
+
+
+async def _wave_tag_catalog(char_id: str, disp: str, ref: dict, label: str, prompt: str) -> None:
+    _, meta_lock = _wave_locks()
+    async with meta_lock:
+        meta = _state_json("catalog_meta", {}) or {}
+        k = f"{ref.get('subfolder', '')}/{ref['filename']}"
+        meta[k] = {"label": label[:200], "prompt": prompt[:800], "tab": "batch", "character": disp[:120], "project": char_id[:80], "at": int(time.time())}
+        _state_write("catalog_meta", meta)
+        _CAT["at"] = 0.0
+
+
+async def _wave_update_char_sets(char_id: str, by_set: dict, replace_existing: bool = True) -> None:
+    char_lock, _ = _wave_locks()
+    async with char_lock:
+        try:
+            chars = json.load(open(CHAR_FILE))
+        except (OSError, ValueError):
+            return
+        changed = False
+        for c in chars:
+            if isinstance(c, dict) and c.get("id") == char_id:
+                site = c.setdefault("site", {})
+                rkeys = {k.lower() for k in by_set.keys()}
+                existing = [s for s in (site.get("sets") or []) if isinstance(s, dict)]
+                if replace_existing:
+                    sets = [s for s in existing if str(s.get("set_key") or "").lower() not in rkeys]
+                else:
+                    sets = list(existing)
+                for sk, meta in by_set.items():
+                    sets.append({"set_key": sk, "title": meta["title"], "description": "", "tier": meta["tier"], "rating": meta["rating"], "items": meta["items"]})
+                site["sets"] = sets
+                c["updatedAt"] = int(time.time() * 1000)
+                changed = True
+                break
+        if changed:
+            with open(CHAR_FILE + ".tmp", "w") as f:
+                json.dump(chars, f)
+            os.replace(CHAR_FILE + ".tmp", CHAR_FILE)
+            set_last_change()
+
+
+async def _wave_run_task(run: dict):
+    opts = run["options"]
+    shots = run["shots"]
+    global_prefix = run["global_prefix"]
+    global_suffix = run["global_suffix"]
+    ws: _WaveComfyWS | None = None
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as session:
+            env = await _wave_comfy_info(session)
+            ws = _WaveComfyWS(session, f"wave_{run['id']}")
+            ws.start()
+            use_sam3 = bool(opts.get("face_lock", True) and env["has_sam3"])
+            stage_batch = bool(opts.get("stage_batch", True))
+            compile_state = {"on": bool(opts.get("torch_compile", False) and env.get("has_torch_compile"))}
+            gpus = int(opts.get("gpus") or 0) or _wave_detect_gpus()
+            gpus = max(1, min(16, gpus))
+            prequeue = max(2, gpus * 2)
+            run["gpus"] = gpus
+            run["speed_badges"] = [
+                *([f"Stage-Batched"] if stage_batch else ["Per-Shot"]),
+                "WS Handoff",
+                f"Pre-queue {prequeue}×",
+                *(["torch.compile"] if compile_state["on"] else []),
+            ]
+            gpu_sem = asyncio.Semaphore(prequeue)
+            ref_mode = str(opts.get("ref_mode") or "auto")
+            if ref_mode not in ("auto", "nude", "clothed"):
+                ref_mode = "auto"
+            needs_nude = (ref_mode == "nude") or (ref_mode == "auto" and any(str(s.get("mode") or "nude") != "sfw_keep" for s in shots))
+            want_neutral = bool(opts.get("neutral_cutout", True))
+            reuse_cutouts = bool(opts.get("reuse_cutouts", True))
+
+            _wave_log(
+                run,
+                f"Starting {run['wave_name']} · {len(run['chars'])} target(s) × {len(shots)} shots on {gpus} GPU(s) "
+                f"[{' · '.join(run['speed_badges'])}] (ref_mode={ref_mode}, SAM3={'on' if use_sam3 else 'off'}, nude_cutout={'on' if needs_nude else 'skip'})",
+            )
+
+            try:
+                all_chars = {c["id"]: c for c in json.load(open(CHAR_FILE)) if isinstance(c, dict) and c.get("id")}
+            except (OSError, ValueError):
+                all_chars = {}
+
+            async def _queue_with_compile_heal(build_graph_fn, timeout: int):
+                """Run a graph with optional torch.compile; if host Triton/Inductor errors, auto-disable and retry once cleanly."""
+                used_c = compile_state["on"]
+                try:
+                    return await _wave_queue_and_wait(session, build_graph_fn(used_c), run, timeout, ws=ws)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    if used_c and _wave_is_compile_error(str(e)):
+                        if compile_state["on"]:
+                            compile_state["on"] = False
+                            run["speed_badges"] = [b for b in run.get("speed_badges") or [] if b != "torch.compile"]
+                            _wave_log(run, f"torch.compile hit a host driver error ({str(e)[:120]}) — auto-disabled for rest of wave; retrying shot")
+                        return await _wave_queue_and_wait(session, build_graph_fn(False), run, timeout, ws=ws)
+                    raise
+
+            def _prep_char_meta(entry: dict) -> tuple[dict | None, dict | None, str, str]:
+                cid = entry["id"]
+                disp = entry["name"]
+                if entry.get("is_quick"):
+                    img_name = str(entry.get("image") or "")
+                    c = {
+                        "id": cid, "name": disp, "age": 25, "hair": "", "body": "", "source": "",
+                        "_vibe": str(entry.get("vibe") or ""),
+                        "_is_dom": bool(entry.get("is_dom")),
+                        "site": {"name": disp},
+                    }
+                    ref = {"filename": img_name, "subfolder": "", "type": "input"}
+                    tier_ov = str(entry.get("body_tier") or "image_faithful")
+                    slug_base = re.sub(r"[^a-z0-9]+", "_", disp.lower()).strip("_")[:22] or "upload"
+                    h_short = hashlib.sha1(img_name.encode()).hexdigest()[:6]
+                    return c, ref, tier_ov, f"q_{slug_base}_{h_short}"
+                c = all_chars.get(cid)
+                if not c:
+                    entry.update(status="error", error="Character not found")
+                    run["failed_chars"] += 1
+                    return None, None, "", ""
+                age = c.get("age")
+                if not isinstance(age, (int, float)) or age < 21:
+                    entry.update(status="skipped", error="Age under 21")
+                    return None, None, "", ""
+                views = c.get("views") or {}
+                ref = views.get("front") or c.get("cover") or views.get("face")
+                if not isinstance(ref, dict) or not ref.get("filename"):
+                    entry.update(status="error", error="No front/cover picture")
+                    run["failed_chars"] += 1
+                    return None, None, "", ""
+                slug = re.sub(r"[^a-z0-9]+", "_", disp.lower()).strip("_")[:32] or cid
+                return c, ref, "", slug
+
+            push_tasks: list[asyncio.Task] = []
+
+            async def _finalize_char(entry: dict, cid: str, disp: str, is_quick: bool, t0: float, shot_results: list):
+                by_set: dict = {}
+                for sh, item in shot_results:
+                    if not sh or not item:
+                        continue
+                    sk = str(sh.get("setKey") or "v9-custom").strip()
+                    by_set.setdefault(sk, {
+                        "title": str(sh.get("setTitle") or sk),
+                        "tier": "free" if sh.get("tier") == "free" else "premium",
+                        "rating": str(sh.get("setRating") or "explicit"),
+                        "items": [],
+                    })["items"].append(item)
+                if not is_quick:
+                    await _wave_update_char_sets(cid, by_set, bool(opts.get("replace_existing", True)))
+
+                async def _do_push_and_finish():
+                    pushed_ok = False
+                    push_err = None
+                    if opts.get("auto_push") and not is_quick:
+                        entry["step"] = "pushing"
+                        pjob = {"id": f"wave-{uuid.uuid4().hex[:8]}", "status": "running", "step": "starting", "done": 0, "total": 0}
+                        await _site_push(pjob, {"char_id": cid, "sets_only": True, "sets": list(by_set.keys()), "revision_if_live": True})
+                        if pjob.get("status") == "done":
+                            pushed_ok = True
+                            run["pushed_chars"] += 1
+                            _wave_log(run, f"PUSHED {disp} -> {', '.join(by_set.keys())}")
+                        else:
+                            push_err = str(pjob.get("error") or "push failed")[:220]
+                            _wave_log(run, f"PUSH FAIL {disp}: {push_err}")
+                    elapsed = round(time.time() - t0, 1)
+                    entry.update(status="done", step="done", elapsed_s=elapsed, pushed=pushed_ok, push_error=push_err)
+                    run["done_chars"] += 1
+                    _wave_log(run, f"DONE {disp}: {len(shots)} shots{' (saved to Catalog)' if is_quick else f' across {len(by_set)} sets'} in {elapsed}s ({run['done_chars']}/{run['total_chars']})")
+                    if opts.get("drive_backup", True) and _proton_on() and run["done_chars"] % 15 == 0:
+                        _spawn(proton_sync(full=True, force=True))
+                        _wave_log(run, "Triggered periodic Google Drive backup")
+
+                if stage_batch and opts.get("auto_push") and not is_quick:
+                    # Push to UrGF in background so GPUs immediately advance to the next rolling chunk with zero upload stall
+                    push_tasks.append(asyncio.get_running_loop().create_task(_do_push_and_finish()))
+                else:
+                    await _do_push_and_finish()
+
+            if stage_batch:
+                # ================================================================
+                # STAGE-BATCHED ROLLING CHUNK ENGINE (~2-2.5x faster, exact quality)
+                # Keeps BiRefNet, FinePorn_V, Krea2 Turbo, and SAM3 hot in VRAM
+                # across all shots in a chunk instead of reloading 40-60x per char.
+                # ================================================================
+                krea_unet = _wave_resolve_asset(_WAVE_KREA_UNET, env["unets"]) or _WAVE_KREA_UNET
+                fineporn_unet = _wave_resolve_asset(_WAVE_FINEPORN_UNET, env["unets"]) or _wave_resolve_asset(_WAVE_DESIREX_UNET, env["unets"]) or krea_unet
+                chunk_size = max(1, min(6, gpus * 2))
+                queue = list(run["chars"])
+                total_chunks = (len(queue) + chunk_size - 1) // chunk_size
+
+                for ci in range(0, len(queue), chunk_size):
+                    await _wave_wait_if_paused(run)
+                    if run.get("cancelled"):
+                        break
+                    chunk_entries = queue[ci : ci + chunk_size]
+                    chunk_idx = ci // chunk_size + 1
+                    chunk_tag = f"Chunk {chunk_idx}/{total_chunks} · " if total_chunks > 1 else ""
+
+                    # 0) Prepare metadata & check cached cutouts for this chunk
+                    ctxs: list[dict] = []
+                    for entry in chunk_entries:
+                        if run.get("cancelled"):
+                            entry["status"] = "cancelled"
+                            continue
+                        c, ref, tier_ov, slug = _prep_char_meta(entry)
+                        if not c or not ref:
+                            continue
+                        t0 = time.time()
+                        entry.update(status="running", step="cutouts", done_shots=0)
+                        dna = _wave_classify_dna(c, bool(opts.get("use_body_dna", True)), tier_ov)
+                        try:
+                            await _cloud_ensure_ref(ref)
+                            base_inp = await asyncio.to_thread(_wave_to_input_local, ref)
+                            cut_inp = nude_inp = None
+                            cut_out_ref = nude_out_ref = None
+                            if reuse_cutouts:
+                                hit_cut, hit_nude = _wave_find_cached_cutouts(slug, want_neutral, needs_nude)
+                                if hit_cut:
+                                    cut_out_ref = hit_cut
+                                    cut_inp = await asyncio.to_thread(_wave_to_input_local, hit_cut)
+                                if hit_nude:
+                                    nude_out_ref = hit_nude
+                                    nude_inp = await asyncio.to_thread(_wave_to_input_local, hit_nude)
+                            ctxs.append({
+                                "entry": entry, "cid": entry["id"], "disp": entry["name"],
+                                "is_quick": bool(entry.get("is_quick")), "slug": slug, "dna": dna,
+                                "base_inp": base_inp, "orig_cut_inp": None,
+                                "cut_inp": cut_inp, "nude_inp": nude_inp,
+                                "cut_out_ref": cut_out_ref, "nude_out_ref": nude_out_ref,
+                                "t0": t0, "error": None, "p1_done": 0, "fin_done": 0,
+                                "shot_results": [None] * len(shots),
+                            })
+                        except Exception as e:  # noqa: BLE001
+                            entry.update(status="error", step="error", error=str(e)[:260])
+                            run["failed_chars"] += 1
+                            _wave_log(run, f"FAIL {entry['name']}: {str(e)[:220]}")
+
+                    if not ctxs:
+                        continue
+
+                    def _fail_ctx(ctx: dict, msg: str):
+                        if ctx["error"] is None:
+                            ctx["error"] = msg
+                            ctx["entry"].update(status="error", step="error", error=msg[:260])
+                            run["failed_chars"] += 1
+                            _wave_log(run, f"FAIL {ctx['disp']}: {msg[:220]}")
+
+                    # Stage 0a: Batch BiRefNet cutouts (BiRefNet loaded ONCE for chunk)
+                    need_biref = [x for x in ctxs if not x["cut_inp"] and not x["error"]]
+                    if need_biref:
+                        run["stage"] = "cutouts"
+                        done_0a = [0]
+                        run["stage_detail"] = f"{chunk_tag}Stage 0/3 · BiRefNet cutouts (0/{len(need_biref)})"
+                        async def _do_biref(ctx: dict):
+                            await _wave_wait_if_paused(run)
+                            try:
+                                async with gpu_sem:
+                                    cut_ref = _wave_first_image(await _wave_queue_and_wait(session, _wave_birefnet_graph(ctx["base_inp"], ctx["slug"]), run, 180, ws=ws))
+                                if not cut_ref:
+                                    raise RuntimeError("BiRefNet cutout returned no image")
+                                ctx["orig_cut_inp"] = await asyncio.to_thread(_wave_to_input_local, cut_ref)
+                                ctx["cut_out_ref"] = {"filename": cut_ref["filename"], "subfolder": cut_ref.get("subfolder", ""), "type": cut_ref.get("type", "output")}
+                                if not want_neutral:
+                                    ctx["cut_inp"] = ctx["orig_cut_inp"]
+                                done_0a[0] += 1
+                                run["stage_detail"] = f"{chunk_tag}Stage 0/3 · BiRefNet cutouts ({done_0a[0]}/{len(need_biref)})"
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception as e:  # noqa: BLE001
+                                _fail_ctx(ctx, str(e))
+                        await asyncio.gather(*(_do_biref(x) for x in need_biref))
+
+                    # Stage 0b: Batch Neutral hands-down cutouts (krea2_turbo loaded ONCE for chunk)
+                    need_neut = [x for x in ctxs if want_neutral and not x["cut_inp"] and x["orig_cut_inp"] and not x["error"]]
+                    hot_unet = krea_unet
+                    if need_neut:
+                        run["stage"] = "cutouts"
+                        done_0b = [0]
+                        run["stage_detail"] = f"{chunk_tag}Stage 0/3 · Neutral cutouts ({done_0b[0]}/{len(need_neut)})"
+                        async def _do_neut(ctx: dict):
+                            await _wave_wait_if_paused(run)
+                            try:
+                                async with gpu_sem:
+                                    neut_ref = _wave_first_image(await _queue_with_compile_heal(
+                                        lambda uc: _wave_neutral_cutout_graph(ctx["orig_cut_inp"], ctx["slug"], ctx["dna"], env, use_compile=uc), 200
+                                    ))
+                                if neut_ref:
+                                    ctx["cut_inp"] = await asyncio.to_thread(_wave_to_input_local, neut_ref)
+                                    ctx["cut_out_ref"] = {"filename": neut_ref["filename"], "subfolder": neut_ref.get("subfolder", ""), "type": neut_ref.get("type", "output")}
+                                else:
+                                    ctx["cut_inp"] = ctx["orig_cut_inp"]
+                                done_0b[0] += 1
+                                run["stage_detail"] = f"{chunk_tag}Stage 0/3 · Neutral cutouts ({done_0b[0]}/{len(need_neut)})"
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception as e:  # noqa: BLE001
+                                _fail_ctx(ctx, str(e))
+                        await asyncio.gather(*(_do_neut(x) for x in need_neut))
+
+                    # Stage 0c: Batch Nude cutouts (FinePorn_V loaded ONCE for chunk — stays hot for Stage 1!)
+                    need_nude_list = [x for x in ctxs if needs_nude and not x["nude_inp"] and x["cut_inp"] and not x["error"]]
+                    if need_nude_list:
+                        hot_unet = fineporn_unet
+                        run["stage"] = "cutouts"
+                        done_0c = [0]
+                        run["stage_detail"] = f"{chunk_tag}Stage 0/3 · Nude cutouts (0/{len(need_nude_list)})"
+                        async def _do_nude(ctx: dict):
+                            await _wave_wait_if_paused(run)
+                            try:
+                                async with gpu_sem:
+                                    nude_ref = _wave_first_image(await _queue_with_compile_heal(
+                                        lambda uc: _wave_nude_cutout_graph(ctx["cut_inp"], ctx["slug"], ctx["dna"], env, use_compile=uc), 200
+                                    ))
+                                if not nude_ref:
+                                    raise RuntimeError("Nude cutout returned no image")
+                                ctx["nude_inp"] = await asyncio.to_thread(_wave_to_input_local, nude_ref)
+                                ctx["nude_out_ref"] = {"filename": nude_ref["filename"], "subfolder": nude_ref.get("subfolder", ""), "type": nude_ref.get("type", "output")}
+                                done_0c[0] += 1
+                                run["stage_detail"] = f"{chunk_tag}Stage 0/3 · Nude cutouts ({done_0c[0]}/{len(need_nude_list)})"
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception as e:  # noqa: BLE001
+                                _fail_ctx(ctx, str(e))
+                        await asyncio.gather(*(_do_nude(x) for x in need_nude_list))
+
+                    active_ctxs = [x for x in ctxs if not x["error"] and x["cut_inp"]]
+                    for ctx in active_ctxs:
+                        ctx["nude_inp"] = ctx["nude_inp"] or ctx["cut_inp"]
+                        ctx["entry"]["cutout_clothed"] = ctx["cut_out_ref"]
+                        ctx["entry"]["cutout_nude"] = ctx["nude_out_ref"]
+                        ctx["entry"]["step"] = "shots"
+                        _wave_log(run, f"START {ctx['disp']}{' (quick upload)' if ctx['is_quick'] else ''} ({ctx['dna']['tier']}, pawg2.2={ctx['dna']['pawg_weight']}, dom={ctx['dna']['is_dom']}, ref_mode={ref_mode}) · {len(shots)} shots")
+
+                    if not active_ctxs:
+                        continue
+
+                    # Stage 1: Build ALL Pass 1+2 shot specs for this chunk & group by UNET (VRAM-hot UNET first!)
+                    shot_jobs: list[dict] = []
+                    for ctx in active_ctxs:
+                        for idx, sh in enumerate(shots):
+                            ftag = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(sh.get("ftag") or f"shot_{idx + 1}")).strip("_")[:48] or f"shot_{idx + 1}"
+                            raw_mode = str(sh.get("mode") or "nude")
+                            if ref_mode == "clothed":
+                                ref_use = ctx["cut_inp"]
+                                eff_shot = {**sh, "mode": "sfw_keep"}
+                            elif ref_mode == "nude":
+                                ref_use = ctx["nude_inp"]
+                                eff_shot = sh
+                            else:
+                                ref_use = ctx["cut_inp"] if raw_mode == "sfw_keep" else ctx["nude_inp"]
+                                eff_shot = sh
+                            is_rear = bool(sh.get("isRear"))
+                            resolved = _wave_fill_tokens(str(sh.get("prompt") or ""), ctx["dna"], is_rear)
+                            seed = random.randint(1, 2**31 - 1)
+                            raw_pref = f"studio/_work/wave_raw_{ctx['slug']}_{ftag}"
+                            fin_pref = f"studio/packs/{ctx['slug']}/{ctx['disp']}_{ftag}"
+                            p_unet = _wave_shot_primary_unet(eff_shot, env)
+                            shot_jobs.append({
+                                "ctx": ctx, "idx": idx, "sh": sh, "ftag": ftag,
+                                "ref_use": ref_use, "eff_shot": eff_shot, "resolved": resolved,
+                                "seed": seed, "raw_pref": raw_pref, "fin_pref": fin_pref,
+                                "unet": p_unet, "recipe": str(eff_shot.get("recipe") or "auto"),
+                                "is_rear": is_rear, "raw_ref": None,
+                                "detect": None,  # (img_inp, W, H, boxes)
+                            })
+
+                    buckets: dict[str, list[dict]] = {}
+                    for sj in shot_jobs:
+                        buckets.setdefault(sj["unet"], []).append(sj)
+                    ordered_unets = sorted(buckets.keys(), key=lambda u: (0 if u == hot_unet else 1, -len(buckets[u]), u))
+                    stage_total_lbl = "3" if use_sam3 else "1"
+
+                    async def _commit_final_shot(sj: dict, final_ref: dict):
+                        ctx = sj["ctx"]
+                        clean_ref = {"filename": final_ref["filename"], "subfolder": final_ref.get("subfolder", ""), "type": final_ref.get("type", "output")}
+                        await _wave_tag_catalog("" if ctx["is_quick"] else ctx["cid"], ctx["disp"], clean_ref, f"{run['wave_name']} · {ctx['disp']} · {sj['ftag']}", sj["resolved"])
+                        sh = sj["sh"]
+                        item = {
+                            **clean_ref,
+                            "rating": str(sh.get("rating") or sh.get("setRating") or "explicit"),
+                            "tags": [str(t).strip() for t in (sh.get("tags") or []) if str(t).strip()],
+                            **({"shot_role": str(sh["shotRole"])} if sh.get("shotRole") else {}),
+                        }
+                        ctx["shot_results"][sj["idx"]] = (sh, item)
+                        ctx["fin_done"] += 1
+                        ctx["entry"]["done_shots"] = ctx["fin_done"]
+                        run["done_shots"] += 1
+                        run["recent_outputs"] = (run.get("recent_outputs") or [])[-23:] + [{**clean_ref, "char": ctx["disp"], "ftag": sj["ftag"], "set_key": sh.get("setKey", "")}]
+                        if ctx["fin_done"] == len(shots) and not ctx["error"]:
+                            await _finalize_char(ctx["entry"], ctx["cid"], ctx["disp"], ctx["is_quick"], ctx["t0"], ctx["shot_results"])
+
+                    for u_name in ordered_unets:
+                        u_jobs = buckets[u_name]
+                        # Sub-sort by recipe & rear flag so LoRA stacks stay warm inside each UNET bucket
+                        u_jobs.sort(key=lambda s: (s["recipe"], s["is_rear"], s["ctx"]["slug"], s["idx"]))
+                        short_u = os.path.basename(u_name).replace(".safetensors", "")
+                        run["stage"] = "pass1_fineporn" if u_name == fineporn_unet else "pass1_krea"
+                        done_u = [0]
+                        run["stage_detail"] = f"{chunk_tag}Stage 1/{stage_total_lbl} · {short_u} shots (0/{len(u_jobs)})"
+
+                        async def _do_p1(sj: dict, _short_u=short_u, _tot=len(u_jobs), _done=done_u):
+                            ctx = sj["ctx"]
+                            if ctx["error"]:
+                                return
+                            await _wave_wait_if_paused(run)
+                            try:
+                                async with gpu_sem:
+                                    outs = await _queue_with_compile_heal(
+                                        lambda uc: _wave_build_shot_graph(
+                                            sj["ref_use"], sj["eff_shot"], sj["resolved"], ctx["dna"], env, opts,
+                                            global_prefix, global_suffix, sj["seed"],
+                                            sj["raw_pref"] if use_sam3 else sj["fin_pref"], use_compile=uc,
+                                        ),
+                                        360,
+                                    )
+                                img_ref = _wave_first_image(outs)
+                                if not img_ref:
+                                    raise RuntimeError(f"{sj['ftag']}: ComfyUI returned no image")
+                                sj["raw_ref"] = img_ref
+                                ctx["p1_done"] += 1
+                                _done[0] += 1
+                                run["stage_detail"] = f"{chunk_tag}Stage 1/{stage_total_lbl} · {_short_u} shots ({_done[0]}/{_tot})"
+                                if use_sam3:
+                                    ctx["entry"]["step"] = f"pass1 ({ctx['p1_done']}/{len(shots)})"
+                                else:
+                                    await _commit_final_shot(sj, img_ref)
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception as e:  # noqa: BLE001
+                                _fail_ctx(ctx, str(e))
+
+                        await asyncio.gather(*(_do_p1(sj) for sj in u_jobs))
+
+                    if use_sam3:
+                        # Stage 2: Batch ALL SAM 3 face detections across the chunk (SAM 3 loaded ONCE!)
+                        det_jobs = [sj for sj in shot_jobs if sj["raw_ref"] and not sj["ctx"]["error"]]
+                        if det_jobs:
+                            run["stage"] = "sam3_detect"
+                            done_2 = [0]
+                            run["stage_detail"] = f"{chunk_tag}Stage 2/3 · SAM 3 face scan (0/{len(det_jobs)})"
+                            for ctx in active_ctxs:
+                                if not ctx["error"]:
+                                    ctx["entry"]["step"] = "sam3 scan"
+
+                            async def _do_det(sj: dict):
+                                ctx = sj["ctx"]
+                                if ctx["error"]:
+                                    return
+                                await _wave_wait_if_paused(run)
+                                try:
+                                    async with gpu_sem:
+                                        sj["detect"] = await _wave_sam3_detect_one(session, run, sj["raw_ref"], ws=ws)
+                                except asyncio.CancelledError:
+                                    raise
+                                except Exception:  # noqa: BLE001
+                                    sj["detect"] = None
+                                done_2[0] += 1
+                                run["stage_detail"] = f"{chunk_tag}Stage 2/3 · SAM 3 face scan ({done_2[0]}/{len(det_jobs)})"
+
+                            await asyncio.gather(*(_do_det(sj) for sj in det_jobs))
+
+                        # Stage 3: Batch ALL SAM 3 face-lock edits across the chunk (krea2_turbo loaded ONCE!)
+                        lock_jobs = [sj for sj in det_jobs if not sj["ctx"]["error"]]
+                        if lock_jobs:
+                            run["stage"] = "sam3_lock"
+                            done_3 = [0]
+                            run["stage_detail"] = f"{chunk_tag}Stage 3/3 · Face-lock finish (0/{len(lock_jobs)})"
+
+                            async def _do_lock(sj: dict):
+                                ctx = sj["ctx"]
+                                if ctx["error"]:
+                                    return
+                                await _wave_wait_if_paused(run)
+                                raw_ref = sj["raw_ref"]
+                                det = sj["detect"]
+                                locked = raw_ref
+                                if det and det[3]:
+                                    img_inp, W, H, boxes = det
+                                    try:
+                                        async with gpu_sem:
+                                            outs = await _queue_with_compile_heal(
+                                                lambda uc: _wave_build_sam3_edit_graph(
+                                                    img_inp, W, H, boxes[0], ctx["cut_inp"], env, sj["seed"], sj["fin_pref"], use_compile=uc
+                                                ),
+                                                160,
+                                            )
+                                        locked = _wave_first_image(outs) or raw_ref
+                                    except asyncio.CancelledError:
+                                        raise
+                                    except Exception:  # noqa: BLE001
+                                        locked = raw_ref
+                                if locked is not raw_ref and raw_ref.get("subfolder") == "studio/_work":
+                                    try: os.remove(safe_join(OUTPUT, raw_ref["subfolder"], raw_ref["filename"]))
+                                    except (OSError, web.HTTPException): pass
+                                done_3[0] += 1
+                                run["stage_detail"] = f"{chunk_tag}Stage 3/3 · Face-lock finish ({done_3[0]}/{len(lock_jobs)})"
+                                ctx["entry"]["step"] = f"face-lock ({ctx['fin_done'] + 1}/{len(shots)})"
+                                await _commit_final_shot(sj, locked)
+
+                            await asyncio.gather(*(_do_lock(sj) for sj in lock_jobs))
+
+                if push_tasks:
+                    run["stage"] = "pushing"
+                    run["stage_detail"] = f"Finishing {len(push_tasks)} UrGF background push(es)…"
+                    await asyncio.gather(*push_tasks, return_exceptions=True)
+            else:
+                # Legacy per-character / per-shot mode (opt-out when stage_batch=False; still uses WS + pre-queue)
+                char_conc = max(1, min(4, max(1, gpus // 2))) if gpus > 1 else 1
+
+                async def run_one_char(entry: dict):
+                    await _wave_wait_if_paused(run)
+                    if run.get("cancelled"):
+                        entry["status"] = "cancelled"
+                        return
+                    c, ref, tier_ov, slug = _prep_char_meta(entry)
+                    if not c or not ref:
+                        return
+                    cid = entry["id"]
+                    disp = entry["name"]
+                    is_quick = bool(entry.get("is_quick"))
+                    t0 = time.time()
+                    entry.update(status="running", step="cutouts", done_shots=0)
+                    dna = _wave_classify_dna(c, bool(opts.get("use_body_dna", True)), tier_ov)
+                    try:
+                        await _cloud_ensure_ref(ref)
+                        base_inp = await asyncio.to_thread(_wave_to_input_local, ref)
+                        cut_inp, nude_inp, cut_out_ref, nude_out_ref = await _wave_build_cutouts(session, gpu_sem, run, base_inp, slug, dna, env, opts, needs_nude, ws=ws)
+                        entry["cutout_clothed"] = cut_out_ref
+                        entry["cutout_nude"] = nude_out_ref
+                        entry["step"] = "shots"
+                        _wave_log(run, f"START {disp}{' (quick upload)' if is_quick else ''} ({dna['tier']}, pawg2.2={dna['pawg_weight']}, dom={dna['is_dom']}, ref_mode={ref_mode}) · {len(shots)} shots")
+
+                        shot_results: list = [None] * len(shots)
+                        shot_sem = asyncio.Semaphore(min(4, prequeue))
+
+                        async def run_one_shot(idx: int):
+                            sh = shots[idx]
+                            await _wave_wait_if_paused(run)
+                            if run.get("cancelled"):
+                                raise asyncio.CancelledError("wave cancelled")
+                            ftag = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(sh.get("ftag") or f"shot_{idx + 1}")).strip("_")[:48] or f"shot_{idx + 1}"
+                            raw_mode = str(sh.get("mode") or "nude")
+                            if ref_mode == "clothed":
+                                ref_use = cut_inp
+                                eff_shot = {**sh, "mode": "sfw_keep"}
+                            elif ref_mode == "nude":
+                                ref_use = nude_inp
+                                eff_shot = sh
+                            else:
+                                ref_use = cut_inp if raw_mode == "sfw_keep" else nude_inp
+                                eff_shot = sh
+                            is_rear = bool(sh.get("isRear"))
+                            resolved = _wave_fill_tokens(str(sh.get("prompt") or ""), dna, is_rear)
+                            seed = random.randint(1, 2**31 - 1)
+                            raw_pref = f"studio/_work/wave_raw_{slug}_{ftag}"
+                            fin_pref = f"studio/packs/{slug}/{disp}_{ftag}"
+                            async with shot_sem:
+                                async with gpu_sem:
+                                    img_ref = _wave_first_image(await _queue_with_compile_heal(
+                                        lambda uc: _wave_build_shot_graph(ref_use, eff_shot, resolved, dna, env, opts, global_prefix, global_suffix, seed, raw_pref if use_sam3 else fin_pref, use_compile=uc),
+                                        360,
+                                    ))
+                                    if not img_ref:
+                                        raise RuntimeError(f"{ftag}: ComfyUI returned no image")
+                                    if use_sam3:
+                                        try:
+                                            locked = await _wave_sam3_face_lock(session, run, img_ref, cut_inp, env, seed, fin_pref, ws=ws, use_compile=compile_state["on"])
+                                        except asyncio.CancelledError:
+                                            raise
+                                        except Exception:  # noqa: BLE001
+                                            locked = img_ref
+                                        if locked is not img_ref and img_ref.get("subfolder") == "studio/_work":
+                                            try: os.remove(safe_join(OUTPUT, img_ref["subfolder"], img_ref["filename"]))
+                                            except (OSError, web.HTTPException): pass
+                                    else:
+                                        locked = img_ref
+                            clean_ref = {"filename": locked["filename"], "subfolder": locked.get("subfolder", ""), "type": locked.get("type", "output")}
+                            await _wave_tag_catalog("" if is_quick else cid, disp, clean_ref, f"{run['wave_name']} · {disp} · {ftag}", resolved)
+                            item = {
+                                **clean_ref,
+                                "rating": str(sh.get("rating") or sh.get("setRating") or "explicit"),
+                                "tags": [str(t).strip() for t in (sh.get("tags") or []) if str(t).strip()],
+                                **({"shot_role": str(sh["shotRole"])} if sh.get("shotRole") else {}),
+                            }
+                            shot_results[idx] = (sh, item)
+                            entry["done_shots"] += 1
+                            run["done_shots"] += 1
+                            run["recent_outputs"] = (run.get("recent_outputs") or [])[-23:] + [{**clean_ref, "char": disp, "ftag": ftag, "set_key": sh.get("setKey", "")}]
+
+                        await asyncio.gather(*(run_one_shot(i) for i in range(len(shots))))
+                        await _finalize_char(entry, cid, disp, is_quick, t0, shot_results)
+                    except asyncio.CancelledError:
+                        entry.update(status="cancelled", step="cancelled")
+                        raise
+                    except Exception as e:  # noqa: BLE001
+                        entry.update(status="error", step="error", error=str(e)[:260])
+                        run["failed_chars"] += 1
+                        _wave_log(run, f"FAIL {disp}: {str(e)[:220]}")
+
+                queue = list(run["chars"])
+                idx_box = [0]
+
+                async def worker():
+                    while True:
+                        if run.get("cancelled") or idx_box[0] >= len(queue):
+                            return
+                        ent = queue[idx_box[0]]
+                        idx_box[0] += 1
+                        await run_one_char(ent)
+
+                await asyncio.gather(*(worker() for _ in range(char_conc)))
+
+            if run.get("cancelled"):
+                run["status"] = "cancelled"
+                run["stage"] = "cancelled"
+                run["stage_detail"] = "Cancelled by user"
+                _wave_log(run, f"Wave cancelled ({run['done_chars']}/{run['total_chars']} chars done)")
+            else:
+                run["status"] = "done"
+                run["stage"] = "done"
+                run["stage_detail"] = f"Complete · {run['done_shots']}/{run['total_shots']} shots"
+                _wave_log(run, f"Wave complete: {run['done_chars']}/{run['total_chars']} done, {run['failed_chars']} failed, {run['pushed_chars']} pushed")
+                if opts.get("drive_backup", True) and _proton_on() and run["done_chars"] > 0:
+                    _spawn(proton_sync(full=True, force=True))
+                    _wave_log(run, "Triggered final Google Drive backup")
+    except asyncio.CancelledError:
+        run["status"] = "cancelled"
+        run["stage"] = "cancelled"
+        _wave_log(run, "Wave cancelled")
+    except Exception as e:  # noqa: BLE001
+        run["status"] = "error"
+        run["stage"] = "error"
+        run["error"] = str(e)[:300]
+        _wave_log(run, f"Wave error: {str(e)[:260]}")
+    finally:
+        if ws is not None:
+            await ws.close()
+        run["ended_at"] = time.time()
+
+
+def _wave_public(run: dict, brief: bool = False) -> dict:
+    out = {k: v for k, v in run.items() if not k.startswith("_") and (not brief or k not in ("shots", "log"))}
+    if brief:
+        out["log_tail"] = (run.get("log") or [])[-4:]
+    return out
+
+
+async def waves_list(req):
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as s:
+        env = await _wave_comfy_info(s)
+    runs = sorted(WAVE_RUNS.values(), key=lambda r: -(r.get("started_at") or 0))[:15]
+    active = next((r["id"] for r in runs if r.get("status") in ("running", "paused")), None)
+    return web.json_response({
+        "runs": [_wave_public(r, brief=True) for r in runs],
+        "active_id": active,
+        "gpus": _wave_detect_gpus(),
+        "has_sam3": env["has_sam3"],
+        "has_torch_compile": env["has_torch_compile"],
+        "models": {
+            "fineporn": bool(_wave_resolve_asset(_WAVE_FINEPORN_UNET, env["unets"])),
+            "desirex": bool(_wave_resolve_asset(_WAVE_DESIREX_UNET, env["unets"])),
+            "pawg22": bool(_wave_resolve_asset(_WAVE_LORAS["pawg22"], env["loras"])),
+            "cowgirl": bool(_wave_resolve_asset(_WAVE_LORAS["cowgirl"], env["loras"])),
+            "cum": bool(_wave_resolve_asset(_WAVE_LORAS["cum"], env["loras"])),
+            "snofs": bool(_wave_resolve_asset(_WAVE_LORAS["snofs"], env["loras"])),
+        },
+    })
+
+
+async def waves_start(req):
+    if any(r.get("status") in ("running", "paused") for r in WAVE_RUNS.values()):
+        return web.json_response({"error": "A wave is already running — pause/stop it first before launching another"}, status=409)
+    d = await req.json()
+    char_ids = [str(x) for x in (d.get("char_ids") or []) if str(x).strip()]
+    quick_uploads = [q for q in (d.get("quick_uploads") or []) if isinstance(q, dict) and str(q.get("image") or "").strip()]
+    shots = [s for s in (d.get("shots") or []) if isinstance(s, dict) and str(s.get("prompt") or "").strip()]
+    if not char_ids and not quick_uploads:
+        return web.json_response({"error": "Upload a photo or pick at least one character to run"}, status=400)
+    if not shots:
+        return web.json_response({"error": "Add at least one shot prompt before launching"}, status=400)
+
+    # Adult-only content safety check across all prompts, modifiers & quick-upload vibes
+    global_prefix = str(d.get("global_prefix") or "")
+    global_suffix = str(d.get("global_suffix") or "")
+    for txt in [global_prefix, global_suffix, *(str(q.get("vibe") or "") for q in quick_uploads), *(str(s.get("prompt") or "") for s in shots)]:
+        m = _WAVE_MINOR_RE.search(txt)
+        if m:
+            return web.json_response({"error": f"Blocked: prompt contains disallowed minor/school word “{m.group(0)}” — adults 21+ only"}, status=400)
+
+    try:
+        all_chars = {c["id"]: c for c in json.load(open(CHAR_FILE)) if isinstance(c, dict) and c.get("id")}
+    except (OSError, ValueError):
+        all_chars = {}
+
+    opts = d.get("options") or {}
+    skip_existing = bool(opts.get("skip_existing_sets"))
+    wave_set_keys = {str(s.get("setKey") or "v9-custom").strip().lower() for s in shots}
+    entries = []
+    for idx, q in enumerate(quick_uploads):
+        img = os.path.basename(str(q.get("image") or "").strip())
+        try:
+            full_p = safe_join(INPUT, img)
+        except web.HTTPException:
+            return web.json_response({"error": f"Invalid uploaded image name: {img}"}, status=400)
+        if not os.path.isfile(full_p):
+            return web.json_response({"error": f"Uploaded image not found in ComfyUI input folder: {img}"}, status=400)
+        qname = re.sub(r"\.[^.]+$", "", str(q.get("name") or img)).strip()[:40] or f"Upload {idx + 1}"
+        entries.append({
+            "id": str(q.get("id") or f"quick_{uuid.uuid4().hex[:8]}"),
+            "name": qname,
+            "is_quick": True,
+            "image": img,
+            "vibe": str(q.get("vibe") or "")[:200],
+            "body_tier": str(q.get("body_tier") or "image_faithful"),
+            "is_dom": bool(q.get("is_dom")),
+            "status": "waiting",
+            "step": "queued",
+            "done_shots": 0,
+            "total_shots": len(shots),
+            "pushed": False,
+        })
+    for cid in char_ids:
+        c = all_chars.get(cid)
+        if not c:
+            continue
+        disp = str((c.get("site") or {}).get("name") or c.get("name") or cid).strip()
+        if skip_existing:
+            have_keys = {str(st.get("set_key") or "").lower() for st in ((c.get("site") or {}).get("sets") or []) if isinstance(st, dict) and st.get("items")}
+            if wave_set_keys.issubset(have_keys):
+                continue
+        entries.append({"id": cid, "name": disp, "is_quick": False, "status": "waiting", "step": "queued", "done_shots": 0, "total_shots": len(shots), "pushed": False})
+
+    if not entries:
+        return web.json_response({"error": "Every selected character already has all sets in this wave (uncheck 'Skip characters that already have these sets' to re-run)"}, status=400)
+
+    wid = uuid.uuid4().hex[:10]
+    ev = asyncio.Event()
+    ev.set()
+    run = {
+        "id": wid,
+        "wave_id": str(d.get("wave_id") or "custom"),
+        "wave_name": str(d.get("wave_name") or "Custom Wave")[:80],
+        "status": "running",
+        "stage": "starting",
+        "stage_detail": "Starting wave…",
+        "speed_badges": [],
+        "started_at": time.time(),
+        "ended_at": None,
+        "gpus": int(opts.get("gpus") or 0) or _wave_detect_gpus(),
+        "done_chars": 0,
+        "total_chars": len(entries),
+        "failed_chars": 0,
+        "pushed_chars": 0,
+        "done_shots": 0,
+        "total_shots": len(entries) * len(shots),
+        "chars": entries,
+        "shots": shots,
+        "global_prefix": global_prefix,
+        "global_suffix": global_suffix,
+        "options": opts,
+        "recent_outputs": [],
+        "log": [],
+        "cancelled": False,
+        "_resume": ev,
+        "_pids": set(),
+    }
+    WAVE_RUNS[wid] = run
+    run["_task"] = _spawn(_wave_run_task(run))
+    return web.json_response(_wave_public(run))
+
+
+async def waves_status(req):
+    r = WAVE_RUNS.get(req.match_info["id"])
+    if not r:
+        raise web.HTTPNotFound(text="no such wave run")
+    return web.json_response(_wave_public(r))
+
+
+async def waves_pause(req):
+    r = WAVE_RUNS.get(req.match_info["id"])
+    if not r:
+        raise web.HTTPNotFound(text="no such wave run")
+    if r.get("status") == "running":
+        r["_resume"].clear()
+        r["status"] = "paused"
+        _wave_log(r, "Paused by user (active GPU shots will finish, holding next shots)")
+    return web.json_response(_wave_public(r))
+
+
+async def waves_resume(req):
+    r = WAVE_RUNS.get(req.match_info["id"])
+    if not r:
+        raise web.HTTPNotFound(text="no such wave run")
+    if r.get("status") == "paused":
+        r["status"] = "running"
+        r["_resume"].set()
+        _wave_log(r, "Resumed by user")
+    return web.json_response(_wave_public(r))
+
+
+async def waves_cancel(req):
+    r = WAVE_RUNS.get(req.match_info["id"])
+    if not r:
+        raise web.HTTPNotFound(text="no such wave run")
+    r["cancelled"] = True
+    r["_resume"].set()
+    r["status"] = "cancelled"
+    t = r.get("_task")
+    if t and not t.done():
+        t.cancel()
+    pids = list(r.get("_pids") or [])
+    async def _abort_comfy():
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as s:
+                if pids:
+                    await s.post(f"{COMFY}/queue", json={"delete": pids})
+                await s.post(f"{COMFY}/interrupt", json={})
+        except Exception:  # noqa: BLE001
+            pass
+    _spawn(_abort_comfy())
+    _wave_log(r, f"Stop requested ({len(pids)} active ComfyUI job(s) interrupted)")
+    return web.json_response(_wave_public(r))
+
+
 def main():
     app = web.Application(client_max_size=2 * 1024 ** 3, middlewares=[show_errors])
     app.on_startup.append(on_start)
@@ -8001,11 +10753,13 @@ def main():
         web.get("/studio-api/state/{name}", get_state), web.put("/studio-api/state/{name}", put_state),
         web.post("/studio-api/upload", upload), web.post("/studio-api/to-input", to_input), web.post("/studio-api/inputs/ensure", inputs_ensure), web.post("/studio-api/fetch-image", fetch_image), web.route("*", "/studio-api/proton", proton_status), web.route("*", "/studio-api/save-end", save_end), web.route("*", "/studio-api/migrate", migrate_route), web.post("/studio-api/drive/keys", drive_keys), web.route("*", "/studio-api/deepseek", deepseek_status), web.route("*", "/studio-api/deepseek/graph", deepseek_graph), web.get("/studio-api/deepseek/log", deepseek_log), web.post("/studio-api/board", make_board), web.get("/studio-api/cosplay/lookup", cosplay_lookup), web.get("/studio-api/posewear-test", posewear_test), web.get("/studio-api/posewear/{lib}", posewear_list), web.post("/studio-api/trainset/zip", trainset_zip), web.post("/studio-api/files/zip", files_zip),
         web.post("/studio-api/train", train_start), web.get("/studio-api/train/{id}", train_status), web.post("/studio-api/train/{id}/cancel", train_cancel),
+        web.get("/studio-api/waves", waves_list), web.post("/studio-api/waves/start", waves_start), web.get("/studio-api/waves/{id}", waves_status),
+        web.post("/studio-api/waves/{id}/pause", waves_pause), web.post("/studio-api/waves/{id}/resume", waves_resume), web.post("/studio-api/waves/{id}/cancel", waves_cancel),
         web.get("/studio-api/recent", recent),
         web.post("/studio-api/finish", finish), web.get("/studio-api/finish/{id}", finish_status),
         web.get("/studio-api/cost", cost),
         web.post("/studio-api/hf/request-key", hf_key_request), web.get("/studio-api/hf/request-key", hf_key_request),
-        web.post("/studio-api/output/delete", delete_output), web.post("/studio-api/keep", keep), web.get("/studio-api/kept/{path:.+}", get_kept), web.get("/studio-api/thumb", thumb), web.delete("/studio-api/kept/{path:.+}", del_kept),
+        web.post("/studio-api/output/delete", delete_output), web.post("/studio-api/keep", keep), web.get("/studio-api/kept/{path:.+}", get_kept), web.get("/studio-api/thumb", thumb), web.get("/studio-api/view", studio_view), web.head("/studio-api/view", studio_view), web.delete("/studio-api/kept/{path:.+}", del_kept),
         web.get("/studio-api/https", https_link),
         web.get("/studio-api/loras", list_loras), web.post("/studio-api/loras/fetch-missing", fetch_missing_loras), web.post("/studio-api/loras/add", add_lora),
         web.get("/studio-api/loras/job/{id}", lora_job_status), web.post("/studio-api/loras/forget", forget_lora), web.get("/studio-api/loras/failed", forget_failed), web.get("/studio-api/library/unused", library_unused), web.post("/studio-api/loras/failed", forget_failed),

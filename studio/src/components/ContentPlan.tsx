@@ -32,7 +32,7 @@ const THEMES = "beach at dusk\ncozy bedroom with warm lamp light\ngym with mirro
 const POSES = "standing, hand on hip, looking at the camera\nsitting on the edge of the bed, legs crossed\nover-the-shoulder glance, from behind\nclose-up portrait, soft smile";
 
 /** Batch → Content plan: characters × backgrounds × poses → a row each, sorted into site sets by background */
-export function ContentPlan() {
+export function ContentPlan({ onOpenWave }: { onOpenWave?: (waveId?: string) => void }) {
   const chars = useCharacters(useShallow((s) => s.list.filter(isAdult)));
   const sel = useCharacters((s) => s.sel);
   const toast = useJobs((s) => s.toast);
@@ -75,6 +75,23 @@ export function ContentPlan() {
   };
   if (!open) return (
     <div className="flex flex-col gap-2">
+      {onOpenWave && (
+        <div className="flex flex-col gap-2 rounded-lg border border-accent/60 bg-accent/[.06] p-3 text-[12.5px]">
+          <div className="flex items-center justify-between gap-2">
+            <b className="font-medium text-ink">Manual Waves · Bulk Prompt Launcher</b>
+            <button type="button" onClick={() => onOpenWave()} className="text-[11.5px] text-accent hover:underline">Open Waves →</button>
+          </div>
+          <p className="-mt-1 text-[11.5px] leading-snug text-dim">
+            Launch Wave A, Wave B, Wave C (fixed human men), or paste any bulk prompt list — runs on the rental server across all GPUs.
+          </p>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button type="button" onClick={() => onOpenWave("wave_a")} className="press tag-btn !h-8 !px-2 !text-[11.5px] justify-center">Wave A · Solo/Strip (20)</button>
+            <button type="button" onClick={() => onOpenWave("wave_b")} className="press tag-btn !h-8 !px-2 !text-[11.5px] justify-center">Wave B · POV/Cuck (20)</button>
+            <button type="button" onClick={() => onOpenWave("wave_c")} className="press tag-btn !h-8 !px-2 !text-[11.5px] !border-accent/60 text-accent justify-center">Wave C · Finishes (10)</button>
+            <button type="button" onClick={() => onOpenWave("custom")} className="press tag-btn !h-8 !px-2 !text-[11.5px] justify-center">Custom Bulk Wave</button>
+          </div>
+        </div>
+      )}
       <CoverArt6PackBox />
       <V9MasterPackBox />
       <AutoPlanBox />
