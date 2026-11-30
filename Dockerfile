@@ -9,14 +9,14 @@
 FROM nvidia/cuda:12.8.1-devel-ubuntu24.04 AS llama
 # Keep in sync with LLAMA_CPP_RELEASE_TAG in ComfyUI-LLM-text-processor/llama_binary.py
 ARG LLAMA_TAG=b10472
-# 120 = RTX 5090 / RTX PRO 6000 (Blackwell), 89 = RTX 4090 / L40 (Ada). Add 86;90 for A-series/H100.
-ARG CUDA_ARCHS="89;120"
+# 120 = RTX 5090 / RTX PRO 6000 (Blackwell), 89 = RTX 4090 / L40 (Ada), 86 = RTX 3090 (Ampere).
+ARG CUDA_ARCHS="86;89;120"
 RUN apt-get update && apt-get install -y --no-install-recommends git cmake build-essential ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 RUN git clone --depth 1 --branch "${LLAMA_TAG}" https://github.com/ggml-org/llama.cpp /src \
     && cmake -S /src -B /build -DCMAKE_BUILD_TYPE=Release \
          -DGGML_CUDA=ON -DGGML_NATIVE=OFF -DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCHS}" \
-         -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF \
+         -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF \
          -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DCMAKE_INSTALL_RPATH='$ORIGIN' \
          -DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined \
     && cmake --build /build --target llama-cli -j"$(nproc)" \
