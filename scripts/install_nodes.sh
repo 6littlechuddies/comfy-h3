@@ -18,3 +18,7 @@ done
 
 # Some node requirements drag in a different torch; make sure the CUDA 13 build is still in place.
 python -c "import torch; assert torch.version.cuda and torch.version.cuda.startswith('13.'), torch.version.cuda; print('torch', torch.__version__, 'cuda', torch.version.cuda)"
+
+# Trim caches and bytecode generated during custom node installs to keep the container image lean.
+find "${VENV:-/opt/venv}" "$COMFY_DIR/custom_nodes" -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
+rm -rf /root/.cache /tmp/pip-* 2>/dev/null || true

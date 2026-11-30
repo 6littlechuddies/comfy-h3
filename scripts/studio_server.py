@@ -9144,6 +9144,14 @@ def _wave_detect_gpus() -> int:
     return 1
 
 
+def _wave_chunk_size(gpus: int) -> int:
+    """Rolling chunk size for the stage-batched wave engine.
+    On 1-3 GPUs, batch 2x GPUs (capped at 6) to amortize model swaps; on 4+ GPUs (e.g. 8x 5090),
+    match exact GPU count so every stage barrier (cutouts, krea2_turbo, FinePorn, SAM 3) keeps 100% of GPUs busy."""
+    g = max(1, int(gpus or 1))
+    return max(2, g) if g >= 4 else max(1, min(6, g * 2))
+
+
 def _wave_resolve_asset(want: str, installed: dict[str, str]) -> str | None:
     if not want:
         return None
@@ -10247,7 +10255,7 @@ async def _wave_run_task(run: dict):
                 # ================================================================
                 krea_unet = _wave_resolve_asset(_WAVE_KREA_UNET, env["unets"]) or _WAVE_KREA_UNET
                 fineporn_unet = _wave_resolve_asset(_WAVE_FINEPORN_UNET, env["unets"]) or _wave_resolve_asset(_WAVE_DESIREX_UNET, env["unets"]) or krea_unet
-                chunk_size = max(1, min(6, gpus * 2))
+                chunk_size = _wave_chunk_size(gpus)
                 queue = list(run["chars"])
                 total_chunks = (len(queue) + chunk_size - 1) // chunk_size
 
