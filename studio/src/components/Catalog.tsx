@@ -18,7 +18,7 @@ import { openPictureMenu } from "./PictureMenu";
 import { openViewer } from "./Viewer";
 import { DropSelect, Icon, cx } from "./ui";
 
-interface CatItem extends FileRef { kind: "image" | "video"; mtime: number; folder: string; tab: string; meta?: { label?: string; prompt?: string; character?: string; project?: string } }
+interface CatItem extends FileRef { kind: "image" | "video"; mtime: number; folder: string; tab: string; local?: boolean; meta?: { label?: string; prompt?: string; character?: string; project?: string } }
 export const useCatalog = create<{ open: boolean; folder: string | null; q: string }>(() => ({ open: false, folder: null, q: "" }));
 /** open the catalog, on a project's folder (null = the project you're in) */
 export const openCatalog = (folder?: string | null, q = "") => useCatalog.setState({ open: true, folder: folder ?? null, q });
@@ -48,6 +48,7 @@ function CatalogPanel() {
   const [q, setQ] = useState(() => useCatalog.getState().q);
   const [items, setItems] = useState<CatItem[]>([]);
   const [total, setTotal] = useState(0);
+  const [cloudCount, setCloudCount] = useState(0);
   const [folders, setFolders] = useState<Folder[]>([]);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
@@ -93,6 +94,7 @@ function CatalogPanel() {
           }));
         }
         setTotal((old) => (old === d.total ? old : d.total));
+        if (typeof d.cloud_count === "number") setCloudCount((old) => (old === d.cloud_count ? old : d.cloud_count));
         setFolders((old) => {
           const next: Folder[] = d.folders ?? [];
           if (old.length === next.length && old.every((f, idx) => f.name === next[idx]?.name && f.count === next[idx]?.count)) return old;
@@ -100,7 +102,7 @@ function CatalogPanel() {
         });
         setErr("");
       } else {
-        setItems((old) => (offset ? [...old, ...d.items] : d.items)); setTotal(d.total); setFolders(d.folders); setErr("");
+        setItems((old) => (offset ? [...old, ...d.items] : d.items)); setTotal(d.total); if (typeof d.cloud_count === "number") setCloudCount(d.cloud_count); setFolders(d.folders); setErr("");
         // the project's folder doesn't exist yet (nothing made there): show everything
         if (!offset && folder && !folder.split("\n").some((k) => d.folders.some((f: { name: string }) => f.name === k))) setFolder("");
       }
@@ -326,7 +328,7 @@ function CatalogPanel() {
     <div className="fade-in fixed inset-0 z-[80] flex flex-col bg-bg/95 backdrop-blur-[2px]" role="dialog" aria-modal aria-label="Catalog">
       <div className="flex flex-wrap items-center gap-3 border-b border-line px-5 py-3">
         <b className="display text-[20px]">Catalog</b>
-        <span className="text-[12.5px] text-muted">{total.toLocaleString()} {onlyFav ? "favourites" : "shown"}{folder ? ` in ${chars.find((c) => folder.split("\n").includes(`@${c.id}`))?.name ?? (folder.split("\n")[0] || "Older (no project)")}` : ""}</span>
+        <span className="text-[12.5px] text-muted">{total.toLocaleString()} {onlyFav ? "favourites" : "shown"}{folder ? ` in ${chars.find((c) => folder.split("\n").includes(`@${c.id}`))?.name ?? (folder.split("\n")[0] || "Older (no project)")}` : ""}{cloudCount > 0 ? ` · ${cloudCount.toLocaleString()} on-demand` : ""}</span>
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search the words they were made from" aria-label="Search the catalog"
           className="inset ml-auto h-9 w-72 border border-line px-2.5 text-[13px] focus:border-accent focus:outline-none" />
         <div className="flex gap-1">{([["", "All"], ["image", "Pictures"], ["video", "Videos"]] as const).map(([k, l]) => <button key={l} onClick={() => setKind(k)} className={cx("press tag-btn !h-8 !px-2.5 !text-[12px]", kind === k && "on")}>{l}</button>)}
@@ -386,6 +388,7 @@ function CatalogPanel() {
                     <button onClick={() => void del([it])} aria-label="Delete" title="Delete" className="flex h-6 w-6 items-center justify-center rounded-sm bg-black/55 text-white/85 opacity-0 hover:bg-bad/80 hover:text-white group-hover:opacity-100"><Icon name="trash" size={12} /></button>
                   </span>
                   {it.kind === "video" && <span className="micro pointer-events-none absolute bottom-1 right-1 bg-black/75 px-1 text-cyan">VIDEO</span>}
+                  {it.local === false && <span title="Stored in your drive — click to fetch full-res on demand" className="micro pointer-events-none absolute bottom-1 left-1 bg-black/70 px-1 text-white/75 opacity-0 group-hover:opacity-100">CLOUD</span>}
                 </div>);
             })}
             {loading && Array.from({ length: 14 }, (_, i) => <div key={`s${i}`} className="shimmer aspect-[3/4]" />)}

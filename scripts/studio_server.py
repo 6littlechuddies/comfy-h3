@@ -150,8 +150,16 @@ async def delete_output(req):
         n += 1
         if isinstance(meta, dict) and meta.pop(f"{sub}/{fn}", None) is not None: meta_changed = True
         if os.path.abspath(p).startswith(studio_dir + os.sep):
-            cloud.append(os.path.relpath(os.path.abspath(p), studio_dir).replace(os.sep, "/"))
+            rel_c = os.path.relpath(os.path.abspath(p), studio_dir).replace(os.sep, "/")
+            cloud.append(rel_c)
+            CLOUD_DELETED.add(rel_c)
+            CLOUD_INDEX.pop(rel_c, None)
+            ct = _cloud_thumb_path(rel_c)
+            if ct:
+                try: os.remove(ct)
+                except OSError: pass
     if meta_changed: _state_write("catalog_meta", meta)
+    if cloud: _cloud_save_index()
     _CAT["at"] = 0.0
     if cloud and _proton_on():
         folder_ = (os.environ.get("PROTON_FOLDER") or "H3 Studio").strip("/")
@@ -196,6 +204,7 @@ async def upload(req):
 async def to_input(req):
     d = await req.json()
     src = safe_join(folder(d.get("type", "output")), d.get("subfolder", ""), d["filename"])
+    if d.get("type", "output") == "output": await _cloud_ensure_path(src)
     if not os.path.isfile(src): raise web.HTTPNotFound()
     if d.get("type") == "input" and not d.get("subfolder"):
         name = d["filename"]
@@ -233,6 +242,8 @@ async def inputs_ensure(req):
             src = safe_join(folder(s_.get("type", "output")), s_.get("subfolder", ""), s_["filename"]) if isinstance(s_, dict) and s_.get("filename") else None
         except web.HTTPException:
             src = None
+        if src and not os.path.isfile(src) and isinstance(s_, dict) and s_.get("type", "output") == "output":
+            await _cloud_ensure_path(src)
         if src and os.path.isfile(src):
             shutil.copy2(src, dest); continue
         missing.append(n)
@@ -352,8 +363,10 @@ async def make_board(req):
     srcs = []
     for f in files:
         p = safe_join(folder(f.get("type", "output")), f.get("subfolder", ""), f["filename"])
-        if not os.path.isfile(p): raise web.HTTPNotFound(text=f"{f['filename']} not found")
         srcs.append(p)
+    await _cloud_ensure_many(srcs)
+    for f, p in zip(files, srcs):
+        if not os.path.isfile(p): raise web.HTTPNotFound(text=f"{f['filename']} not found")
     import hashlib
     key = hashlib.sha1("|".join(f"{p}:{os.path.getmtime(p)}" for p in srcs).encode()).hexdigest()[:12]
     name = f"board_{key}.png"
@@ -365,13 +378,24 @@ async def make_board(req):
 async def recent(req):
     limit = int(req.query.get("limit", "40"))
     items = []
-    for root, _, files in os.walk(os.path.join(OUTPUT, "studio")):
+    seen_rel: set[str] = set()
+    studio_root = os.path.join(OUTPUT, "studio")
+    for root, _, files in os.walk(studio_root):
         if _CAT_SKIP.search(os.path.relpath(root, OUTPUT).replace(os.sep, "/")): continue
         for fn in files:
             k = kind_of(fn)
             if not k or _WORK_FILE.match(fn): continue
             p = os.path.join(root, fn)
-            items.append((os.path.getmtime(p), fn, os.path.relpath(root, OUTPUT), k))
+            rel_s = os.path.relpath(p, studio_root).replace(os.sep, "/")
+            seen_rel.add(rel_s)
+            items.append((os.path.getmtime(p), fn, os.path.relpath(root, OUTPUT).replace(os.sep, "/"), k))
+    for rel, meta in _cloud_load_index().items():
+        if rel in seen_rel or rel in CLOUD_DELETED or _is_result_junk(rel): continue
+        sub_part, fn = (rel.rsplit("/", 1) if "/" in rel else ("", rel))
+        sub = f"studio/{sub_part}" if sub_part else "studio"
+        k = meta.get("kind") or kind_of(fn)
+        if not k: continue
+        items.append((float(meta.get("mtime") or 0), fn, sub, k))
     items.sort(reverse=True)
     return web.json_response([{"filename": f, "subfolder": s, "type": "output", "kind": k, "mtime": m} for m, f, s, k in items[:limit]])
 
@@ -387,6 +411,7 @@ async def keep(req):
     d = await req.json()
     src_ref, dest = d["from"], kept_path(d["path"])
     src = safe_join(folder(src_ref.get("type", "output")), src_ref.get("subfolder", ""), src_ref["filename"])
+    if src_ref.get("type", "output") == "output": await _cloud_ensure_path(src)
     if not os.path.isfile(src): raise web.HTTPNotFound()
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     shutil.copy2(src, dest)
@@ -655,10 +680,11 @@ async def _drive_storage() -> dict | None:
     out: dict = {"name": _cloud(), "folder": folder}
     try:
         await _proton_setup()
-        (rc1, about), (rc2, size), (rc3, ex) = await asyncio.gather(
+        (rc1, about), (rc2, size), (rc3, ex), (rc4, top) = await asyncio.gather(
             _rclone("about", "proton:", "--json", timeout=60),
             _rclone("size", f"proton:{folder}", "--json", timeout=120),
-            _rclone("lsjson", f"proton:{folder}/exports", timeout=60))
+            _rclone("lsjson", f"proton:{folder}/exports", timeout=60),
+            _rclone("lsjson", f"proton:{folder}", "--files-only", timeout=60))
         def js(t: str, a: str = "{", b: str = "}"):
             try: return json.loads(t[t.index(a): t.rindex(b) + 1])
             except ValueError: return None
@@ -667,13 +693,19 @@ async def _drive_storage() -> dict | None:
         if rc3 == 0 and isinstance(e := js(ex, "[", "]"), list):
             out["exports"] = sorted(({"name": f.get("Name"), "size": f.get("Size", 0), "when": f.get("ModTime", "")} for f in e if not f.get("IsDir")),
                                     key=lambda f: f["when"], reverse=True)
+        if rc4 == 0 and isinstance(tf := js(top, "[", "]"), list):
+            top_map = {str(f.get("Name") or ""): int(f.get("Size") or 0) for f in tf if not f.get("IsDir")}
+            CLOUD_META["legacy_bundle_bytes"] = top_map.get("results.tar", 0)
+            out["legacy_bundle_bytes"] = top_map.get("results.tar", 0)
+            out["thumbs_bundle_bytes"] = top_map.get("thumbs.tar", 0)
+            out["recent_bundle_bytes"] = top_map.get("recent.tar", 0)
     except Exception as e:  # noqa: BLE001
         out["error"] = _redact(str(e))[:200]
     return out
 
 
 async def storage(req):
-    """GET (?refresh=1) → the rental's disk (models / results / other), results by project, and your drive"""
+    """GET (?refresh=1) → the rental's disk (models / results / other), results by project, lazy cloud status, and your drive"""
     du = shutil.disk_usage(COMFY_DIR)
     (mb, _), (rb, rn), (ib, _) = await asyncio.gather(*(asyncio.to_thread(_dir_bytes, d) for d in (MODELS, OUTPUT, INPUT)))
     items = await asyncio.to_thread(_catalog_scan)
@@ -687,25 +719,28 @@ async def storage(req):
         STORAGE["busy"] = True
         try: STORAGE.update(drive=await _drive_storage(), at=time.time())
         finally: STORAGE["busy"] = False
+    lazy = await asyncio.to_thread(_cloud_stats)
     return web.json_response({
         "disk": {"total": du.total, "used": du.used, "free": du.free},
         "models": mb, "results": rb, "results_files": rn, "inputs": ib,
         "projects": sorted(proj.values(), key=lambda p: -p["bytes"]),
         "drive": STORAGE["drive"], "drive_checked": STORAGE["at"],
+        "lazy": lazy,
     })
 
 
 async def storage_act(req):
-    """POST {do: "empty-trash" | "prune-exports", keep?: n}"""
+    """POST {do: "empty-trash" | "prune-exports" | "purge-legacy-bundle" | "purge-drive-work" | "rebuild-thumbs" | "download-all", keep?: n}"""
     d = await req.json()
     if not _proton_on(): raise web.HTTPBadRequest(text="No drive is set up in the template")
     await _proton_setup()
     folder = (os.environ.get("PROTON_FOLDER") or "H3 Studio").strip("/")
-    if d.get("do") == "empty-trash":
+    act = d.get("do")
+    if act == "empty-trash":
         rc, out = await _rclone("cleanup", "proton:", timeout=600)
         if rc: raise web.HTTPBadGateway(text=f"Couldn't empty the trash: {_redact(out)[-200:]}")
         msg = "Your drive's trash is empty"
-    elif d.get("do") == "prune-exports":
+    elif act == "prune-exports":
         keep = max(1, int(d.get("keep") or 3))
         rc, out = await _rclone("lsjson", f"proton:{folder}/exports", timeout=120)
         try: files = [f for f in json.loads(out[out.index("["): out.rindex("]") + 1]) if not f.get("IsDir") and str(f.get("Name", "")).endswith(".zip")]
@@ -714,6 +749,29 @@ async def storage_act(req):
         for f in files[keep:]:
             await _rclone("deletefile", "--drive-use-trash=false", f"proton:{folder}/exports/{f['Name']}", timeout=240)
         msg = f"Deleted {max(0, len(files) - keep)} older export{'s' if len(files) - keep != 1 else ''} — kept the newest {keep}"
+    elif act == "purge-legacy-bundle":
+        rc, out = await _rclone("deletefile", "--drive-use-trash=false", f"proton:{folder}/results.tar", timeout=300)
+        if rc != 0 and "not found" not in out.lower():
+            raise web.HTTPBadGateway(text=f"Couldn't delete old results.tar: {_redact(out)[-200:]}")
+        freed_gb = round(int(CLOUD_META.get("legacy_bundle_bytes") or 0) / (1 << 30), 2)
+        CLOUD_META["legacy_bundle_bytes"] = 0
+        msg = f"Deleted old results.tar{f' ({freed_gb} GB freed)' if freed_gb else ''} — Lazy Catalog stays active"
+    elif act == "purge-drive-work":
+        removed = []
+        for sub in ("_work", "_tmp", "tmp", "chat-draft", "Testing"):
+            rc, out = await _rclone("purge", "--drive-use-trash=false", f"proton:{folder}/results/{sub}", timeout=600)
+            if rc == 0: removed.append(sub)
+        msg = (f"Cleaned scratch folders from your drive ({', '.join(removed)})"
+               if removed else "No scratch folders (_work / _tmp / Testing) were found on your drive")
+    elif act == "rebuild-thumbs":
+        res = await _update_lazy_bundles(folder, force=True)
+        msg = f"Synced lazy catalog ({res['indexed']} indexed · {res['thumbs_uploaded']} thumbs · {res['recent_uploaded']} recent pics)"
+    elif act == "download-all":
+        if CLOUD_META.get("downloading_all"):
+            msg = "Full local download is already running in the background"
+        else:
+            _spawn(_cloud_download_all(folder))
+            msg = "Downloading all full-res files in the background — watch the bottom-left progress pill"
     else:
         raise web.HTTPBadRequest(text="unknown action")
     STORAGE["at"] = 0.0
@@ -2571,6 +2629,7 @@ async def media_meta(req):
     """What's inside one of your files (an upload, an output, a tray item)?"""
     d = await req.json()
     src = safe_join(folder(d.get("type", "input")), d.get("subfolder", ""), d["filename"])
+    if d.get("type", "input") == "output": await _cloud_ensure_path(src)
     if not os.path.isfile(src): raise web.HTTPNotFound()
     try:
         out = await asyncio.get_running_loop().run_in_executor(None, read_media_meta, src)
@@ -2588,6 +2647,7 @@ async def catalog_graph(req):
     """Return the embedded ComfyUI API graph of a picture so the Catalog can remake it in place with a fresh seed."""
     d = await req.json()
     src = safe_join(folder(d.get("type", "output")), d.get("subfolder", ""), d["filename"])
+    if d.get("type", "output") == "output": await _cloud_ensure_path(src)
     if not os.path.isfile(src): raise web.HTTPNotFound()
     try:
         out = await asyncio.get_running_loop().run_in_executor(None, read_media_meta, src)
@@ -2848,6 +2908,7 @@ async def finish_job(job: dict, d: dict):
     try:
         clips = d["clips"]
         if not clips: raise RuntimeError("no clips")
+        await _cloud_ensure_many([safe_join(folder(c.get("type", "output")), c.get("subfolder", ""), c["filename"]) for c in clips])
         W, H = d.get("width"), d.get("height")
         first = probe(safe_join(folder(clips[0].get("type", "output")), clips[0].get("subfolder", ""), clips[0]["filename"]))
         W = int(W or first.get("width") or 1344) // 2 * 2
@@ -3855,7 +3916,7 @@ async def proton_sync(full: bool = False, force: bool = False) -> None:
         if not err: await _proton_prune(folder)
         src = os.path.join(OUTPUT, "studio")
         if os.path.isdir(src):
-            args = ["copy", src, f"proton:{folder}/results", "--transfers", "4", "--checkers", "8", "--retries", "3", "--retries-sleep", "5s", "--low-level-retries", "15"]
+            args = ["copy", src, f"proton:{folder}/results", "--transfers", "4", "--checkers", "8", "--retries", "3", "--retries-sleep", "5s", "--low-level-retries", "15", *_RCLONE_JUNK_EXCLUDES]
             # only what's new since the last run that WORKED (+15 min margin) — a fixed window used to drop every result
             # made during a failing stretch (drive full, sign-in expired): once they aged past it they were never sent
             if not full and PROTON.get("last_ok"):
@@ -3868,7 +3929,7 @@ async def proton_sync(full: bool = False, force: bool = False) -> None:
         if err: raise RuntimeError(err)
         await _proton_prune(folder)
         PROTON.update(state="ok", last_ok=time.time(), error="")
-        # keep a single results.tar bundle on the drive so fresh rentals restore in ~20 s instead of one file per API call
+        # Lazy mode (default): sync tiny results_index.json + thumbs.tar + recent.tar (~5-15 s) instead of re-uploading a 28 GB results.tar
         if force: await _update_results_bundle(folder, force=True)
         else: _spawn(_update_results_bundle(folder, force=full))
     except Exception as e:  # noqa: BLE001
@@ -4192,21 +4253,543 @@ async def migrate_route(req):
     return web.json_response(MIGRATE)
 
 
-RESULTS_BUNDLE = {"count": 0, "at": 0.0, "running": False}
+RESULTS_BUNDLE = {"count": 0, "at": 0.0, "running": False, "thumbs": 0, "recent": 0}
 _PIC_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".json", ".txt")
+_IMG_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+_VID_EXTS = (".mp4", ".webm", ".mov", ".mkv")
+_JUNK_DIR_RE = re.compile(r"(^|/)(_work|_tmp|tmp|chat-draft|Testing)(/|$)", re.I)
+_JUNK_FILE_RE = re.compile(r"^(mask|plain|chat-draft)_\d+", re.I)
+_RCLONE_JUNK_EXCLUDES = [
+    "--exclude", "_work/**", "--exclude", "**/_work/**",
+    "--exclude", "_tmp/**", "--exclude", "**/_tmp/**",
+    "--exclude", "tmp/**", "--exclude", "**/tmp/**",
+    "--exclude", "chat-draft/**", "--exclude", "**/chat-draft/**",
+    "--exclude", "Testing/**", "--exclude", "**/Testing/**",
+    "--exclude", "mask_[0-9]*", "--exclude", "plain_[0-9]*", "--exclude", "chat-draft_[0-9]*",
+    "--exclude", ".*", "--exclude", "*.tmp", "--exclude", "*.part", "--exclude", "*.h3part", "--exclude", "*.h3fetch*",
+]
+
+# Lazy Catalog: instead of pulling a 28 GB monolithic results.tar on every boot, fresh rentals load a tiny
+# results_index.json (~300 KB) + streamed thumbs.tar (~50-150 MB WebP previews) + optional recent.tar (last 3 days
+# of pictures, capped at 250 MB). Any older full-res photo or video is fetched transparently from Drive on first click
+# and cached on disk. PROTON_LAZY=0 reverts to full upfront restore (still stream-unpacked and junk-free).
+CLOUD_INDEX_FILE = os.path.join(STATE, "cloud_index.json")
+CLOUD_THUMB_BASE = os.environ.get("H3_THUMBS") or os.path.join(os.path.dirname(os.path.realpath(OUTPUT)), "h3_thumbs")
+CLOUD_THUMB_DIR = os.path.join(CLOUD_THUMB_BASE, "cloud")
+CLOUD_INDEX: dict[str, dict] = {}
+CLOUD_DELETED: set[str] = set()
+CLOUD_META: dict = {"mode": "lazy", "indexed": 0, "thumbs_have": 0, "recent_have": 0, "legacy_bundle_bytes": 0,
+                    "fetched_count": 0, "fetched_bytes": 0, "at": 0.0, "downloading_all": False}
+_CLOUD_INDEX_LOADED = False
+_CLOUD_INFLIGHT: dict[str, asyncio.Future] = {}
+_CLOUD_FETCH_SEM: asyncio.Semaphore | None = None
+_CLOUD_THUMB_INFLIGHT: dict[str, asyncio.Future] = {}
+_CLOUD_THUMB_SEM: asyncio.Semaphore | None = None
+_DRIVE_TOK_CACHE = {"token": "", "exp": 0.0}
+_DRIVE_TOK_LOCK: asyncio.Lock | None = None
+
+
+def _cloud_lazy_on() -> bool:
+    return os.environ.get("PROTON_LAZY", "1") != "0"
+
+
+def _cloud_recent_days() -> float:
+    try: return max(0.0, float(os.environ.get("PROTON_RECENT_DAYS", "3") or 0))
+    except ValueError: return 3.0
+
+
+def _cloud_recent_mb() -> int:
+    try: return max(0, int(os.environ.get("PROTON_RECENT_MB", "250") or 0))
+    except ValueError: return 250
+
+
+def _is_result_junk(rel: str) -> bool:
+    rel = (rel or "").replace("\\", "/").strip("/")
+    if not rel: return True
+    fn = rel.rsplit("/", 1)[-1]
+    if fn.startswith(".") or fn.endswith((".tmp", ".part", ".h3part")) or ".h3fetch" in fn: return True
+    if _JUNK_DIR_RE.search(rel): return True
+    if _JUNK_FILE_RE.match(fn): return True
+    return False
+
+
+def _cloud_kind(name: str) -> str | None:
+    lo = (name or "").lower()
+    if lo.endswith(_IMG_EXTS): return "image"
+    if lo.endswith(_VID_EXTS): return "video"
+    return None
+
+
+def _cloud_rel_from_path(p: str) -> str | None:
+    if not p: return None
+    try:
+        studio_root = os.path.realpath(os.path.join(OUTPUT, "studio"))
+        rp = os.path.realpath(p)
+        if not rp.startswith(studio_root + os.sep): return None
+        rel = os.path.relpath(rp, studio_root).replace("\\", "/")
+        if not rel or rel.startswith("..") or rel == ".": return None
+        return rel
+    except OSError:
+        return None
+
+
+def _cloud_thumb_path(rel: str) -> str | None:
+    rel = (rel or "").replace("\\", "/").strip("/")
+    if not rel or ".." in rel.split("/"): return None
+    try:
+        return safe_join(CLOUD_THUMB_DIR, rel + ".webp")
+    except web.HTTPException:
+        return None
+
+
+def _cloud_load_index() -> dict[str, dict]:
+    global _CLOUD_INDEX_LOADED
+    if _CLOUD_INDEX_LOADED: return CLOUD_INDEX
+    _CLOUD_INDEX_LOADED = True
+    try:
+        raw = json.load(open(CLOUD_INDEX_FILE))
+        items = raw.get("items") if isinstance(raw, dict) else None
+        if isinstance(items, dict):
+            for rel, meta in items.items():
+                if not isinstance(rel, str) or not isinstance(meta, dict) or _is_result_junk(rel): continue
+                k = meta.get("kind") or _cloud_kind(rel)
+                if not k: continue
+                CLOUD_INDEX[rel] = {
+                    "size": int(meta.get("size") or 0),
+                    "mtime": float(meta.get("mtime") or 0),
+                    "kind": k,
+                    **({"id": str(meta["id"])} if meta.get("id") else {}),
+                }
+            CLOUD_META["indexed"] = len(CLOUD_INDEX)
+            CLOUD_META["at"] = float(raw.get("at") or CLOUD_META.get("at") or 0)
+    except (OSError, ValueError):
+        pass
+    return CLOUD_INDEX
+
+
+def _cloud_save_index() -> None:
+    try:
+        os.makedirs(STATE, exist_ok=True)
+        payload = {"v": 1, "at": time.time(), "items": CLOUD_INDEX}
+        tmp = CLOUD_INDEX_FILE + f".{os.getpid()}.tmp"
+        with open(tmp, "w") as f: json.dump(payload, f, separators=(",", ":"))
+        os.replace(tmp, CLOUD_INDEX_FILE)
+        CLOUD_META["indexed"] = len(CLOUD_INDEX)
+        CLOUD_META["at"] = payload["at"]
+    except OSError as e:
+        print("!! cloud index save:", e, flush=True)
+
+
+def _cloud_entry_for_path(p: str) -> tuple[str | None, dict | None]:
+    rel = _cloud_rel_from_path(p)
+    if not rel or rel in CLOUD_DELETED: return None, None
+    idx = _cloud_load_index()
+    ent = idx.get(rel)
+    return (rel, ent) if ent is not None else (rel, None)
+
+
+def _cloud_has_path(p: str) -> bool:
+    _, ent = _cloud_entry_for_path(p)
+    return ent is not None
+
+
+def _parse_iso_mtime(mt: str) -> float:
+    if not mt: return 0.0
+    try:
+        from datetime import datetime
+        return datetime.fromisoformat(str(mt).replace("Z", "+00:00")[:32]).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _cloud_merge_lsjson(files: list) -> int:
+    """merge `rclone lsjson -R --fast-list --files-only proton:<folder>/results` output into CLOUD_INDEX"""
+    _cloud_load_index()
+    added = 0
+    seen_remote: set[str] = set()
+    for f in files or []:
+        if not isinstance(f, dict) or f.get("IsDir"): continue
+        rel = str(f.get("Path") or f.get("Name") or "").replace("\\", "/").lstrip("/")
+        if not rel or _is_result_junk(rel) or rel in CLOUD_DELETED: continue
+        k = _cloud_kind(rel)
+        if not k: continue
+        seen_remote.add(rel)
+        mt = _parse_iso_mtime(str(f.get("ModTime") or ""))
+        sz = int(f.get("Size") or 0)
+        fid = str(f.get("ID") or "")
+        prev = CLOUD_INDEX.get(rel)
+        if prev is None: added += 1
+        CLOUD_INDEX[rel] = {
+            "size": sz or (prev or {}).get("size", 0),
+            "mtime": mt or (prev or {}).get("mtime", 0.0),
+            "kind": k,
+            **({"id": fid} if fid else ({"id": prev["id"]} if prev and prev.get("id") else {})),
+        }
+    # drop stale index entries no longer on Drive AND not on local disk
+    if seen_remote:
+        studio_root = os.path.join(OUTPUT, "studio")
+        for rel in list(CLOUD_INDEX.keys()):
+            if rel not in seen_remote and not os.path.isfile(os.path.join(studio_root, rel)):
+                CLOUD_INDEX.pop(rel, None)
+    _cloud_save_index()
+    _CAT["at"] = 0.0
+    return added
+
+
+def _cloud_merge_local_into_index() -> int:
+    """record all non-junk local files in OUTPUT/studio into CLOUD_INDEX so results_index.json stays complete"""
+    _cloud_load_index()
+    src = os.path.join(OUTPUT, "studio")
+    if not os.path.isdir(src): return 0
+    n = 0
+    for dp, dirs, fs in os.walk(src):
+        rel_dir = os.path.relpath(dp, src).replace("\\", "/")
+        if rel_dir != "." and _JUNK_DIR_RE.search(rel_dir):
+            dirs[:] = []
+            continue
+        for fn in fs:
+            rel = fn if rel_dir == "." else f"{rel_dir}/{fn}"
+            if _is_result_junk(rel) or rel in CLOUD_DELETED: continue
+            k = _cloud_kind(fn)
+            if not k: continue
+            full = os.path.join(dp, fn)
+            try: st = os.stat(full)
+            except OSError: continue
+            prev = CLOUD_INDEX.get(rel) or {}
+            CLOUD_INDEX[rel] = {
+                "size": st.st_size,
+                "mtime": st.st_mtime,
+                "kind": k,
+                **({"id": prev["id"]} if prev.get("id") else {}),
+            }
+            n += 1
+    _cloud_save_index()
+    return n
+
+
+def _cloud_stats() -> dict:
+    """summary of lazy catalog state for Storage & import status"""
+    idx = _cloud_load_index()
+    studio_root = os.path.join(OUTPUT, "studio")
+    local_n = cloud_only_n = cloud_only_b = local_b = 0
+    local_rels: set[str] = set()
+    if os.path.isdir(studio_root):
+        for dp, dirs, fs in os.walk(studio_root):
+            rel_dir = os.path.relpath(dp, studio_root).replace("\\", "/")
+            if rel_dir != "." and _JUNK_DIR_RE.search(rel_dir):
+                dirs[:] = []
+                continue
+            for fn in fs:
+                rel = fn if rel_dir == "." else f"{rel_dir}/{fn}"
+                if _is_result_junk(rel) or not _cloud_kind(fn): continue
+                try: sz = os.path.getsize(os.path.join(dp, fn))
+                except OSError: continue
+                local_rels.add(rel); local_n += 1; local_b += sz
+    for rel, meta in idx.items():
+        if rel not in local_rels:
+            cloud_only_n += 1
+            cloud_only_b += int(meta.get("size") or 0)
+    thumbs_n = 0
+    if os.path.isdir(CLOUD_THUMB_DIR):
+        for _, _, fs in os.walk(CLOUD_THUMB_DIR):
+            thumbs_n += sum(1 for fn in fs if fn.endswith(".webp"))
+    return {
+        "mode": "lazy" if _cloud_lazy_on() else "full",
+        "indexed": max(len(idx), local_n + cloud_only_n),
+        "local": local_n,
+        "local_bytes": local_b,
+        "cloud_only": cloud_only_n,
+        "cloud_bytes": cloud_only_b,
+        "thumbs_cached": thumbs_n,
+        "legacy_bundle_bytes": int(CLOUD_META.get("legacy_bundle_bytes") or 0),
+        "fetched_count": int(CLOUD_META.get("fetched_count") or 0),
+        "fetched_bytes": int(CLOUD_META.get("fetched_bytes") or 0),
+        "recent_days": _cloud_recent_days(),
+        "recent_mb": _cloud_recent_mb(),
+        "downloading_all": bool(CLOUD_META.get("downloading_all")),
+    }
+
+
+def _read_drive_access_token() -> tuple[str, float]:
+    """read Google Drive OAuth access_token + expiry epoch directly from rclone's PROTON_CONF (rclone handles refresh)"""
+    import configparser
+    if not os.path.isfile(PROTON_CONF): return "", 0.0
+    cp = configparser.RawConfigParser()
+    try: cp.read(PROTON_CONF)
+    except Exception: return "", 0.0
+    if not cp.has_section("proton") or cp.get("proton", "type", fallback="") != "drive": return "", 0.0
+    raw = cp.get("proton", "token", fallback="").strip()
+    if not raw: return "", 0.0
+    try: tok = json.loads(raw)
+    except ValueError: return "", 0.0
+    at = str(tok.get("access_token") or "")
+    exp = _parse_iso_mtime(str(tok.get("expiry") or ""))
+    return at, exp
+
+
+async def _drive_access_token(force_refresh: bool = False) -> str:
+    """return a valid Google Drive Bearer token, letting rclone refresh PROTON_CONF when expired"""
+    global _DRIVE_TOK_LOCK
+    if not _gdrive_token(): return ""
+    now = time.time()
+    if not force_refresh and _DRIVE_TOK_CACHE["token"] and _DRIVE_TOK_CACHE["exp"] > now + 90:
+        return _DRIVE_TOK_CACHE["token"]
+    _DRIVE_TOK_LOCK = _DRIVE_TOK_LOCK or asyncio.Lock()
+    async with _DRIVE_TOK_LOCK:
+        now = time.time()
+        if not force_refresh and _DRIVE_TOK_CACHE["token"] and _DRIVE_TOK_CACHE["exp"] > now + 90:
+            return _DRIVE_TOK_CACHE["token"]
+        await _proton_setup()
+        tok, exp = _read_drive_access_token()
+        if force_refresh or not tok or (exp and exp <= now + 90):
+            await _rclone("about", "proton:", "--json", timeout=45)
+            tok, exp = _read_drive_access_token()
+        if tok:
+            _DRIVE_TOK_CACHE.update(token=tok, exp=exp or (now + 1800))
+        return tok
+
+
+def _save_webp_bytes(raw: bytes, dst: str, max_w: int = 384) -> bool:
+    import io
+    from PIL import Image, ImageOps
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    tmp = dst + f".{os.getpid()}.tmp.webp"
+    try:
+        im = Image.open(io.BytesIO(raw))
+        im = ImageOps.exif_transpose(im)
+        if im.mode in ("RGBA", "LA", "P"):
+            im = im.convert("RGBA"); bg = Image.new("RGB", im.size, (24, 24, 27)); bg.paste(im, mask=im.split()[-1]); im = bg
+        else:
+            im = im.convert("RGB")
+        im.thumbnail((max_w, max_w * 3), Image.LANCZOS)
+        im.save(tmp, "WEBP", quality=74, method=4)
+        os.replace(tmp, dst)
+        return True
+    except Exception:
+        try: os.remove(tmp)
+        except OSError: pass
+        return False
+
+
+async def _cloud_fetch_drive_thumb(rel: str, file_id: str) -> str | None:
+    """grab Google Drive's pre-rendered ~25 KB thumbnail for any image OR video without downloading the full file"""
+    global _CLOUD_THUMB_SEM
+    if not file_id or not _gdrive_token(): return None
+    dst = _cloud_thumb_path(rel)
+    if not dst: return None
+    if os.path.isfile(dst): return dst
+    inflight = _CLOUD_THUMB_INFLIGHT.get(rel)
+    if inflight is not None:
+        return await asyncio.shield(inflight)
+    loop = asyncio.get_running_loop()
+    fut: asyncio.Future = loop.create_future()
+    _CLOUD_THUMB_INFLIGHT[rel] = fut
+    _CLOUD_THUMB_SEM = _CLOUD_THUMB_SEM or asyncio.Semaphore(12)
+    try:
+        async with _CLOUD_THUMB_SEM:
+            if os.path.isfile(dst):
+                fut.set_result(dst); return dst
+            tok = await _drive_access_token()
+            if not tok:
+                fut.set_result(None); return None
+            s = _http()
+            meta_url = f"https://www.googleapis.com/drive/v3/files/{quote(file_id, safe='')}?fields=thumbnailLink&supportsAllDrives=true"
+            tlink = ""
+            for attempt in range(2):
+                async with s.get(meta_url, headers={"Authorization": f"Bearer {tok}"}, timeout=aiohttp.ClientTimeout(total=15)) as r:
+                    if r.status == 401 and attempt == 0:
+                        tok = await _drive_access_token(force_refresh=True)
+                        if not tok: break
+                        continue
+                    if r.status == 200:
+                        body = await r.json()
+                        tlink = str(body.get("thumbnailLink") or "")
+                    break
+            if not tlink:
+                fut.set_result(None); return None
+            hi_url = re.sub(r"=s\d+$", "=s512", tlink)
+            raw = b""
+            for hdrs in ({}, {"Authorization": f"Bearer {tok}"}):
+                try:
+                    async with s.get(hi_url, headers=hdrs, timeout=aiohttp.ClientTimeout(total=20)) as r2:
+                        if r2.status == 200:
+                            raw = await r2.read()
+                            if raw: break
+                except Exception:
+                    continue
+            if not raw and hi_url != tlink:
+                try:
+                    async with s.get(tlink, timeout=aiohttp.ClientTimeout(total=20)) as r3:
+                        if r3.status == 200: raw = await r3.read()
+                except Exception:
+                    pass
+            ok = bool(raw) and await asyncio.to_thread(_save_webp_bytes, raw, dst, 384)
+            res = dst if ok else None
+            fut.set_result(res)
+            return res
+    except Exception:
+        if not fut.done(): fut.set_result(None)
+        return None
+    finally:
+        _CLOUD_THUMB_INFLIGHT.pop(rel, None)
+
+
+async def _cloud_ensure_path(p: str) -> bool:
+    """transparently materialize a missing output/studio file from cloud Drive on first demand, with per-file dedup"""
+    global _CLOUD_FETCH_SEM
+    if not p: return False
+    if os.path.isfile(p): return True
+    if not _proton_on(): return False
+    rel, ent = _cloud_entry_for_path(p)
+    if not rel or rel in CLOUD_DELETED or _is_result_junk(rel): return False
+    # allow fetching indexed files, or unindexed files when index hasn't finished bootstrapping yet
+    if ent is None and CLOUD_META.get("at", 0) > 0: return False
+    inflight = _CLOUD_INFLIGHT.get(rel)
+    if inflight is not None:
+        return await asyncio.shield(inflight)
+    loop = asyncio.get_running_loop()
+    fut: asyncio.Future = loop.create_future()
+    _CLOUD_INFLIGHT[rel] = fut
+    _CLOUD_FETCH_SEM = _CLOUD_FETCH_SEM or asyncio.Semaphore(8)
+    tmp = f"{p}.h3fetch.{uuid.uuid4().hex[:8]}"
+    try:
+        async with _CLOUD_FETCH_SEM:
+            if os.path.isfile(p):
+                fut.set_result(True); return True
+            await _proton_setup()
+            folder_ = (os.environ.get("PROTON_FOLDER") or "H3 Studio").strip("/")
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            rc, out = await _rclone("copyto", f"proton:{folder_}/results/{rel}", tmp, "--retries", "2", "--low-level-retries", "6", timeout=600)
+            if rc == 0 and os.path.isfile(tmp):
+                mt = float((ent or {}).get("mtime") or 0)
+                if mt > 0:
+                    try: os.utime(tmp, (mt, mt))
+                    except OSError: pass
+                sz = os.path.getsize(tmp)
+                os.replace(tmp, p)
+                CLOUD_META["fetched_count"] = int(CLOUD_META.get("fetched_count") or 0) + 1
+                CLOUD_META["fetched_bytes"] = int(CLOUD_META.get("fetched_bytes") or 0) + sz
+                fut.set_result(True)
+                return True
+            try: os.remove(tmp)
+            except OSError: pass
+            fut.set_result(False)
+            return False
+    except Exception as e:  # noqa: BLE001
+        print(f"!! on-demand fetch {rel}:", _redact(str(e))[:200], flush=True)
+        try: os.remove(tmp)
+        except OSError: pass
+        if not fut.done(): fut.set_result(False)
+        return False
+    finally:
+        _CLOUD_INFLIGHT.pop(rel, None)
+
+
+async def _cloud_ensure_ref(ref: dict) -> str | None:
+    if not isinstance(ref, dict) or not ref.get("filename"): return None
+    try: p = _file_of(ref)
+    except web.HTTPException: return None
+    if os.path.isfile(p): return p
+    if ref.get("type", "output") == "output" and await _cloud_ensure_path(p):
+        return p
+    return p if os.path.isfile(p) else None
+
+
+async def _cloud_ensure_many(paths: list[str]) -> None:
+    need = [p for p in dict.fromkeys(paths) if p and not os.path.isfile(p)]
+    if need:
+        await asyncio.gather(*(_cloud_ensure_path(p) for p in need))
+
+
+class _CountingReader:
+    def __init__(self, raw, on_bytes=None):
+        self._raw = raw
+        self._on = on_bytes
+        self.got = 0
+        self._last = 0
+
+    def read(self, n: int = -1) -> bytes:
+        b = self._raw.read(n)
+        if b:
+            self.got += len(b)
+            if self._on and self.got - self._last >= 262144:
+                self._last = self.got
+                self._on(self.got)
+        return b
+
+
+def _stream_unpack_tar(remote_path: str, dest: str, on_bytes=None, on_file=None, skip_existing: bool = True,
+                       skip_junk: bool = False, timeout: int = 3600) -> tuple[int, int, str]:
+    """stream `rclone cat <remote_path>` directly into tarfile without buffering the archive on disk"""
+    os.makedirs(dest, exist_ok=True)
+    root = os.path.realpath(dest)
+    proc = subprocess.Popen(
+        ["rclone", "--config", PROTON_CONF, "cat", remote_path, "--retries", "3"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    n = 0
+    err_msg = ""
+    reader = _CountingReader(proc.stdout, on_bytes=on_bytes)
+    try:
+        with tarfile.open(fileobj=reader, mode="r|*") as tf:
+            for m in tf:
+                if not m.isfile(): continue
+                rel = os.path.normpath(m.name.lstrip("/\\"))
+                if rel in ("", ".") or rel.startswith("..") or os.path.isabs(rel): continue
+                if skip_junk and _is_result_junk(rel): continue
+                target = os.path.realpath(os.path.join(root, rel))
+                if target != root and not target.startswith(root + os.sep): continue
+                n += 1
+                if skip_existing and os.path.exists(target):
+                    if on_file and n % 25 == 0: on_file(n)
+                    continue
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                fsrc = tf.extractfile(m)
+                if fsrc is None: continue
+                tmp = target + ".h3part"
+                try:
+                    with open(tmp, "wb") as fdst:
+                        shutil.copyfileobj(fsrc, fdst, 1024 * 1024)
+                    if m.mtime:
+                        try: os.utime(tmp, (m.mtime, m.mtime))
+                        except OSError: pass
+                    os.replace(tmp, target)
+                except OSError:
+                    try: os.remove(tmp)
+                    except OSError: pass
+                if on_file and n % 25 == 0: on_file(n)
+    except Exception as e:  # noqa: BLE001
+        err_msg = str(e)[:200]
+        try: proc.kill()
+        except OSError: pass
+    finally:
+        try:
+            if proc.stdout: proc.stdout.close()
+        except OSError: pass
+        try:
+            _, stderr_b = proc.communicate(timeout=30)
+            if not err_msg and stderr_b: err_msg = stderr_b.decode(errors="ignore")[-250:]
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        if on_bytes: on_bytes(reader.got)
+        if on_file: on_file(n)
+    return proc.returncode or 0, n, err_msg
 
 
 def _pack_results_tar(src: str, tar_path: str) -> int:
-    """pack studio results into one uncompressed .tar (pictures first, newest first) so a fresh rental can pull
-    thousands of files in a single Drive request instead of hitting Google's per-file rate limit"""
+    """pack non-junk studio results into one uncompressed .tar (pictures first, newest first)"""
     items: list[tuple[int, float, str, str]] = []
-    for root, _, files in os.walk(src):
+    for root, dirs, files in os.walk(src):
+        rel_dir = os.path.relpath(root, src).replace("\\", "/")
+        if rel_dir != "." and _JUNK_DIR_RE.search(rel_dir):
+            dirs[:] = []
+            continue
         for fn in files:
-            if fn.startswith(".") or fn.endswith((".tmp", ".part")): continue
+            rel = fn if rel_dir == "." else f"{rel_dir}/{fn}"
+            if _is_result_junk(rel): continue
             full = os.path.join(root, fn)
             try: mt = os.path.getmtime(full)
             except OSError: continue
-            rel = os.path.relpath(full, src).replace("\\", "/")
             is_pic = 0 if fn.lower().endswith(_PIC_EXTS) else 1
             items.append((is_pic, -mt, rel, full))
     items.sort()
@@ -4219,6 +4802,90 @@ def _pack_results_tar(src: str, tar_path: str) -> int:
             except OSError:
                 continue
     return n
+
+
+def _pack_thumbs_tar(thumb_root: str, tar_path: str) -> int:
+    """pack cached 384px WebP thumbnails into a tiny uncompressed .tar (newest first)"""
+    if not os.path.isdir(thumb_root): return 0
+    items: list[tuple[float, str, str]] = []
+    for dp, _, fs in os.walk(thumb_root):
+        for fn in fs:
+            if not fn.endswith(".webp") or ".tmp." in fn: continue
+            full = os.path.join(dp, fn)
+            try: mt = os.path.getmtime(full)
+            except OSError: continue
+            rel = os.path.relpath(full, thumb_root).replace("\\", "/")
+            items.append((-mt, rel, full))
+    items.sort()
+    n = 0
+    with tarfile.open(tar_path, "w") as tf:
+        for _, rel, full in items:
+            try:
+                tf.add(full, arcname=rel, recursive=False)
+                n += 1
+            except OSError:
+                continue
+    return n
+
+
+def _pack_recent_tar(src: str, tar_path: str, days: float, max_mb: int) -> int:
+    """pack newest pictures from the last `days` (capped at `max_mb` MB, skipping junk & videos) for instant hybrid boot"""
+    if days <= 0 or max_mb <= 0 or not os.path.isdir(src): return 0
+    cutoff = time.time() - days * 86400.0
+    cap_b = max_mb * (1 << 20)
+    items: list[tuple[float, int, str, str]] = []
+    for root, dirs, files in os.walk(src):
+        rel_dir = os.path.relpath(root, src).replace("\\", "/")
+        if rel_dir != "." and _JUNK_DIR_RE.search(rel_dir):
+            dirs[:] = []
+            continue
+        for fn in files:
+            if not fn.lower().endswith(_IMG_EXTS): continue
+            rel = fn if rel_dir == "." else f"{rel_dir}/{fn}"
+            if _is_result_junk(rel): continue
+            full = os.path.join(root, fn)
+            try: st = os.stat(full)
+            except OSError: continue
+            if st.st_mtime >= cutoff:
+                items.append((-st.st_mtime, st.st_size, rel, full))
+    items.sort()
+    n = used = 0
+    with tarfile.open(tar_path, "w") as tf:
+        for _, sz, rel, full in items:
+            if used > 0 and used + sz > cap_b: break
+            try:
+                tf.add(full, arcname=rel, recursive=False)
+                used += sz; n += 1
+            except OSError:
+                continue
+    return n
+
+
+def _build_missing_cloud_thumbs(src: str, limit: int = 800) -> int:
+    """generate 384px WebP previews into CLOUD_THUMB_DIR for local non-junk studio outputs that don't have one yet"""
+    from concurrent.futures import ThreadPoolExecutor
+    if not os.path.isdir(src): return 0
+    todo: list[tuple[str, str]] = []
+    for dp, dirs, fs in os.walk(src):
+        rel_dir = os.path.relpath(dp, src).replace("\\", "/")
+        if rel_dir != "." and _JUNK_DIR_RE.search(rel_dir):
+            dirs[:] = []
+            continue
+        for fn in fs:
+            rel = fn if rel_dir == "." else f"{rel_dir}/{fn}"
+            if _is_result_junk(rel) or not _cloud_kind(fn): continue
+            dst = _cloud_thumb_path(rel)
+            if not dst or os.path.isfile(dst): continue
+            todo.append((os.path.join(dp, fn), dst))
+            if len(todo) >= limit: break
+        if len(todo) >= limit: break
+    if not todo: return 0
+    def one(pair: tuple[str, str]) -> int:
+        try: return 1 if _make_thumb(pair[0], pair[1], 384) else 0
+        except Exception: return 0
+    workers = max(2, min(6, (os.cpu_count() or 4) // 2))
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        return sum(ex.map(one, todo))
 
 
 def _unpack_results_tar(tar_path: str, dest: str, on_file=None) -> int:
@@ -4256,26 +4923,89 @@ def _unpack_results_tar(tar_path: str, dest: str, on_file=None) -> int:
     return n
 
 
+async def _update_lazy_bundles(folder: str, force: bool = False) -> dict:
+    """sync lightweight results_index.json (~300 KB) + thumbs.tar (~50-150 MB) + recent.tar (<=250 MB) instead of 28 GB results.tar"""
+    src = os.path.join(OUTPUT, "studio")
+    built = await asyncio.to_thread(_build_missing_cloud_thumbs, src)
+    await asyncio.to_thread(_cloud_merge_local_into_index)
+    out = {"built_thumbs": built, "indexed": len(CLOUD_INDEX), "thumbs_uploaded": 0, "recent_uploaded": 0}
+    os.makedirs(WORK, exist_ok=True)
+    # 1) results_index.json (always fast, ~300 KB)
+    if os.path.isfile(CLOUD_INDEX_FILE):
+        rc_i, _ = await _rclone("copyto", CLOUD_INDEX_FILE, f"proton:{folder}/results_index.json", "--retries", "2", timeout=180)
+        if rc_i == 0:
+            print(f"lazy catalog: uploaded results_index.json ({len(CLOUD_INDEX)} items)", flush=True)
+    # check which lazy bundles already exist on Drive
+    rc_ls, ls_out = await _rclone("lsjson", f"proton:{folder}", "--files-only", timeout=60)
+    try: rfiles = {str(f.get("Name") or ""): int(f.get("Size") or 0) for f in (json.loads(ls_out[ls_out.index("["): ls_out.rindex("]") + 1]) if rc_ls == 0 and "[" in ls_out else []) if not f.get("IsDir")}
+    except ValueError: rfiles = {}
+    if rfiles.get("results.tar"): CLOUD_META["legacy_bundle_bytes"] = rfiles["results.tar"]
+    # 2) thumbs.tar (~50-150 MB)
+    def count_thumbs():
+        if not os.path.isdir(CLOUD_THUMB_DIR): return 0
+        return sum(1 for _, _, fs in os.walk(CLOUD_THUMB_DIR) for fn in fs if fn.endswith(".webp"))
+    tn = await asyncio.to_thread(count_thumbs)
+    need_thumbs = tn > 0 and (force or not rfiles.get("thumbs.tar") or (tn - RESULTS_BUNDLE.get("thumbs", 0)) >= 15)
+    if need_thumbs:
+        tmp_th = os.path.join(WORK, f"thumbs-bundle-{uuid.uuid4().hex[:8]}.tar")
+        try:
+            packed = await asyncio.to_thread(_pack_thumbs_tar, CLOUD_THUMB_DIR, tmp_th)
+            if packed > 0:
+                rc_t, _ = await _rclone("copyto", tmp_th, f"proton:{folder}/thumbs.tar", "--retries", "2", timeout=900)
+                if rc_t == 0:
+                    RESULTS_BUNDLE["thumbs"] = packed
+                    out["thumbs_uploaded"] = packed
+                    print(f"lazy catalog: uploaded thumbs.tar ({packed} thumbs, {os.path.getsize(tmp_th) // (1<<20)} MB)", flush=True)
+        finally:
+            try: os.remove(tmp_th)
+            except OSError: pass
+    # 3) recent.tar (last N days pictures, capped at M MB)
+    rdays, rmb = _cloud_recent_days(), _cloud_recent_mb()
+    if rdays > 0 and rmb > 0 and os.path.isdir(src):
+        tmp_rec = os.path.join(WORK, f"recent-bundle-{uuid.uuid4().hex[:8]}.tar")
+        try:
+            rpacked = await asyncio.to_thread(_pack_recent_tar, src, tmp_rec, rdays, rmb)
+            need_rec = rpacked > 0 and (force or not rfiles.get("recent.tar") or abs(rpacked - RESULTS_BUNDLE.get("recent", 0)) >= 5)
+            if need_rec:
+                rc_r, _ = await _rclone("copyto", tmp_rec, f"proton:{folder}/recent.tar", "--retries", "2", timeout=900)
+                if rc_r == 0:
+                    RESULTS_BUNDLE["recent"] = rpacked
+                    out["recent_uploaded"] = rpacked
+                    print(f"lazy catalog: uploaded recent.tar ({rpacked} pics, {os.path.getsize(tmp_rec) // (1<<20)} MB)", flush=True)
+        finally:
+            try: os.remove(tmp_rec)
+            except OSError: pass
+    RESULTS_BUNDLE["at"] = time.time()
+    return out
+
+
 async def _update_results_bundle(folder: str, force: bool = False) -> None:
-    """build and upload proton:<folder>/results.tar when enough new results exist. Never fails a sync if Drive is full."""
+    """keep cloud fast-restore bundles up to date. In Lazy Mode (default), uploads tiny index+thumbs+recent instead of 28 GB results.tar."""
     if RESULTS_BUNDLE["running"] or not _proton_on() or os.environ.get("PROTON_BUNDLE", "1") == "0": return
     if any(v.get("source") == "proton" and v.get("results") in ("copying", "failed") for v in IMPORTS.values()): return
-    src = os.path.join(OUTPUT, "studio")
-    if not os.path.isdir(src): return
     RESULTS_BUNDLE["running"] = True
     tmp_tar = os.path.join(WORK, f"results-bundle-{uuid.uuid4().hex[:8]}.tar")
     try:
+        if _cloud_lazy_on():
+            await _update_lazy_bundles(folder, force=force)
+            return
+        src = os.path.join(OUTPUT, "studio")
+        if not os.path.isdir(src): return
         def scan():
             cnt, total_b = 0, 0
-            for r, _, fs in os.walk(src):
+            for r, dirs, fs in os.walk(src):
+                rel_dir = os.path.relpath(r, src).replace("\\", "/")
+                if rel_dir != "." and _JUNK_DIR_RE.search(rel_dir):
+                    dirs[:] = []
+                    continue
                 for fn in fs:
-                    if fn.startswith(".") or fn.endswith((".tmp", ".part")): continue
+                    rel = fn if rel_dir == "." else f"{rel_dir}/{fn}"
+                    if _is_result_junk(rel): continue
                     try: total_b += os.path.getsize(os.path.join(r, fn)); cnt += 1
                     except OSError: pass
             return cnt, total_b
         local_n, local_b = await asyncio.to_thread(scan)
         if local_n < 30: return
-        # check whether a bundle already exists on Drive if we haven't seen one yet on this rental
         has_remote = RESULTS_BUNDLE["count"] > 0
         if not has_remote:
             rc, out = await _rclone("lsjson", f"proton:{folder}", "--files-only", "--include", "results.tar", timeout=60)
@@ -4306,10 +5036,177 @@ async def _update_results_bundle(folder: str, force: bool = False) -> None:
         except OSError: pass
 
 
+async def _cloud_download_all(folder: str) -> None:
+    """explicit Storage → Download all locally escape hatch: pulls every non-junk result onto this rental's disk"""
+    if CLOUD_META.get("downloading_all") or not _proton_on(): return
+    CLOUD_META["downloading_all"] = True
+    iid = uuid.uuid4().hex[:12]
+    dest = os.path.join(OUTPUT, "studio")
+    os.makedirs(dest, exist_ok=True)
+    st0 = _cloud_stats()
+    it = {"path": "", "size": 0, "got": 0, "state": "done", "done": 0, "total": 0, "name": "Full local copy",
+          "source": "proton", "at": time.time(), "results": "copying", "res_mode": "full",
+          "res_total": st0["indexed"], "res_have": st0["local"], "res_start": st0["local"], "res_at": time.time(),
+          "res_own": bool(DRIVE_HOW.get("own")) if _gdrive_token() else None}
+    IMPORTS[iid] = it
+    try:
+        await _proton_setup()
+        count = lambda: sum(len(f) for _, _, f in os.walk(dest)) if os.path.isdir(dest) else 0
+        async def tick():
+            while it.get("results") == "copying":
+                it["res_have"] = min(it.get("res_total") or 10**9, await asyncio.to_thread(count))
+                await asyncio.sleep(5)
+        ticker = asyncio.get_running_loop().create_task(tick())
+        fast = ["--drive-pacer-min-sleep", "10ms", "--drive-pacer-burst", "200"] if it["res_own"] else []
+        common = ["--ignore-existing", "--transfers", "48", "--checkers", "48", "--fast-list", "--order-by", "modtime,descending",
+                  "--retries", "3", "--low-level-retries", "20", *_RCLONE_JUNK_EXCLUDES, *fast]
+        pics = [x for e in ("png", "jpg", "jpeg", "webp", "json", "txt") for x in ("--include", f"*.{e}")]
+        rc, out = await _rclone("copy", f"proton:{folder}/results", dest, *common, *pics, timeout=4 * 3600)
+        rc2, out2 = await _rclone("copy", f"proton:{folder}/results", dest, *common, timeout=4 * 3600)
+        if rc == 0: rc, out = rc2, out2
+        it["res_have"] = min(it.get("res_total") or 10**9, await asyncio.to_thread(count))
+        it["results"] = "done" if rc == 0 or "not found" in out.lower() else "failed"
+        ticker.cancel()
+        _CAT["at"] = 0.0
+    except Exception as e:  # noqa: BLE001
+        it["results"] = "failed"
+        print("!! download all results:", _redact(str(e))[:200], flush=True)
+    finally:
+        CLOUD_META["downloading_all"] = False
+
+
+async def _proton_restore_lazy(folder: str, dest: str, it: dict) -> None:
+    """~100x faster boot restore: loads cloud catalog index (~300 KB) + streams thumbs.tar (~50-150 MB) + optional
+    recent.tar (last 3 days pictures, <=250 MB). Everything older stays in the cloud until clicked."""
+    os.makedirs(dest, exist_ok=True)
+    os.makedirs(CLOUD_THUMB_DIR, exist_ok=True)
+    it.update(results="copying", res_mode="lazy", res_bundle="indexing", res_bundle_got=0, res_bundle_size=0,
+              res_own=bool(DRIVE_HOW.get("own")) if _gdrive_token() else None, res_at=time.time())
+    # 1) inspect top-level folder once to see which bundles exist
+    rc_top, ls_top = await _rclone("lsjson", f"proton:{folder}", "--files-only", timeout=60)
+    try: top_files = {str(f.get("Name") or ""): int(f.get("Size") or 0) for f in (json.loads(ls_top[ls_top.index("["): ls_top.rindex("]") + 1]) if rc_top == 0 and "[" in ls_top else []) if not f.get("IsDir")}
+    except ValueError: top_files = {}
+    has_idx = bool(top_files.get("results_index.json"))
+    thumbs_sz = int(top_files.get("thumbs.tar") or 0)
+    recent_sz = int(top_files.get("recent.tar") or 0)
+    CLOUD_META["legacy_bundle_bytes"] = int(top_files.get("results.tar") or 0)
+
+    # 2) if results_index.json exists, load it first (<1 s) so Catalog shows up immediately
+    if has_idx:
+        rc_i, txt_i = await _rclone("cat", f"proton:{folder}/results_index.json", timeout=120)
+        if rc_i == 0 and "{" in txt_i:
+            try:
+                raw_i = json.loads(txt_i[txt_i.index("{"): txt_i.rindex("}") + 1])
+                if isinstance(raw_i, dict) and isinstance(raw_i.get("items"), dict):
+                    _cloud_load_index()
+                    for rel, meta in raw_i["items"].items():
+                        if isinstance(rel, str) and isinstance(meta, dict) and not _is_result_junk(rel) and rel not in CLOUD_DELETED:
+                            k = meta.get("kind") or _cloud_kind(rel)
+                            if k:
+                                CLOUD_INDEX[rel] = {
+                                    "size": int(meta.get("size") or 0),
+                                    "mtime": float(meta.get("mtime") or 0),
+                                    "kind": k,
+                                    **({"id": str(meta["id"])} if meta.get("id") else {}),
+                                }
+                    _cloud_save_index()
+                    _CAT["at"] = 0.0
+                    it["res_total"] = len(CLOUD_INDEX)
+            except ValueError:
+                pass
+
+    # 3) overlap fresh `lsjson -R --fast-list` (catches any newer loose files + Drive IDs for instant ~25 KB thumbs)
+    #    with streaming `thumbs.tar` directly into CLOUD_THUMB_DIR (zero temp file!)
+    async def refresh_ls():
+        rc_l, out_l = await _rclone("lsjson", "-R", "--fast-list", "--files-only", f"proton:{folder}/results", timeout=300)
+        if rc_l == 0 and "[" in out_l:
+            try:
+                files = json.loads(out_l[out_l.index("["): out_l.rindex("]") + 1])
+                await asyncio.to_thread(_cloud_merge_lsjson, files)
+            except ValueError:
+                pass
+
+    async def stream_thumbs():
+        if thumbs_sz <= 0: return 0
+        it.update(res_bundle="thumbs", res_bundle_size=thumbs_sz, res_bundle_got=0)
+        rc_t, tn, _ = await asyncio.to_thread(
+            _stream_unpack_tar, f"proton:{folder}/thumbs.tar", CLOUD_THUMB_DIR,
+            lambda b: it.update(res_bundle_got=min(thumbs_sz, b)),
+            lambda n: it.update(res_thumbs=n),
+            True, False, 1200,
+        )
+        if rc_t == 0 and tn > 0:
+            RESULTS_BUNDLE["thumbs"] = tn
+            CLOUD_META["thumbs_have"] = tn
+        return tn
+
+    await asyncio.gather(refresh_ls(), stream_thumbs())
+    it["res_total"] = len(CLOUD_INDEX)
+
+    # 4) optional hybrid recent restore: stream last N days of pictures (<=250 MB) so active work is already local
+    rdays, rmb = _cloud_recent_days(), _cloud_recent_mb()
+    if rdays > 0 and rmb > 0:
+        if recent_sz > 0:
+            it.update(res_bundle="recent", res_bundle_size=recent_sz, res_bundle_got=0)
+            rc_r, rn, _ = await asyncio.to_thread(
+                _stream_unpack_tar, f"proton:{folder}/recent.tar", dest,
+                lambda b: it.update(res_bundle_got=min(recent_sz, b)),
+                lambda n: it.update(res_have=n),
+                True, True, 1200,
+            )
+            if rc_r == 0:
+                RESULTS_BUNDLE["recent"] = rn
+                CLOUD_META["recent_have"] = rn
+        else:
+            # first boot before recent.tar exists: pull only the newest <=40 recent pictures (capped at 150 MB), skipping 28 GB of history
+            cutoff = time.time() - rdays * 86400.0
+            cap_b = min(rmb, 150) * (1 << 20)
+            picks: list[tuple[float, int, str]] = []
+            for rel, meta in CLOUD_INDEX.items():
+                if meta.get("kind") != "image": continue
+                if float(meta.get("mtime") or 0) >= cutoff and not os.path.isfile(os.path.join(dest, rel)):
+                    picks.append((-float(meta.get("mtime") or 0), int(meta.get("size") or 0), rel))
+            picks.sort()
+            want_rels: list[str] = []
+            used_b = 0
+            for _, sz, rel in picks[:40]:
+                if used_b > 0 and used_b + sz > cap_b: break
+                want_rels.append(rel); used_b += sz
+            if want_rels:
+                it.update(res_bundle="recent", res_bundle_size=used_b, res_bundle_got=0)
+                lst = os.path.join(WORK, f".recent-{uuid.uuid4().hex[:8]}.txt")
+                os.makedirs(WORK, exist_ok=True)
+                try:
+                    with open(lst, "w") as fh: fh.write("\n".join(want_rels))
+                    fast = ["--drive-pacer-min-sleep", "10ms", "--drive-pacer-burst", "200"] if it.get("res_own") else []
+                    await _rclone("copy", f"proton:{folder}/results", dest, "--files-from-raw", lst,
+                                  "--ignore-existing", "--transfers", "16", "--checkers", "16", "--retries", "2", *fast, timeout=600)
+                finally:
+                    try: os.remove(lst)
+                    except OSError: pass
+
+    st = await asyncio.to_thread(_cloud_stats)
+    it.update(res_bundle="", res_bundle_got=0, res_bundle_size=0, results="done",
+              res_total=st["indexed"], res_have=st["local"], res_cloud=st["cloud_only"],
+              res_saved_bytes=st["cloud_bytes"], res_thumbs=st["thumbs_cached"])
+    _CAT["at"] = 0.0
+    print(f"lazy catalog ready: {st['indexed']} indexed ({st['local']} local, {st['cloud_only']} on-demand, {st['thumbs_cached']} thumbs, saved {st['cloud_bytes'] // (1<<20)} MB disk)", flush=True)
+    # first-time bootstrap: upload results_index.json immediately in the background so next boot starts in <1 s
+    if not has_idx and CLOUD_INDEX:
+        async def _push_first_index():
+            try:
+                await _rclone("copyto", CLOUD_INDEX_FILE, f"proton:{folder}/results_index.json", "--retries", "2", timeout=180)
+                if thumbs_sz == 0 and st["local"] > 0:
+                    await _update_results_bundle(folder, force=False)
+            except Exception:
+                pass
+        _spawn(_push_first_index())
+
+
 async def _proton_restore(force: bool = False):
     """a fresh rental (no characters yet) brings back your newest export from Proton Drive by itself — characters, chats,
-    presets, settings — then your results in the background. PROTON_RESTORE=0 turns it off. Shown on the startup screen and
-    in the Studio like an import."""
+    presets, settings — then restores the Catalog in seconds via Lazy Mode (tiny index + WebP thumbs + recent stream,
+    full-res files fetched transparently on demand). PROTON_RESTORE=0 turns it off; PROTON_LAZY=0 pulls all files upfront."""
     try:
         if not _proton_on() or os.environ.get("PROTON_RESTORE", "1") == "0": return
         try: have = json.load(open(CHAR_FILE))
@@ -4350,6 +5247,7 @@ async def _proton_restore(force: bool = False):
         cloud_t = _export_time(newest)
         if have and not force and cloud_t <= last_change() + 1:
             # this machine already has the newest work: say so (the card stops looking) — Import brings in a .zip anyway
+            _cloud_load_index()
             it.update(state="none", name=newest["Name"], error="This rental already has your newest backup"); return
         it.update(name=newest["Name"], size=int(newest.get("Size") or 0), state="fetching", at=time.time())
         job = asyncio.create_task(_rclone("copyto", f"proton:{newest['Where']}/{newest['Name']}", it["path"], "--retries", "3", timeout=3600))
@@ -4367,11 +5265,13 @@ async def _proton_restore(force: bool = False):
         if it["state"] == "done":
             # what's here now is that copy: same change time, and nothing to upload until you change something
             set_last_change(max(cloud_t, 0) or time.time()); PROTON["sent_change"] = last_change()
-        if it["state"] == "done":  # the result files follow in the background (they sync to Proton on their own)
-            it["results"] = "copying"
+        if it["state"] == "done":
             dest = os.path.join(OUTPUT, "studio")
-            # how many there are (shown as "N of M"), then the copy: newest first, 16 at a time (it was 4, in no order —
-            # a thousand pictures took ages and the Catalog filled in at random)
+            if _cloud_lazy_on():
+                await _proton_restore_lazy(folder, dest, it)
+                return
+            # legacy full-restore opt-out (PROTON_LAZY=0): stream-unpack results.tar directly (zero double disk) + delta sync
+            it["results"] = "copying"; it["res_mode"] = "full"
             rc0, sz = await _rclone("size", f"proton:{folder}/results", "--json", "--fast-list", timeout=600)
             try: it["res_total"] = int(json.loads(sz[sz.index("{"): sz.rindex("}") + 1]).get("count") or 0)
             except ValueError: it["res_total"] = 0
@@ -4383,8 +5283,6 @@ async def _proton_restore(force: bool = False):
             ticker = asyncio.get_running_loop().create_task(tick())
             it["res_start"] = await asyncio.to_thread(count); it["res_at"] = time.time()
             it["res_own"] = bool(DRIVE_HOW.get("own")) if _gdrive_token() else None
-            # fast path: pull proton:<folder>/results.tar in ONE request and unpack it, then let rclone copy only the
-            # handful of newer loose files added since the bundle was made
             bundle_n = 0
             if os.environ.get("PROTON_BUNDLE", "1") != "0":
                 rc_b, ls_b = await _rclone("lsjson", f"proton:{folder}", "--files-only", "--include", "results.tar", timeout=60)
@@ -4392,36 +5290,26 @@ async def _proton_restore(force: bool = False):
                 except ValueError: bfiles = []
                 bsize = int((bfiles[0].get("Size") or 0)) if bfiles else 0
                 os.makedirs(dest, exist_ok=True)
-                if bsize > 0 and shutil.disk_usage(IMPORT_DIR).free > bsize + 2_000_000_000:
-                    tmp_tar = os.path.join(IMPORT_DIR, f"results-{iid}.tar")
+                if bsize > 0 and shutil.disk_usage(dest).free > bsize + 2_000_000_000:
                     try:
                         it.update(res_bundle="downloading", res_bundle_size=bsize, res_bundle_got=0)
-                        bjob = asyncio.create_task(_rclone("copyto", f"proton:{folder}/results.tar", tmp_tar,
-                                                           "--multi-thread-streams", "4", "--retries", "3", timeout=3600))
-                        while not bjob.done():
-                            await asyncio.sleep(1.0)
-                            bsizes = [os.path.getsize(f) for f in _glob.glob(tmp_tar + "*") if os.path.isfile(f)]
-                            if bsizes: it["res_bundle_got"] = max(bsizes)
-                        rc_dl, _ = bjob.result()
-                        if rc_dl == 0 and os.path.isfile(tmp_tar):
-                            it.update(res_bundle="unpacking", res_bundle_got=bsize)
-                            bundle_n = await asyncio.to_thread(_unpack_results_tar, tmp_tar, dest, lambda n: it.update(res_have=min(it.get("res_total") or 10**9, n)))
+                        rc_dl, bundle_n, _ = await asyncio.to_thread(
+                            _stream_unpack_tar, f"proton:{folder}/results.tar", dest,
+                            lambda b: it.update(res_bundle_got=min(bsize, b)),
+                            lambda n: it.update(res_have=min(it.get("res_total") or 10**9, n)),
+                            True, True, 3600,
+                        )
+                        if rc_dl == 0 and bundle_n > 0:
                             RESULTS_BUNDLE.update(count=bundle_n, at=time.time())
                     except Exception as e:  # noqa: BLE001
                         print("!! results bundle restore (falling back to per-file copy):", _redact(str(e))[:200], flush=True)
                     finally:
                         it["res_bundle"] = ""
-                        try: os.remove(tmp_tar)
-                        except OSError: pass
                     it["res_have"] = min(it.get("res_total") or 10**9, await asyncio.to_thread(count))
                     it["res_start"] = it["res_have"]; it["res_at"] = time.time()
-            # Google hands out files one request each, so the speed is requests per second, not bandwidth. rclone waits 100 ms
-            # between requests by default; with your own Google client that wait can drop to 10 ms (its quota is yours
-            # alone). rclone's shared client is throttled by Google for everyone, so it keeps the default (faster only
-            # gets "rate limit" errors and retries). Pictures come first (the Catalog needs them), videos after.
             fast = ["--drive-pacer-min-sleep", "10ms", "--drive-pacer-burst", "200"] if it["res_own"] else []
             common = ["--ignore-existing", "--transfers", "48", "--checkers", "48", "--fast-list", "--order-by", "modtime,descending",
-                      "--retries", "3", "--low-level-retries", "20", *fast]
+                      "--retries", "3", "--low-level-retries", "20", *_RCLONE_JUNK_EXCLUDES, *fast]
             pics = [x for e in ("png", "jpg", "jpeg", "webp", "json", "txt") for x in ("--include", f"*.{e}")]
             rc, out = await _rclone("copy", f"proton:{folder}/results", dest, *common, *pics, timeout=4 * 3600)
             rc2, out2 = await _rclone("copy", f"proton:{folder}/results", dest, *common, timeout=4 * 3600)
@@ -4429,7 +5317,6 @@ async def _proton_restore(force: bool = False):
             it["res_have"] = min(it.get("res_total") or 10**9, await asyncio.to_thread(count))
             it["results"] = "done" if rc == 0 or "not found" in out.lower() else "failed"  # no results folder yet is fine
             ticker.cancel()
-            # if there was no bundle on Drive yet (or it was far behind), pack one now so the next rental restores in seconds
             if it["results"] == "done" and (bundle_n == 0 or it["res_have"] - bundle_n >= 50):
                 _spawn(_update_results_bundle(folder, force=False))
     except Exception as e:  # noqa: BLE001
@@ -4869,6 +5756,7 @@ async def packs_text(req):
 async def last_frame(req):
     d = await req.json()
     src = safe_join(folder(d.get("type", "output")), d.get("subfolder", ""), d["filename"])
+    if d.get("type", "output") == "output": await _cloud_ensure_path(src)
     if not os.path.isfile(src): raise web.HTTPNotFound()
     name = unique_input_name(os.path.splitext(os.path.basename(src))[0] + "_last.png")
     dest = os.path.join(INPUT, name)
@@ -4911,6 +5799,7 @@ async def live_anchor(req):
     d = await req.json()
     cid = str(d.get("cid") or ""); folder_ = _live_dir(cid)
     src = _file_of(d["ref"]) if isinstance(d.get("ref"), dict) else safe_join(INPUT, str(d.get("input") or ""))
+    if isinstance(d.get("ref"), dict) and d["ref"].get("type", "output") == "output": await _cloud_ensure_path(src)
     if not os.path.isfile(src): raise web.HTTPNotFound(text="that picture isn't on this rental")
     with Image.open(src) as im: still = _live_fit(im)
     name = f"live_{cid}_anchor_{int(time.time())}.png"
@@ -4981,6 +5870,7 @@ async def live_encode(req):
     cid, key = str(d.get("cid") or ""), str(d.get("key") or "")
     if not LIVE_ID.match(key): raise web.HTTPBadRequest(text="bad clip key")
     src = _file_of(d["src"])
+    if isinstance(d.get("src"), dict) and d["src"].get("type", "output") == "output": await _cloud_ensure_path(src)
     if not os.path.isfile(src): raise web.HTTPNotFound(text="that video isn't on this rental")
     dst = os.path.join(_live_dir(cid), f"{key}.mp4")
     try: info = await asyncio.to_thread(_live_encode, src, dst, d.get("start") or None, d.get("end") or None, f"live_{cid}_{key}_last.png")
@@ -5110,6 +6000,7 @@ async def sheet_split(req):
     f = d.get("from") or {}
     base = {"output": OUTPUT, "input": INPUT, "temp": TEMP}.get(f.get("type", "output"), OUTPUT)
     src = safe_join(base, os.path.join(f.get("subfolder", ""), f.get("filename", "")))
+    if f.get("type", "output") == "output": await _cloud_ensure_path(src)
     if not os.path.isfile(src): raise web.HTTPNotFound(text="sheet not found")
     n = max(2, min(8, int(d.get("n", 4))))
     from PIL import Image
@@ -5603,6 +6494,7 @@ async def trainset_zip(req):
     tmp = tempfile.NamedTemporaryFile(prefix="h3-trainset-", suffix=".zip", dir=WORK, delete=False)
     tmp.close()
     n = 0
+    await _cloud_ensure_many([_file_of(x["file"]) for x in items if isinstance(x.get("file"), dict) and x["file"].get("type", "output") == "output"])
     with zipfile.ZipFile(tmp.name, "w", zipfile.ZIP_DEFLATED) as z:
         for x in items:
             try: p = _file_of(x["file"])
@@ -5650,6 +6542,8 @@ async def files_zip(req):
         for x in files:
             try: path = _file_of(x)
             except web.HTTPException: continue
+            if x.get("type", "output") == "output" and not os.path.isfile(path):
+                await _cloud_ensure_path(path)
             if not os.path.isfile(path): continue
             base = re.sub(r"[^\w .()-]+", "_", str(x.get("as") or os.path.basename(path))).strip() or os.path.basename(path)
             name, ext = os.path.splitext(base)
@@ -5739,6 +6633,13 @@ async def _train(job: dict, d: dict):
         work = os.path.join(TRAIN_DIR, job["id"]); img_dir = os.path.join(work, "images"); cache = os.path.join(work, "cache"); out = os.path.join(work, "out")
         for x in (img_dir, cache, out): os.makedirs(x, exist_ok=True)
         n = 0
+        train_paths = []
+        for it in d.get("items") or []:
+            try:
+                if isinstance(it.get("file"), dict) and it["file"].get("type", "output") == "output":
+                    train_paths.append(_file_of(it["file"]))
+            except Exception: continue  # noqa: BLE001
+        await _cloud_ensure_many(train_paths)
         for it in d.get("items") or []:
             try: src = _file_of(it["file"])
             except Exception: continue  # noqa: BLE001
@@ -6195,9 +7096,7 @@ def _restoring() -> bool:
 
 
 async def results_missing(req):
-    """POST {files: [{subfolder, filename}]} → which of these result files aren't on this rental. A fresh rental's results
-    list comes from your newest export, which can still name pictures you deleted after making it — those files are gone
-    from your drive too, so they'd show as empty black cards. {restoring: true} = files may still be on their way."""
+    """POST {files: [{subfolder, filename}]} → which of these result files aren't on this rental (and aren't in the lazy cloud index)."""
     d = await req.json()
     missing = []
     for f in (d.get("files") or [])[:5000]:
@@ -6206,21 +7105,21 @@ async def results_missing(req):
         if not fn or "/" in fn: continue
         try: p = safe_join(OUTPUT, sub, fn) if sub else safe_join(OUTPUT, fn)
         except web.HTTPException: continue
-        if not os.path.exists(p): missing.append({"subfolder": sub, "filename": fn})
+        if not os.path.exists(p) and not _cloud_has_path(p): missing.append({"subfolder": sub, "filename": fn})
     return web.json_response({"missing": missing, "restoring": _restoring()})
 
 
 async def import_status(req):
     it = IMPORTS.get(req.match_info["id"])
     if not it: raise web.HTTPNotFound()
-    return web.json_response({**{k: it.get(k) for k in ("state", "size", "got", "done", "total", "result", "error", "name", "source", "results")}, "cloud": _cloud()})
+    return web.json_response({**{k: it.get(k) for k in ("state", "size", "got", "done", "total", "result", "error", "name", "source", "results", "res_mode", "res_cloud", "res_saved_bytes", "res_thumbs")}, "cloud": _cloud()})
 
 
 async def import_latest(req):
     """the import running (or just finished) on this rental — the startup screen and the Studio both show it"""
     if not IMPORTS: return web.json_response(None)
     iid, it = max(IMPORTS.items(), key=lambda kv: kv[1]["at"])
-    return web.json_response({"id": iid, **{k: it.get(k) for k in ("state", "size", "got", "done", "total", "result", "error", "name", "source", "results", "res_total", "res_have", "res_start", "res_at", "res_own", "res_bundle", "res_bundle_got", "res_bundle_size")}, "cloud": _cloud()})
+    return web.json_response({"id": iid, **{k: it.get(k) for k in ("state", "size", "got", "done", "total", "result", "error", "name", "source", "results", "res_mode", "res_total", "res_have", "res_cloud", "res_saved_bytes", "res_thumbs", "res_start", "res_at", "res_own", "res_bundle", "res_bundle_got", "res_bundle_size")}, "cloud": _cloud()})
 
 
 # ------------------------------------------------------------------ download switches ("later" / "Download now")
@@ -7126,6 +8025,30 @@ async def _site_push(job: dict, d: dict):
         sets = [x for x in (site.get("sets") or []) if isinstance(x, dict) and x.get("items") and (not d.get("sets") or x.get("set_key") in d["sets"])]
         if sets_only and not sets:
             raise RuntimeError("No photo sets to send for this character.")
+        # Lazy Catalog: pre-fetch any referenced output/studio files not yet materialized on local disk (8 in parallel)
+        prefetch_refs = []
+        if not sets_only:
+            for rk in ("avatarFile", "coverFile", "bannerFile", "mainFrom", "loopFile"):
+                if isinstance(site.get(rk), dict): prefetch_refs.append(site[rk])
+            if isinstance(c.get("cover"), dict): prefetch_refs.append(c["cover"])
+            for g in (site.get("galleryFiles") or []):
+                if isinstance(g, dict): prefetch_refs.append(g)
+            for vref in views.values():
+                if isinstance(vref, dict): prefetch_refs.append(vref)
+        for st_ in sets:
+            for it_ref in st_["items"]:
+                if isinstance(it_ref, dict): prefetch_refs.append(it_ref)
+        prefetch_paths = []
+        for r_ in prefetch_refs:
+            if r_.get("type", "output") == "output" and r_.get("filename"):
+                try:
+                    rp = _file_of(r_)
+                    if not os.path.isfile(rp) and _cloud_has_path(rp): prefetch_paths.append(rp)
+                except web.HTTPException:
+                    pass
+        if prefetch_paths:
+            job["step"] = f"fetching {len(set(prefetch_paths))} files from drive"
+            await _cloud_ensure_many(prefetch_paths)
         files = []  # (role, path)
         def own_path(ref):
             if not (isinstance(ref, dict) and ref.get("filename")): return None
@@ -7414,20 +8337,42 @@ def _catalog_scan() -> list:
     if time.time() - _CAT["at"] < 8: return _CAT["items"]
     root = os.path.join(OUTPUT, "studio")
     items = []
+    seen_rel: set[str] = set()
     for dirpath, dirs, files in os.walk(root):
         rel = os.path.relpath(dirpath, OUTPUT).replace(os.sep, "/")
-        if _CAT_SKIP.search(rel): continue
+        if _CAT_SKIP.search(rel):
+            dirs[:] = []
+            continue
         for fn in files:
             ext = os.path.splitext(fn)[1].lower()
             kind = "image" if ext in (".png", ".jpg", ".jpeg", ".webp") else "video" if ext in (".mp4", ".webm", ".mov") else None
-            if not kind or _WORK_FILE.match(fn): continue
-            try: st = os.stat(os.path.join(dirpath, fn))
+            if not kind or _WORK_FILE.match(fn) or fn.endswith((".h3part", ".tmp", ".part")) or ".h3fetch" in fn: continue
+            full = os.path.join(dirpath, fn)
+            try: st = os.stat(full)
             except OSError: continue
+            rel_s = os.path.relpath(full, root).replace(os.sep, "/")
+            seen_rel.add(rel_s)
             parts = rel.split("/")
             # studio/<project>/<tab>/… — files from before projects had folders are studio/<tab>/…
             old_style = len(parts) > 1 and parts[1] in _TABS
             items.append({"filename": fn, "subfolder": rel, "type": "output", "kind": kind, "size": st.st_size, "mtime": st.st_mtime,
+                          "local": True,
                           "folder": "" if old_style else parts[1] if len(parts) > 1 else "", "tab": parts[1] if old_style else parts[2] if len(parts) > 2 else ""})
+    # Merge cloud-only items from Lazy Catalog index so full history is immediately browsable & searchable
+    for rel_s, meta in _cloud_load_index().items():
+        if rel_s in seen_rel or rel_s in CLOUD_DELETED or _is_result_junk(rel_s): continue
+        sub_part, fn = (rel_s.rsplit("/", 1) if "/" in rel_s else ("", rel_s))
+        rel = f"studio/{sub_part}" if sub_part else "studio"
+        if _CAT_SKIP.search(rel) or _WORK_FILE.match(fn): continue
+        ext = os.path.splitext(fn)[1].lower()
+        kind = meta.get("kind") or ("image" if ext in (".png", ".jpg", ".jpeg", ".webp") else "video" if ext in (".mp4", ".webm", ".mov") else None)
+        if not kind: continue
+        parts = rel.split("/")
+        old_style = len(parts) > 1 and parts[1] in _TABS
+        items.append({"filename": fn, "subfolder": rel, "type": "output", "kind": kind,
+                      "size": int(meta.get("size") or 0), "mtime": float(meta.get("mtime") or 0),
+                      "local": False,
+                      "folder": "" if old_style else parts[1] if len(parts) > 1 else "", "tab": parts[1] if old_style else parts[2] if len(parts) > 2 else ""})
     items.sort(key=lambda x: -x["mtime"])
     _CAT.update(at=time.time(), items=items)
     return items
@@ -7503,7 +8448,10 @@ async def catalog(req):
         sel = [it for it, h in ((it, hay(it)) for it in sel) if all(w in h for w in words)]
     off, lim = max(0, int(req.query.get("offset", 0) or 0)), min(500, max(1, int(req.query.get("limit", 120) or 120)))
     page = [{**it, **({"meta": meta[k]} if (k := f"{it['subfolder']}/{it['filename']}") in meta else {})} for it in sel[off:off + lim]]
-    return web.json_response({"items": page, "total": len(sel), "folders": sorted(({"name": k, "count": v, "thumb": thumbs.get(k)} for k, v in counts.items() if k != "Testing"), key=lambda x: -x["count"])})
+    local_n = sum(1 for it in items if it.get("local", True))
+    cloud_n = len(items) - local_n
+    return web.json_response({"items": page, "total": len(sel), "local_count": local_n, "cloud_count": cloud_n,
+                              "folders": sorted(({"name": k, "count": v, "thumb": thumbs.get(k)} for k, v in counts.items() if k != "Testing"), key=lambda x: -x["count"])})
 
 
 async def catalog_project(req):
@@ -7856,14 +8804,41 @@ def _make_thumb(src: str, dst: str, w: int) -> bool:
 
 
 async def thumb(req):
-    """/studio-api/thumb?filename&subfolder&type&w=384 — a small preview of a picture (or a video's frame)"""
+    """/studio-api/thumb?filename&subfolder&type&w=384 — a small preview of a picture (or a video's frame).
+    In Lazy Mode, serves pre-restored cloud WebP previews or Google Drive's ~25 KB thumbnailLink without pulling full files."""
     global _THUMB_GATE
     q = req.query
     try: w = int(q.get("w", 384))
     except ValueError: w = 384
     w = min(THUMB_SIZES, key=lambda x: abs(x - w))
-    p = safe_join(folder(q.get("type", "output")), q.get("subfolder", "") or "", q.get("filename", ""))
-    if not os.path.isfile(p): raise web.HTTPNotFound()
+    ftype = q.get("type", "output")
+    p = safe_join(folder(ftype), q.get("subfolder", "") or "", q.get("filename", ""))
+    if not os.path.isfile(p):
+        if ftype == "output":
+            rel, ent = _cloud_entry_for_path(p)
+            if rel:
+                ct = _cloud_thumb_path(rel)
+                if ct and os.path.isfile(ct):
+                    return web.FileResponse(ct, headers={"Cache-Control": "public, max-age=31536000, immutable", "Content-Type": "image/webp"})
+                if ent is not None:
+                    # Try Google Drive's built-in ~25 KB thumbnail first (works for both images AND videos!)
+                    fid = str(ent.get("id") or "")
+                    if fid:
+                        got_t = await _cloud_fetch_drive_thumb(rel, fid)
+                        if got_t and os.path.isfile(got_t):
+                            return web.FileResponse(got_t, headers={"Cache-Control": "public, max-age=31536000, immutable", "Content-Type": "image/webp"})
+                    # Fallback for images (non-Google remote or missing Drive thumb): materialize the single image on demand
+                    if ent.get("kind") == "image" and int(ent.get("size") or 0) <= 45 * (1 << 20):
+                        if not await _cloud_ensure_path(p):
+                            raise web.HTTPNotFound()
+                    else:
+                        raise web.HTTPNotFound()
+                else:
+                    raise web.HTTPNotFound()
+            else:
+                raise web.HTTPNotFound()
+        else:
+            raise web.HTTPNotFound()
     st = os.stat(p)
     key = hashlib.sha1(f"{p}|{st.st_mtime_ns}|{st.st_size}|{w}".encode()).hexdigest()
     dst = os.path.join(THUMB_DIR, key[:2], key + ".webp")
@@ -7874,6 +8849,15 @@ async def thumb(req):
             if not os.path.isfile(dst):
                 try: ok = await asyncio.to_thread(_make_thumb, p, dst, w)
                 except Exception as e: print("thumb:", type(e).__name__, str(e)[:120], flush=True)  # noqa: BLE001
+            if ok and w == 384 and ftype == "output":
+                rel_c = _cloud_rel_from_path(p)
+                ct = _cloud_thumb_path(rel_c) if rel_c else None
+                if ct and not os.path.isfile(ct):
+                    try:
+                        os.makedirs(os.path.dirname(ct), exist_ok=True)
+                        shutil.copy2(dst, ct)
+                    except OSError:
+                        pass
             if not ok and not os.path.isfile(dst):
                 # couldn't make one (an odd format): the file itself, or nothing for a video
                 if re.search(r"\.(mp4|webm|mov|mkv)$", p, re.I): raise web.HTTPNotFound()
@@ -7881,14 +8865,45 @@ async def thumb(req):
     return web.FileResponse(dst, headers={"Cache-Control": "public, max-age=31536000, immutable", "Content-Type": "image/webp"})
 
 
+async def studio_view(req):
+    """GET/HEAD /studio-api/view?filename&subfolder&type — serves output/studio files directly from disk, or transparently
+    fetches them on-demand from Drive in Lazy Mode (~0.3-1 s) and caches locally. HEAD never downloads from Drive."""
+    import mimetypes
+    q = req.query
+    ftype = q.get("type", "output")
+    try:
+        p = safe_join(folder(ftype), q.get("subfolder", "") or "", q.get("filename", ""))
+    except web.HTTPException:
+        raise web.HTTPNotFound()
+    if req.method == "HEAD":
+        ctype = mimetypes.guess_type(p)[0] or "application/octet-stream"
+        if os.path.isfile(p):
+            return web.Response(status=200, headers={"Content-Type": ctype, "Content-Length": str(os.path.getsize(p)), "Accept-Ranges": "bytes", "Cache-Control": "public, max-age=86400"})
+        if ftype == "output":
+            _, ent = _cloud_entry_for_path(p)
+            if ent is not None:
+                return web.Response(status=200, headers={"Content-Type": ctype, "Content-Length": str(int(ent.get("size") or 0)), "Accept-Ranges": "bytes", "X-H3-Source": "cloud"})
+        raise web.HTTPNotFound()
+    if not os.path.isfile(p) and ftype == "output":
+        await _cloud_ensure_path(p)
+    if os.path.isfile(p):
+        return web.FileResponse(p, headers={"Cache-Control": "public, max-age=86400"})
+    if LOCAL:
+        return await comfy_proxy(req)
+    raise web.HTTPNotFound()
+
+
 async def local_view(req):
     """pictures and videos straight from the folders (faster than going through ComfyUI, and ComfyUI Desktop may not serve
     every folder the Studio uses); anything not found here still goes to ComfyUI"""
     q = req.query
+    ftype = q.get("type", "output")
     try:
-        p = safe_join(folder(q.get("type", "output")), q.get("subfolder", "") or "", q.get("filename", ""))
+        p = safe_join(folder(ftype), q.get("subfolder", "") or "", q.get("filename", ""))
     except web.HTTPException:
         p = ""
+    if p and not os.path.isfile(p) and ftype == "output" and req.method == "GET":
+        await _cloud_ensure_path(p)
     if p and os.path.isfile(p):
         return web.FileResponse(p, headers={"Cache-Control": "public, max-age=86400"})
     return await comfy_proxy(req)
@@ -8789,6 +9804,7 @@ async def _wave_run_task(run: dict):
                 entry.update(status="running", step="cutouts", done_shots=0)
                 dna = _wave_classify_dna(c, bool(opts.get("use_body_dna", True)), tier_ov)
                 try:
+                    await _cloud_ensure_ref(ref)
                     base_inp = await asyncio.to_thread(_wave_to_input_local, ref)
                     cut_inp, nude_inp, cut_out_ref, nude_out_ref = await _wave_build_cutouts(session, gpu_sem, run, base_inp, slug, dna, env, opts, needs_nude)
                     entry["cutout_clothed"] = cut_out_ref
@@ -8833,6 +9849,9 @@ async def _wave_run_task(run: dict):
                                         raise
                                     except Exception:  # noqa: BLE001
                                         locked = img_ref
+                                    if locked is not img_ref and img_ref.get("subfolder") == "studio/_work":
+                                        try: os.remove(safe_join(OUTPUT, img_ref["subfolder"], img_ref["filename"]))
+                                        except (OSError, web.HTTPException): pass
                                 else:
                                     locked = img_ref
                         clean_ref = {"filename": locked["filename"], "subfolder": locked.get("subfolder", ""), "type": locked.get("type", "output")}
@@ -9128,7 +10147,7 @@ def main():
         web.post("/studio-api/finish", finish), web.get("/studio-api/finish/{id}", finish_status),
         web.get("/studio-api/cost", cost),
         web.post("/studio-api/hf/request-key", hf_key_request), web.get("/studio-api/hf/request-key", hf_key_request),
-        web.post("/studio-api/output/delete", delete_output), web.post("/studio-api/keep", keep), web.get("/studio-api/kept/{path:.+}", get_kept), web.get("/studio-api/thumb", thumb), web.delete("/studio-api/kept/{path:.+}", del_kept),
+        web.post("/studio-api/output/delete", delete_output), web.post("/studio-api/keep", keep), web.get("/studio-api/kept/{path:.+}", get_kept), web.get("/studio-api/thumb", thumb), web.get("/studio-api/view", studio_view), web.head("/studio-api/view", studio_view), web.delete("/studio-api/kept/{path:.+}", del_kept),
         web.get("/studio-api/https", https_link),
         web.get("/studio-api/loras", list_loras), web.post("/studio-api/loras/fetch-missing", fetch_missing_loras), web.post("/studio-api/loras/add", add_lora),
         web.get("/studio-api/loras/job/{id}", lora_job_status), web.post("/studio-api/loras/forget", forget_lora), web.get("/studio-api/loras/failed", forget_failed), web.get("/studio-api/library/unused", library_unused), web.post("/studio-api/loras/failed", forget_failed),

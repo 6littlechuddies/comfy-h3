@@ -67,10 +67,17 @@ function DriveKeys({ open: start, onDone }: { open?: boolean; onDone: () => void
 export const openStorage = () => useStorage.setState({ open: true });
 
 interface Drive { name?: string; folder?: string; total?: number; used?: number; trashed?: number; free?: number; studio_bytes?: number; studio_files?: number;
+  legacy_bundle_bytes?: number; thumbs_bundle_bytes?: number; recent_bundle_bytes?: number;
   exports?: { name: string; size: number; when: string }[]; error?: string }
+interface LazyInfo {
+  mode: "lazy" | "full"; indexed: number; local: number; local_bytes: number; cloud_only: number; cloud_bytes: number;
+  thumbs_cached: number; legacy_bundle_bytes: number; fetched_count: number; fetched_bytes: number;
+  recent_days: number; recent_mb: number; downloading_all: boolean;
+}
 interface Info {
   disk: { total: number; used: number; free: number }; models: number; results: number; results_files: number; inputs: number;
   projects: { name: string; bytes: number; count: number }[]; drive: Drive | null; drive_checked: number;
+  lazy?: LazyInfo;
 }
 interface CatItem extends FileRef { kind: "image" | "video"; mtime: number; size: number; folder: string }
 
@@ -184,6 +191,76 @@ function StoragePanel() {
                     </ul>
                   )}
                 </>)}
+            </section>
+          )}
+
+          {info?.lazy && dr && !dr.error && (
+            <section className="card rounded-xl border border-line p-5 lg:col-span-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-[15px] font-semibold">Fast Lazy Catalog</h3>
+                <span className="rounded-full border border-good/40 bg-good/15 px-2 py-0.5 text-[11px] font-semibold text-good">
+                  {info.lazy.mode === "lazy" ? "On-demand active" : "Full local restore"}
+                </span>
+                {info.lazy.cloud_bytes > 0 && (
+                  <span className="text-[12px] text-muted">· {fmtBytes(info.lazy.cloud_bytes)} skipped at boot (fetched on click)</span>
+                )}
+              </div>
+              <p className="mt-1 text-[12.5px] text-muted">
+                Boots from a tiny catalog index + WebP preview thumbnails + last {info.lazy.recent_days}d pictures (≤{info.lazy.recent_mb} MB) instead of downloading every old file upfront. Clicking, editing, downloading, or pushing any older result pulls just that file in ~0.3–1 s.
+              </p>
+              <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                <div className="rounded-lg border border-line2 bg-black/20 px-3 py-2">
+                  <div className="text-[11px] text-dim">Catalog indexed</div>
+                  <div className="text-[15px] font-semibold tabular-nums text-ink">{info.lazy.indexed.toLocaleString()}</div>
+                </div>
+                <div className="rounded-lg border border-line2 bg-black/20 px-3 py-2">
+                  <div className="text-[11px] text-dim">Local on rental</div>
+                  <div className="text-[15px] font-semibold tabular-nums text-ink">{info.lazy.local.toLocaleString()} <span className="text-[11.5px] font-normal text-muted">({fmtBytes(info.lazy.local_bytes)})</span></div>
+                </div>
+                <div className="rounded-lg border border-line2 bg-black/20 px-3 py-2">
+                  <div className="text-[11px] text-dim">On-demand in cloud</div>
+                  <div className="text-[15px] font-semibold tabular-nums text-accent">{info.lazy.cloud_only.toLocaleString()} <span className="text-[11.5px] font-normal text-muted">({fmtBytes(info.lazy.cloud_bytes)})</span></div>
+                </div>
+                <div className="rounded-lg border border-line2 bg-black/20 px-3 py-2">
+                  <div className="text-[11px] text-dim">Cached thumbs / fetched</div>
+                  <div className="text-[15px] font-semibold tabular-nums text-ink">{info.lazy.thumbs_cached.toLocaleString()} <span className="text-[11.5px] font-normal text-muted">/ {info.lazy.fetched_count} pulled</span></div>
+                </div>
+              </div>
+              <div className="mt-4 flex flex-wrap gap-2">
+                <button disabled={!!busy} onClick={() => act("rebuild-thumbs", { do: "rebuild-thumbs" })}
+                  className="press btn-raised h-8 rounded-lg px-3 text-[12.5px] text-ink disabled:opacity-40">
+                  {busy === "rebuild-thumbs" ? "Syncing…" : "Rebuild thumbs & index"}
+                </button>
+                {(info.lazy.legacy_bundle_bytes > 0 || (dr.legacy_bundle_bytes ?? 0) > 0) && (
+                  <button disabled={!!busy} onClick={async () => {
+                    const sz = info.lazy!.legacy_bundle_bytes || dr.legacy_bundle_bytes || 0;
+                    if (await askConfirm(`Delete old results.tar (${fmtBytes(sz)}) from your drive?`,
+                      "Your individual photos and videos stay safe in H3 Studio/results — only the giant monolithic results.tar archive is removed, freeing space immediately.", "Delete results.tar", true))
+                      act("purge-legacy-bundle", { do: "purge-legacy-bundle" });
+                  }}
+                    className="press h-8 rounded-lg border border-good/50 bg-good/10 px-3 text-[12.5px] font-medium text-good hover:bg-good/20 disabled:opacity-40">
+                    {busy === "purge-legacy-bundle" ? "Deleting…" : `Delete old results.tar · ${fmtBytes(info.lazy.legacy_bundle_bytes || dr.legacy_bundle_bytes)}`}
+                  </button>
+                )}
+                <button disabled={!!busy} onClick={async () => {
+                  if (await askConfirm("Clean scratch folders (_work / _tmp / Testing) from your drive?",
+                    "Removes old Pass-1 drafts, cutouts, masks, and test files from H3 Studio/results so they stop wasting drive space. Real photos and videos are never touched.", "Clean scratch", true))
+                    act("purge-drive-work", { do: "purge-drive-work" });
+                }}
+                  className="press btn-raised h-8 rounded-lg px-3 text-[12.5px] text-ink disabled:opacity-40">
+                  {busy === "purge-drive-work" ? "Cleaning…" : "Clean _work junk on drive"}
+                </button>
+                {info.lazy.cloud_only > 0 && (
+                  <button disabled={!!busy || info.lazy.downloading_all} onClick={async () => {
+                    if (await askConfirm(`Download all ${info.lazy!.cloud_only.toLocaleString()} cloud files (${fmtBytes(info.lazy!.cloud_bytes)}) onto this rental?`,
+                      "Usually you don't need this — clicking any file already fetches it automatically in under a second. Only run this if you want every full-res file on local disk.", "Download all", false))
+                      act("download-all", { do: "download-all" });
+                  }}
+                    className="press btn-raised ml-auto h-8 rounded-lg px-3 text-[12.5px] text-muted hover:text-ink disabled:opacity-40">
+                    {info.lazy.downloading_all ? "Downloading all…" : "Download all locally"}
+                  </button>
+                )}
+              </div>
             </section>
           )}
 
