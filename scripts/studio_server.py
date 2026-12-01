@@ -5438,7 +5438,7 @@ async def save_end(req):
         d = await req.json() if req.can_read_body else {}
         _spawn(_save_and_end(bool(d.get("end"))))
         return web.json_response({"ok": True})
-    return web.json_response({**END, "sync": {k: PROTON.get(k) for k in ("state", "error", "running", "last_ok")}})
+    return web.json_response({**END, "can_end": bool(os.environ.get("CONTAINER_ID")), "sync": {k: PROTON.get(k) for k in ("state", "error", "running", "last_ok")}})
 
 
 async def proton_status(req):

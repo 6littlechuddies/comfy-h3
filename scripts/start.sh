@@ -219,10 +219,10 @@ if (( CARDS > 1 )); then
   BACKENDS=""
   for i in $(seq 0 $((CARDS - 1))); do
     # shellcheck disable=SC2086
-    CUDA_VISIBLE_DEVICES=$i python main.py --listen 127.0.0.1 --port $((18200 + i)) $COMFY_ARGS >"/var/log/comfyui$([[ $i -gt 0 ]] && echo "-$i").log" 2>&1 &
+    CUDA_VISIBLE_DEVICES=$i python main.py --listen 127.0.0.1 --port $((18200 + i)) --temp-directory "/tmp/comfy_temp_$i" $COMFY_ARGS >"/var/log/comfyui$([[ $i -gt 0 ]] && echo "-$i").log" 2>&1 &
     [[ $i -eq 0 ]] && COMFY_PID=$!
     BACKENDS+="http://127.0.0.1:$((18200 + i)),"
-    sleep 3   # a moment apart: each one tidies ComfyUI's shared temp folder when it starts
+    sleep 0.4
   done
   export COMFY_BACKENDS="${BACKENDS%,}" RAY_BACKEND=""
   if [[ -d "$COMFY_DIR/custom_nodes/raylight" && "${RAYLIGHT:-1}" != "0" ]]; then
