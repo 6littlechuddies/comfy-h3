@@ -6976,9 +6976,17 @@ async def _bg_fetch(job: dict, url: str, release, now: bool = False, sem=None):
 def _wave_civitai_priority_rank(rel: str) -> int:
     """Download active Wave checkpoints & LoRAs first on fresh rentals before older/unused library files."""
     base = os.path.basename(str(rel or "").replace("\\", "/")).lower()
-    if base in ("fineporn_v_fp8.safetensors", "bss_desirex2_int8_convrot.safetensors"):
+    if base in (
+        "fineporn_v_fp8.safetensors",
+        "bss_desirex2_int8_convrot.safetensors",
+        "hoseki_lustrousmix_animabasev1_v1.safetensors",
+        "janima29b_v1.1_bf16.safetensors",
+        "unholydesiremixdarkserenity_v3_anima.safetensors",
+        "unholydesiremixsinister_v90.safetensors",
+        "slivani-2.0-1280px.safetensors",
+    ):
         return 0
-    if base in {os.path.basename(v).lower() for v in _WAVE_LORAS.values()}:
+    if base in {os.path.basename(v).lower() for v in _WAVE_LORAS.values()} or base in _WAVE_ANIME_PRIORITY_LORAS:
         return 1
     return 2
 
@@ -9102,6 +9110,50 @@ _WAVE_LORAS = {
     "emo": "civitai/Emotions_V1.safetensors",
 }
 
+# Anime Wave Engine (Anima 2B + NoobAI/Illustrious + 1.5x neural anime hi-res fix)
+_WAVE_ANIMA_BASE_UNET = "anima-base-v1.0.safetensors"
+_WAVE_ANIMA_HOSEKI_UNET = "civitai/Hoseki_LustrousMix_animaBaseV1_v1.safetensors"
+_WAVE_ANIMA_JANIMA_UNET = "civitai/JANIMA29b_V1.1_bf16.safetensors"
+_WAVE_ANIMA_UNHOLY_UNET = "civitai/UnholyDesireMixDarkSerenity_V3_Anima.safetensors"
+_WAVE_ANIMA_CLIP = "qwen_3_06b_base.safetensors"
+_WAVE_ANIMA_VAE = "qwen_image_vae.safetensors"
+_WAVE_NOOB_CKPT = "NoobAI-XL-v1.1.safetensors"
+_WAVE_NOOB_UNHOLY_CKPT = "civitai/unholyDesireMixSinister_v90.safetensors"
+_WAVE_IPADAPTER_SDXL = "ip-adapter-plus_sdxl_vit-h.safetensors"
+_WAVE_CLIP_VISION_H = "CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors"
+_WAVE_ANIME_UPSCALERS = (
+    "4x-AnimeSharp.pth",
+    "RealESRGAN_x4plus_anime_6B.pth",
+    "4x_IllustrationJaNai_V1_DAT2_190k.pth",
+)
+_WAVE_ANIME_PRIORITY_LORAS = {
+    "anima-highres-aesthetic-boost.safetensors",
+    "anima-base-1-masterpiece-v51.safetensors",
+    "anima_context_detailer_base10.safetensors",
+    "rendering_detailer_base10-000400.safetensors",
+    "s1_dramatic_lighting_anima_v1.safetensors",
+    "hips-slider-anima.safetensors",
+    "ass-slider-anima5.safetensors",
+    "breasts_size_slideranima6.safetensors",
+    "waist-slider-anima4.safetensors",
+    "thigh-anima-protect-x1.5.safetensors",
+    "goosing.safetensors",
+    "nyanyastylev1.5.safetensors",
+    "niji_semi_realism_v5.safetensors",
+    "ningenmame_v2.safetensors",
+    "f1f_v1_epoch30.safetensors",
+    "tanjiu_v1.safetensors",
+    "olgadiscordia-anima-nvwls-v1.safetensors",
+}
+_WAVE_BOGUS_TRIGGERS = {
+    "", "none", "n/a", "na", "needed", "required", "no trigger", "no triggers",
+    "not needed", "not required", "optional", "masterpiece", "best quality", "very aesthetic",
+}
+_WAVE_KREA_LORA_EXCLUDE_RE = re.compile(
+    r"krea2|krea[-_]|pawg|snofs|realcum|fineporn|desirex|lookdaal|thelook|emotions_v1|hotshot|realisticsnapshot|inline-skin|cowgirl_position_krea2|wetness_krea2|nsfw_helper_slider_loraholic",
+    re.I,
+)
+
 _WAVE_MINOR_RE = re.compile(
     r"\b(?:underage|preteen|pre-teen|child|children|toddler|infant|baby|loli|lolita|shota|kid|kids|"
     r"schoolgirl|schoolboy|high\s*school(?:er)?|middle\s*school|elementary\s*school|junior\s*high|"
@@ -9322,6 +9374,208 @@ def _wave_extract_motifs(c: dict, nm: str) -> dict[str, str]:
     }
 
 
+_WAVE_ANIME_MOTIFS: dict[str, dict[str, str]] = {
+    # 12 Pure-Anime OCs + anime-styled roster characters (Danbooru Layer 1/2/3 DNA)
+    "bellatrix": {
+        "anime_dna": "rainbow hair, multicolored hair, twintails, pigtails, blunt bangs, bright blue eyes, slim, fair skin, medium breasts",
+        "keep_always": "red clown nose, black choker",
+        "outfit_full": "rainbow chevron swimsuit, black fishnet halter top, black choker",
+        "costume_kink": "rainbow swimsuit, leotard aside, black fishnet halter top, breasts out, open clothes",
+        "lingerie_tags": "black fishnet lingerie, rainbow trim lace bra, black panties, thighhighs, garter straps",
+        "room_tags": "colorful cluttered bedroom, string lights, messy bed, warm indoor lighting",
+    },
+    "mei": {
+        "anime_dna": "bright red hair, shoulder-length hair, twin hair buns, side bangs, warm brown eyes, thick eyelashes, voluptuous, curvy, large breasts, fair skin",
+        "keep_always": "round wire-rimmed glasses, red tassel hair ornaments",
+        "outfit_full": "black qipao bodysuit, gold trim, floral print, sleeveless",
+        "costume_kink": "black qipao bodysuit, gold trim, open clothes, clothes pull, breasts out, leotard aside",
+        "lingerie_tags": "black and gold silk lace bra, matching panties, black thighhighs, garter belt",
+        "room_tags": "warm sunlit apartment bedroom, red lanterns, dark wood furniture, messy bedsheets",
+    },
+    "jodie": {
+        "anime_dna": "long light brown hair, bangs, orange eyes, curvy, hourglass figure, large breasts, wide hips, fair skin",
+        "keep_always": "rabbit ears, rabbit tail, glasses",
+        "outfit_full": "white collared button-up shirt, black suspender skirt, thighhighs",
+        "costume_kink": "white collared shirt, open shirt, breasts out, black suspender skirt, skirt lift, thighhighs",
+        "lingerie_tags": "white lace bra, black lace panties, black thighhighs, garter straps",
+        "room_tags": "cozy lived-in bedroom, messy bedsheets, warm afternoon window light",
+    },
+    "ravenna": {
+        "anime_dna": "dark-skinned female, very long black hair, flowing hair, hair over one eye, amber eyes, curvy, large breasts, toned waist",
+        "keep_always": "pointy ears, gold earrings, silver crown, pubic tattoo, belly tattoo",
+        "outfit_full": "purple ribbed corset bustier, bare shoulders, purple detached sleeves, purple thighhigh boots, black thong",
+        "costume_kink": "purple corset bustier, open clothes, breasts out, purple thighhigh boots, panties aside",
+        "lingerie_tags": "deep purple lace bra, black highleg thong, purple thighhighs, garter straps",
+        "room_tags": "gothic stone bedroom chamber, velvet curtains, candlelight, dark sheets, moody lighting",
+    },
+    "lilith": {
+        "anime_dna": "black shoulder-length hair, bangs, tied back, glowing orange-red eyes, slim, athletic, toned abs, medium breasts",
+        "keep_always": "large red horns, pointy ears, wire-rimmed glasses",
+        "outfit_full": "black latex crop top, black latex miniskirt, black thighhighs",
+        "costume_kink": "black latex crop top, shirt lift, breasts out, black latex miniskirt, skirt lift, black thighhighs",
+        "lingerie_tags": "black strappy latex lingerie, lace bralette, black thong, black thighhighs",
+        "room_tags": "moody modern loft bedroom, dark rumpled sheets, warm bedside lamp glow",
+    },
+    "vespera": {
+        "anime_dna": "long dark purple hair, white hair tips, multicolored hair, bangs, purple eyes, slim, large breasts, fair skin",
+        "keep_always": "pointy elf ears, gold necklace, white hair ribbon",
+        "outfit_full": "white strapless top, black latex corset, high-slit skirt, lace garter belt, black thighhighs",
+        "costume_kink": "black latex corset, strapless top pulled down, breasts out, high-slit skirt, skirt lift, garter belt, thighhighs",
+        "lingerie_tags": "black and plum gothic lace corset lingerie, garter belt, sheer black thighhighs",
+        "room_tags": "gothic antique manor bedroom, heavy velvet drapes, warm lamp light, rumpled dark sheets",
+    },
+    "katya": {
+        "anime_dna": "long wavy dark brown hair, bangs, purple eyes, curvy, large breasts, soft skin",
+        "keep_always": "cat ears headband, black lace choker",
+        "outfit_full": "black and white maid outfit, maid apron, frills, black thighhighs",
+        "costume_kink": "maid outfit, maid apron, open clothes, breasts out, skirt lift, panties aside, black thighhighs",
+        "lingerie_tags": "black and white frilly lace bra, matching panties, white thighhighs, garter straps",
+        "room_tags": "cozy warm bedroom, soft sunlit window, pastel pillows, messy bedsheets",
+    },
+    "lena": {
+        "anime_dna": "short brown hair, bob cut, bangs, brown eyes, curvy, hourglass figure, toned abs",
+        "keep_always": "wire-rimmed glasses, arm wing tattoos, hip tattoo",
+        "outfit_full": "tight grey t-shirt, casual shorts",
+        "costume_kink": "tight grey t-shirt, shirt lift, breasts out, black thong, panties aside",
+        "lingerie_tags": "charcoal grey cotton bralette, black thong, thighhighs",
+        "room_tags": "sunlit apartment bedroom, sketchbook desk, warm afternoon window light, messy bed",
+    },
+    "sakura": {
+        "anime_dna": "short brown hair, bob cut, large blue eyes, curvy, large breasts, wide hips, fair skin",
+        "keep_always": "pink hairclips",
+        "outfit_full": "white nurse uniform, red trim, white thighhighs, garter straps",
+        "costume_kink": "white nurse uniform, red trim, open clothes, bra lift, breasts out, skirt lift, white thighhighs, garter straps",
+        "lingerie_tags": "white lace bra, white lace panties, white thighhighs, garter belt",
+        "room_tags": "clean bright bedroom, soft warm window light, rumpled white sheets",
+    },
+    "charlotte": {
+        "anime_dna": "shoulder-length wavy light brown hair, bangs, low ponytail, large brown eyes, long eyelashes, slender, glossy skin",
+        "keep_always": "soft blush",
+        "outfit_full": "white lace-trimmed camisole, beige off-shoulder cardigan, pink shorts",
+        "costume_kink": "white lace camisole, shirt lift, breasts out, beige cardigan off-shoulder, pink shorts unbuttoned",
+        "lingerie_tags": "delicate ivory white lace bralette, pale pink panties, sheer white thighhighs",
+        "room_tags": "cozy sunlit apartment bedroom, bookshelves, warm morning daylight, rumpled sheets",
+    },
+    "makia": {
+        "anime_dna": "reddish-brown hair, shoulder-length hair, bangs, side braid, yellow ringed eyes, curvy, hourglass figure, large breasts",
+        "keep_always": "yellow ringed eyes, black necktie",
+        "outfit_full": "white collared button-up shirt, black necktie, high-waisted black leather pants",
+        "costume_kink": "white collared shirt unbuttoned, loose black necktie, breasts out, high-waisted black pants unbuttoned",
+        "lingerie_tags": "wine-red satin and black lace lingerie, black garter belt, sheer black thighhighs",
+        "room_tags": "sleek high-rise penthouse bedroom, city night lights through window, dark rumpled sheets",
+    },
+    "faery": {
+        "anime_dna": "stylish alternative adult woman, expressive eyes, slim curvy figure, tattoos, body piercings",
+        "keep_always": "subtle facial piercings, delicate jewelry",
+        "outfit_full": "casual cropped top, relaxed bottoms, layered jewelry",
+        "costume_kink": "cropped top pulled up, breasts out, bottoms pushed down, unbuttoned clothes",
+        "lingerie_tags": "black strappy lace lingerie, sheer black thighhighs, garter straps",
+        "room_tags": "cozy bohemian apartment bedroom, warm fairy string lights, messy bedsheets, evening glow",
+    },
+    "kafra": {
+        "anime_dna": "long wavy magenta hair, bangs, purple eyes, slender, curvy, fair skin",
+        "keep_always": "black choker, sunglasses on head",
+        "outfit_full": "white coat with black trim, white shirt, black shorts, black thighhighs",
+        "costume_kink": "white coat open, unbuttoned shirt, breasts out, black shorts undone, black thighhighs",
+        "lingerie_tags": "deep plum-violet and black lace lingerie, garter belt, sheer black thighhighs",
+        "room_tags": "luxury candlelit hotel suite bedroom, dark drapes, city rain window, moody warm light",
+    },
+    "ahry": {
+        "anime_dna": "long flowing black hair, golden yellow eyes, curvy, slender, pale skin",
+        "keep_always": "black fox ears, multiple white fox tails, gold choker",
+        "outfit_full": "red and white kimono dress, gold trim, dark blue obi, white thighhighs",
+        "costume_kink": "red and white kimono dress parted open, off shoulder, breasts out, white thighhighs, gold garters",
+        "lingerie_tags": "crimson and gold silk lace lingerie, white thighhighs, garter straps",
+        "room_tags": "warm apartment bedroom, silk fabrics, golden hour window light, rumpled sheets",
+    },
+    "elsie": {
+        "anime_dna": "long wavy blonde hair, blue eyes, curvy, fit, large breasts, wide hips",
+        "keep_always": "soft blush, purple necktie",
+        "outfit_full": "white halter top, purple necktie, purple shorts, white thighhighs",
+        "costume_kink": "white halter top pulled down, loose purple necktie, breasts out, purple shorts undone, white thighhighs",
+        "lingerie_tags": "ivory and lavender lace lingerie, white thighhighs, garter straps",
+        "room_tags": "high stone tower bedroom, pale marble arches, warm torchlight, rumpled sheets",
+    },
+    "amelie": {
+        "anime_dna": "long straight blonde hair, bangs, bright blue eyes, petite, slender, fair skin",
+        "keep_always": "black hairclips, red necktie",
+        "outfit_full": "tan trench coat, white collared shirt, red necktie, brown plaid skirt, brown knee-high socks",
+        "costume_kink": "tan trench coat open, white shirt unbuttoned, loose red necktie, breasts out, plaid skirt lift, thighhighs",
+        "lingerie_tags": "ivory white floral lace bralette, matching panties, sheer thighhighs",
+        "room_tags": "cozy wood-paneled bedroom, warm desk lamp glow, rain on window, messy sheets",
+    },
+}
+
+
+def _wave_extract_anime_dna(c: dict, nm: str, room_prose: str, is_dom: bool) -> dict[str, str]:
+    """Build clean Danbooru Layer 1/2/3 tag blocks for Anima / NoobAI waves (curated 12+ OC map + auto-fallback)."""
+    reg = _WAVE_ANIME_MOTIFS.get(nm, {})
+    custom = c.get("motifs") if isinstance(c.get("motifs"), dict) else {}
+
+    def _clean_tags(*parts: str) -> str:
+        raw = ", ".join(str(p or "").strip() for p in parts if str(p or "").strip())
+        seen: set[str] = set()
+        out: list[str] = []
+        for tok in re.split(r"[,;\n]+", raw):
+            t = re.sub(r"\s+", " ", tok).strip(" .")
+            if not t or _WAVE_MINOR_RE.search(t):
+                continue
+            k = t.lower()
+            if k not in seen:
+                seen.add(k)
+                out.append(t)
+        return ", ".join(out)
+
+    anime_dna = str(custom.get("anime_dna") or reg.get("anime_dna") or "").strip()
+    if not anime_dna:
+        anime_dna = _clean_tags(str(c.get("hair") or ""), str(c.get("eyes") or ""), str(c.get("body") or "")) or "detailed anime woman, expressive eyes, natural adult proportions"
+
+    anime_keep = str(custom.get("anime_keep") or reg.get("keep_always") or "").strip()
+    if not anime_keep:
+        det = str(c.get("details") or "").strip()
+        anime_keep = _clean_tags(det) if det and len(det) <= 120 else ""
+
+    outfit_full = str(custom.get("outfit_full") or reg.get("outfit_full") or "").strip()
+    if not outfit_full:
+        outfit_full = _clean_tags(str(c.get("outfit") or c.get("wears") or "")) or "casual fitted top, stylish skirt"
+
+    anime_costume_kink = str(custom.get("anime_costume_kink") or reg.get("costume_kink") or "").strip()
+    if not anime_costume_kink:
+        anime_costume_kink = f"{outfit_full}, open clothes, shirt lift, breasts out, panties aside"
+
+    lingerie_tags = str(custom.get("lingerie_tags") or reg.get("lingerie_tags") or "").strip()
+    if not lingerie_tags:
+        lingerie_tags = "black lace bra, black lace panties, sheer thighhighs, garter straps, skindentation"
+
+    room_tags = str(custom.get("room_tags") or reg.get("room_tags") or "").strip()
+    if not room_tags:
+        rl = (room_prose or "").lower()
+        if any(w in rl for w in ("stone", "velvet", "castle", "manor", "goth")):
+            room_tags = "gothic bedroom, velvet curtains, dark rumpled bedsheets, warm bedside lamp glow"
+        elif any(w in rl for w in ("shoji", "tatami", "cedar", "dojo")):
+            room_tags = "japanese bedroom, dark wood, warm paper lantern light, messy futon"
+        elif any(w in rl for w in ("loft", "penthouse", "concrete", "city")):
+            room_tags = "modern loft bedroom, night city window, dark bedsheets, warm ambient lighting"
+        else:
+            room_tags = "cozy lived-in bedroom, messy bedsheets, warm natural window light, soft shadows"
+
+    bath_tags = "modern bathroom, tiled wall, warm vanity mirror lighting, steam"
+    anime_attitude = (
+        "smug, dominant, half-closed eyes, looking down at viewer, teasing smirk"
+        if is_dom else "seductive smile, looking at viewer, bedroom eyes, slight blush"
+    )
+    return {
+        "anime_dna": anime_dna,
+        "anime_keep": anime_keep,
+        "outfit_full": outfit_full,
+        "anime_costume_kink": anime_costume_kink,
+        "lingerie_tags": lingerie_tags,
+        "room_tags": room_tags,
+        "bath_tags": bath_tags,
+        "anime_attitude": anime_attitude,
+    }
+
+
 def _wave_classify_dna(c: dict, use_body_dna: bool = True, tier_override: str = "") -> dict:
     s = c.get("site") or {}
     nm = str(s.get("name") or c.get("name") or "").strip().lower()
@@ -9432,6 +9686,7 @@ def _wave_classify_dna(c: dict, use_body_dna: bool = True, tier_override: str = 
         if is_dom else "confident direct sultry eye contact straight into the lens"
     )
     motifs = _wave_extract_motifs(c, nm)
+    anime_dna_block = _wave_extract_anime_dna(c, nm, room, is_dom)
     return {
         "tier": tier, "is_dom": is_dom, "pawg_weight": pawg_w,
         "body_desc": body_desc, "body_desc_front": body_desc_front,
@@ -9441,6 +9696,14 @@ def _wave_classify_dna(c: dict, use_body_dna: bool = True, tier_override: str = 
         "keep_always": motifs["keep_always"],
         "costume_kink": motifs["costume_kink"],
         "recast_ethnicity": motifs["recast_ethnicity"],
+        "anime_dna": anime_dna_block["anime_dna"],
+        "anime_keep": anime_dna_block["anime_keep"],
+        "outfit_full": anime_dna_block["outfit_full"],
+        "anime_costume_kink": anime_dna_block["anime_costume_kink"],
+        "lingerie_tags": anime_dna_block["lingerie_tags"],
+        "room_tags": anime_dna_block["room_tags"],
+        "bath_tags": anime_dna_block["bath_tags"],
+        "anime_attitude": anime_dna_block["anime_attitude"],
         "name": str(s.get("name") or c.get("name") or "her").strip(),
     }
 
@@ -9560,6 +9823,47 @@ _WAVE_POSE_POOLS: dict[str, list[str]] = {
         # Option B (4/4 visually verified zero owl-twist): Strict Side 3/4 Doggy Creampie
         "Strict side three-quarter angle solo bedroom POV from beside the bed in {room}: she is completely naked on all fours in clean side profile facing away along the bed with her bare back deeply arched and bare hands resting on the rumpled sheets, knees apart so her lifted round ass and thick glistening white creampie cum dripping freely out of her wet pussy down her inner thighs are clearly visible, glancing back over her bare shoulder toward the camera with soft heavy-lidded bedroom eyes and slightly parted lips, natural even skin tone.",
     ],
+    # Top-creator Anima / Illustrious Danbooru pose pools (scraped from civitai.red anima anime + Most Collected)
+    "pose_anime_selfie_front": [
+        "selfie, upper body, peace sign, wink, head tilt, playful smile, looking at viewer, dutch angle, warm window light, {room}",
+        "on stomach, lying on bed, elbow rest, chin on hand, legs bent up, looking at viewer, warm smile, close-up, {room}",
+        "sitting on bed, one knee up, leaning back, hand on mattress, playful half-smile, looking at viewer, slightly high angle, {room}",
+        "from above, high angle, looking up at viewer, leaning forward, collarbone, hair behind ear, bright expressive eyes, warm smile, {room}",
+        "lying on side, messy bedsheets, propped on elbow, soft parted lips, bedroom eyes, looking at viewer, sunlit window, {room}",
+        "cross-legged on bed, chin resting in palm, leaning toward camera, cozy smile, looking at viewer, soft morning light, {room}",
+        "kneeling on bed, angled shoulders, looking up at viewer, teasing smile, slightly high angle, warm indoor lighting, {room}",
+        "lying on back on pillows, overhead angle, arm above head, looking up at viewer, soft blush, cute smile, {room}",
+        "selfie, close-up portrait, puckered lips, playful kiss expression, wink, off-center framing, golden hour daylight, {room}",
+        "low angle, cowboy shot, standing relaxed, hand on hip, confident teasing smirk, looking down at viewer, warm lamp glow, {room}",
+    ],
+    "pose_anime_selfie_mirror": [
+        "mirror selfie, holding phone, smartphone, three-quarter view, looking back over shoulder, hip pop, cheeky smirk, cowboy shot, {room}",
+        "bathroom mirror selfie, holding phone, looking at reflection, hand on hip, playful tongue out tease, warm vanity lighting, {bath}",
+        "mirror selfie, holding phone near chin, head tilt, upper body, flirty smile, natural window light, {room}",
+        "full body mirror selfie, holding phone at chest height, weight on one hip, one knee bent inward, shy sultry smile, {room}",
+        "dimly lit mirror selfie, holding phone, night bedroom, warm bedside lamp glow, soft shadows, confident direct gaze, {room}",
+        "sitting on floor, mirror selfie, holding phone, legs folded to side, playful smirk, looking at mirror, casual, {room}",
+        "mirror selfie, leaning slightly forward, holding phone, free hand on waist, head tilt, bright daytime light, {room}",
+        "mirror selfie, side three-quarter profile, glancing back at mirror reflection, warm teasing smile, smartphone, {bath}",
+    ],
+    "pose_anime_lingerie": [
+        "wariza, kneeling on bed, looking at viewer, dutch angle, cowboy shot, skindentation, {lingerie}, bedroom eyes, parted lips, {room}",
+        "on stomach, lying on bed, elbow rest, looking back over shoulder, arched back, ass focus, skindentation, {lingerie}, teasing smile, {room}",
+        "lying on back, legs up, knees apart, thighhighs, garter straps, skindentation, {lingerie}, hand near collarbone, flirty smirk, {room}",
+        "mirror selfie, kneeling on bed, holding phone, three-quarter view, hand on hip, {lingerie}, dim bedroom lighting, seductive gaze, {room}",
+        "from below, low angle, standing beside bed, cowboy shot, hands behind head, arched back, skindentation, {lingerie}, confident smirk, {room}",
+        "kneeling on bed, leaning forward, hands on mattress, arched back, looking up at viewer, biting lower lip, {lingerie}, {room}",
+        "sitting on bed, one knee raised, leaning back on one arm, showing thighs and stockings, skindentation, {lingerie}, playful smile, {room}",
+        "from behind, standing three-quarter rear view, looking back over shoulder, ass focus, narrow waist, {lingerie}, warm bedside lamp, {room}",
+        "overhead angle, lying diagonally on rumpled bedsheets, one knee bent, bedroom eyes, looking up at viewer, {lingerie}, {room}",
+        "sitting on bed edge, from above, high angle, cleavage focus, leaning forward, looking up, teasing smile, {lingerie}, {room}",
+        "lying on side, propped on elbow, one knee bent, thighhighs, skindentation, {lingerie}, parted lips, sultry gaze, {room}",
+        "kneeling on rug beside bed, hips resting on heels, hands on thighs, leaning slightly forward, {lingerie}, warm eye contact, {room}",
+    ],
+    "pose_anime_doggy_creampie": [
+        "doggystyle, all fours, face down ass up, from behind, rear view, arched back, spread knees, ass focus, looking back over shoulder, creampie, cum drip, cum on thighs, flushed cheeks, parted lips, after sex, messy bedsheets, {room}",
+        "from side, side view, all fours, arched back, looking back at viewer, ass focus, creampie, cum drip, cum on thighs, heavy-lidded bedroom eyes, flushed cheeks, parted lips, messy bedsheets, {room}",
+    ],
 }
 
 _WAVE_EXPLICIT_BAN_RE = re.compile(
@@ -9597,7 +9901,8 @@ def _wave_get_pose_pool(pool_key: str) -> list[str]:
 
 def _wave_pose_pool_counts() -> dict[str, int]:
     counts = {k: len(_wave_get_pose_pool(k)) for k in _WAVE_POSE_POOLS}
-    counts["total"] = sum(counts.values())
+    counts["total"] = sum(v for k, v in counts.items() if not k.startswith("pose_anime_"))
+    counts["anime_total"] = sum(v for k, v in counts.items() if k.startswith("pose_anime_"))
     return counts
 
 
@@ -9673,6 +9978,7 @@ def _wave_fill_tokens(
     ftag: str = "",
     used_poses: dict[str, set[int]] | None = None,
     salt: int = 0,
+    anime_mode: bool = False,
 ) -> str:
     char_slug = (slug or str(dna.get("name") or "")).strip().lower()
     raw = str(text or "")
@@ -9684,21 +9990,47 @@ def _wave_fill_tokens(
                 return _wave_pick_pose(pk, char_slug, ftag, used_poses, salt)
             return m.group(0)
         raw = re.sub(r"\{(pose_[a-z_]+)\}", _sub_pose, raw)
-    # Pass 2: expand character DNA tokens
-    rep = {
-        "room": dna["room"],
-        "bath": dna["bath"],
-        "lingerie": dna["lingerie"],
-        "body": dna["body_desc"] if is_rear else dna["body_desc_front"],
-        "body_rear": dna["body_desc"],
-        "body_front": dna["body_desc_front"],
-        "hair": dna["hair"],
-        "attitude": dna["attitude"],
-        "ethnicity": dna.get("ethnicity") or "",
-        "motifs": dna.get("keep_always") or "",
-        "costume_kink": dna.get("costume_kink") or "",
-        "name": dna["name"],
-    }
+    # Pass 2: expand character DNA tokens (Danbooru tag mode for Anime waves; exact existing prose for Krea 2)
+    if anime_mode:
+        rep = {
+            "room": dna.get("room_tags") or dna["room"],
+            "bath": dna.get("bath_tags") or dna["bath"],
+            "lingerie": dna.get("lingerie_tags") or dna["lingerie"],
+            "lingerie_tags": dna.get("lingerie_tags") or dna["lingerie"],
+            "room_tags": dna.get("room_tags") or dna["room"],
+            "bath_tags": dna.get("bath_tags") or dna["bath"],
+            "body": dna["body_desc"] if is_rear else dna["body_desc_front"],
+            "body_rear": dna["body_desc"],
+            "body_front": dna["body_desc_front"],
+            "hair": dna["hair"],
+            "attitude": dna.get("anime_attitude") or dna["attitude"],
+            "ethnicity": dna.get("ethnicity") or "",
+            "motifs": dna.get("anime_keep") or dna.get("keep_always") or "",
+            "costume_kink": dna.get("anime_costume_kink") or dna.get("costume_kink") or "",
+            "anime_dna": dna.get("anime_dna") or "",
+            "outfit_full": dna.get("outfit_full") or "",
+            "name": dna["name"],
+        }
+    else:
+        rep = {
+            "room": dna["room"],
+            "bath": dna["bath"],
+            "lingerie": dna["lingerie"],
+            "lingerie_tags": dna.get("lingerie_tags") or dna["lingerie"],
+            "room_tags": dna.get("room_tags") or dna["room"],
+            "bath_tags": dna.get("bath_tags") or dna["bath"],
+            "body": dna["body_desc"] if is_rear else dna["body_desc_front"],
+            "body_rear": dna["body_desc"],
+            "body_front": dna["body_desc_front"],
+            "hair": dna["hair"],
+            "attitude": dna["attitude"],
+            "ethnicity": dna.get("ethnicity") or "",
+            "motifs": dna.get("keep_always") or "",
+            "costume_kink": dna.get("costume_kink") or "",
+            "anime_dna": dna.get("anime_dna") or "",
+            "outfit_full": dna.get("outfit_full") or "",
+            "name": dna["name"],
+        }
     return _wave_sanitize_lore(re.sub(r"\{([a-z_]+)\}", lambda m: rep.get(m.group(1), m.group(0)), raw))
 
 
@@ -9758,33 +10090,60 @@ def _wave_face_window(b: dict, W: int, H: int, context: float = 2.1) -> dict:
     return {"x": x, "y": y, "width": side, "height": side}
 
 
+def _wave_combo_options(spec) -> list:
+    """Extract option strings from either legacy ComfyUI `[[...]]` or V3 `['COMBO', {'options': [...]}]` input specs."""
+    if not isinstance(spec, list) or not spec:
+        return []
+    if isinstance(spec[0], list):
+        return spec[0]
+    if spec[0] == "COMBO" and len(spec) > 1 and isinstance(spec[1], dict) and isinstance(spec[1].get("options"), list):
+        return spec[1]["options"]
+    return []
+
+
 async def _wave_comfy_info(session: aiohttp.ClientSession) -> dict:
     loras: dict[str, str] = {}
     unets: dict[str, str] = {}
+    checkpoints: dict[str, str] = {}
+    upscalers: dict[str, str] = {}
+    ipadapters: dict[str, str] = {}
+    clip_visions: dict[str, str] = {}
     has_sam3 = False
+    has_fast_attn = False
     has_torch_compile = False
     torch_compile_inputs: dict = {"backend": "inductor"}
-    try:
-        async with session.get(f"{COMFY}/object_info/LoraLoader", timeout=aiohttp.ClientTimeout(total=15)) as r:
-            if r.status == 200:
-                d = await r.json()
-                for x in (d.get("LoraLoader", {}).get("input", {}).get("required", {}).get("lora_name", [[]])[0] or []):
-                    loras[str(x).replace("\\", "/").lower()] = str(x).replace("\\", "/")
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        async with session.get(f"{COMFY}/object_info/UNETLoader", timeout=aiohttp.ClientTimeout(total=15)) as r:
-            if r.status == 200:
-                d = await r.json()
-                for x in (d.get("UNETLoader", {}).get("input", {}).get("required", {}).get("unet_name", [[]])[0] or []):
-                    unets[str(x).replace("\\", "/").lower()] = str(x).replace("\\", "/")
-    except Exception:  # noqa: BLE001
-        pass
+
+    async def _fetch_list(node: str, field: str, dst: dict[str, str]):
+        try:
+            async with session.get(f"{COMFY}/object_info/{node}", timeout=aiohttp.ClientTimeout(total=12)) as r:
+                if r.status == 200:
+                    d = await r.json()
+                    raw = d.get(node, {}).get("input", {}).get("required", {}).get(field)
+                    for x in _wave_combo_options(raw):
+                        dst[str(x).replace("\\", "/").lower()] = str(x).replace("\\", "/")
+        except Exception:  # noqa: BLE001
+            pass
+
+    await asyncio.gather(
+        _fetch_list("LoraLoader", "lora_name", loras),
+        _fetch_list("UNETLoader", "unet_name", unets),
+        _fetch_list("CheckpointLoaderSimple", "ckpt_name", checkpoints),
+        _fetch_list("UpscaleModelLoader", "model_name", upscalers),
+        _fetch_list("IPAdapterModelLoader", "ipadapter_file", ipadapters),
+        _fetch_list("CLIPVisionLoader", "clip_name", clip_visions),
+    )
     try:
         async with session.get(f"{COMFY}/object_info/SAM3_Detect", timeout=aiohttp.ClientTimeout(total=10)) as r:
             if r.status == 200:
                 d = await r.json()
                 has_sam3 = "SAM3_Detect" in (d or {})
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        async with session.get(f"{COMFY}/object_info/ModelAttentionBackend", timeout=aiohttp.ClientTimeout(total=10)) as r:
+            if r.status == 200:
+                d = await r.json()
+                has_fast_attn = "ModelAttentionBackend" in (d or {})
     except Exception:  # noqa: BLE001
         pass
     try:
@@ -9799,11 +10158,11 @@ async def _wave_comfy_info(session: aiohttp.ClientSession) -> dict:
                     for k, v in req.items():
                         if k == "model":
                             continue
-                        if isinstance(v, list) and v:
-                            if isinstance(v[0], list) and v[0]:
-                                defaults[k] = "inductor" if "inductor" in v[0] else v[0][0]
-                            elif len(v) > 1 and isinstance(v[1], dict) and "default" in v[1]:
-                                defaults[k] = v[1]["default"]
+                        opts_v = _wave_combo_options(v)
+                        if opts_v:
+                            defaults[k] = "inductor" if "inductor" in opts_v else opts_v[0]
+                        elif isinstance(v, list) and len(v) > 1 and isinstance(v[1], dict) and "default" in v[1]:
+                            defaults[k] = v[1]["default"]
                     if defaults:
                         torch_compile_inputs = defaults
     except Exception:  # noqa: BLE001
@@ -9811,7 +10170,12 @@ async def _wave_comfy_info(session: aiohttp.ClientSession) -> dict:
     return {
         "loras": loras,
         "unets": unets,
+        "checkpoints": checkpoints,
+        "upscalers": upscalers,
+        "ipadapters": ipadapters,
+        "clip_visions": clip_visions,
         "has_sam3": has_sam3,
+        "has_fast_attn": has_fast_attn,
         "has_torch_compile": has_torch_compile,
         "torch_compile_inputs": torch_compile_inputs,
     }
@@ -9919,6 +10283,10 @@ def _wave_maybe_compile(g: dict, model_ref: list, nid: str, env: dict, use_compi
 
 def _wave_is_compile_error(msg: str) -> bool:
     return bool(re.search(r"torchcompile|inductor|triton|dynamo|compile|fake tensor|plain tuple|castbiasweights|symbolic", msg or "", re.I))
+
+
+def _wave_is_attn_error(msg: str) -> bool:
+    return bool(re.search(r"modelattentionbackend|kitchen|sage|flash_attn|attention_backend|scaled_dot_product|head_dim", msg or "", re.I))
 
 
 async def _wave_queue_and_wait(
@@ -10486,8 +10854,450 @@ def _wave_build_shot_graph(
     return g
 
 
+# ------------------------------------------------------------------ Anime Wave Engine (Anima 2B + NoobAI/Illustrious)
+def _wave_resolve_engine(run: dict, opts: dict, chars_meta: list[dict] | None = None) -> str:
+    """Resolve effective Wave engine: 'krea2' (default) | 'anima' | 'noob'."""
+    req_eng = str(opts.get("engine") or "auto").strip().lower()
+    if req_eng in ("krea2", "anima", "noob"):
+        return req_eng
+    wid = str(run.get("wave_id") or "").lower()
+    if wid.startswith("anime_"):
+        return "anima"
+    if any(str(s.get("recipe") or "").lower().startswith("anime_") for s in (run.get("shots") or [])):
+        return "anima"
+    if chars_meta and all(str(c.get("style") or "").lower() == "anime" for c in chars_meta if isinstance(c, dict)):
+        return "anima"
+    return "krea2"
+
+
+def _wave_resolve_anime_checkpoint(engine: str, opts: dict, env: dict) -> str:
+    """Pick best installed checkpoint/UNET for Anima or NoobAI/Illustrious."""
+    pref = str(opts.get("anime_checkpoint") or "auto").strip()
+    low_pref = pref.lower()
+    if engine == "noob":
+        ckpts = env.get("checkpoints") or {}
+        if pref and low_pref != "auto":
+            if low_pref == "unholy":
+                hit = _wave_resolve_asset(_WAVE_NOOB_UNHOLY_CKPT, ckpts)
+                if hit:
+                    return hit
+            elif low_pref in ("noob", "noobai"):
+                hit = _wave_resolve_asset(_WAVE_NOOB_CKPT, ckpts)
+                if hit:
+                    return hit
+            hit = _wave_resolve_asset(pref, ckpts)
+            if hit:
+                return hit
+        for cand in (_WAVE_NOOB_UNHOLY_CKPT, _WAVE_NOOB_CKPT):
+            hit = _wave_resolve_asset(cand, ckpts)
+            if hit:
+                return hit
+        for k, v in ckpts.items():
+            if any(w in k for w in ("noob", "illustrious", "unholy", "wai")):
+                return v
+        return _WAVE_NOOB_CKPT
+
+    # engine == "anima"
+    unets = env.get("unets") or {}
+    alias_map = {
+        "hoseki": _WAVE_ANIMA_HOSEKI_UNET,
+        "janima": _WAVE_ANIMA_JANIMA_UNET,
+        "unholy": _WAVE_ANIMA_UNHOLY_UNET,
+        "base": _WAVE_ANIMA_BASE_UNET,
+    }
+    if pref and low_pref != "auto":
+        target = alias_map.get(low_pref, pref)
+        hit = _wave_resolve_asset(target, unets)
+        if hit:
+            return hit
+        for k, v in unets.items():
+            if low_pref in k:
+                return v
+    for cand in (_WAVE_ANIMA_HOSEKI_UNET, _WAVE_ANIMA_JANIMA_UNET, _WAVE_ANIMA_UNHOLY_UNET, _WAVE_ANIMA_BASE_UNET):
+        hit = _wave_resolve_asset(cand, unets)
+        if hit:
+            return hit
+    for k, v in unets.items():
+        if "anima" in k or "hoseki" in k or "janima" in k:
+            return v
+    return _WAVE_ANIMA_BASE_UNET
+
+
+def _wave_resolve_anime_upscaler(env: dict) -> str | None:
+    ups = env.get("upscalers") or {}
+    for cand in _WAVE_ANIME_UPSCALERS:
+        hit = _wave_resolve_asset(cand, ups)
+        if hit:
+            return hit
+    for k, v in ups.items():
+        if any(w in k for w in ("animesharp", "anime_6b", "anime6b", "illustrationjanai", "janai")):
+            return v
+    return None
+
+
+def _wave_char_anime_loras(c: dict, engine: str, env: dict, opts: dict) -> tuple[list[tuple[str, float]], list[str]]:
+    """Resolve character's installed anime LoRAs & clean trigger words (skipping Krea/cross-arch & bogus 'needed'/'required' triggers)."""
+    if opts.get("anime_use_char_loras", True) is False:
+        return [], []
+    installed = env.get("loras") or {}
+    loras_out: list[tuple[str, float]] = []
+    triggers: list[str] = []
+    seen_files: set[str] = set()
+    seen_trigs: set[str] = set()
+    for item in (c.get("loras") or []):
+        if not isinstance(item, dict) or item.get("off"):
+            continue
+        raw_name = str(item.get("name") or "").strip()
+        try:
+            strength = float(item.get("strength", 0.0))
+        except (TypeError, ValueError):
+            continue
+        if not raw_name or abs(strength) < 0.01:
+            continue
+        low = raw_name.lower()
+        if _WAVE_KREA_LORA_EXCLUDE_RE.search(low):
+            continue
+        if engine == "noob" and (
+            os.path.basename(low) in _WAVE_ANIME_PRIORITY_LORAS
+            or any(w in low for w in ("anima", "base10", "rendering_detailer", "pov_slider", "goosing", "nyanyastyle", "niji_semi_realism", "ningenmame", "f1f_v1", "tanjiu", "olgadiscordia-anima"))
+        ):
+            continue
+        if engine == "anima" and any(w in low for w in ("_il.", "-il-", "_il_", "illustrious", "noobai", "pony", "sdxl")):
+            continue
+        hit = _wave_resolve_asset(raw_name, installed)
+        if not hit or hit in seen_files:
+            continue
+        seen_files.add(hit)
+        # Keep individual strength within safe bounds so stacked character sliders never fry lineart
+        loras_out.append((hit, round(max(-2.0, min(1.8, strength)), 3)))
+        if not item.get("noAuto") and item.get("trigger"):
+            first_tok = next((x.strip() for x in re.split(r"[,\n]+", str(item["trigger"])) if x.strip()), "")
+            ft_low = first_tok.lower().strip(" .")
+            if first_tok and ft_low not in _WAVE_BOGUS_TRIGGERS and len(first_tok) <= 40 and ft_low not in seen_trigs:
+                seen_trigs.add(ft_low)
+                triggers.append(first_tok)
+    return loras_out, triggers
+
+
+def _wave_anime_negative(shot: dict) -> str:
+    """Rating-aware & pose-aware Danbooru negative prompt (blocks censorship, minors, SFW nipple slips, and rear owl-twists)."""
+    base = (
+        "worst quality, low quality, normal quality, score_1, score_2, score_3, jpeg artifacts, blurry, "
+        "bad anatomy, bad hands, extra digits, fewer digits, missing fingers, extra limbs, fused fingers, "
+        "deformed face, deformed eyes, watermark, signature, artist name, text, "
+        "censored, mosaic censoring, bar censor, sepia, 3d, photorealistic, "
+        "loli, child, teen, underage, school uniform, chibi"
+    )
+    mode = str(shot.get("mode") or "nude").lower()
+    rating = str(shot.get("rating") or shot.get("setRating") or "explicit").lower()
+    ftag = str(shot.get("ftag") or "").lower()
+    tags = {str(t).strip().lower() for t in (shot.get("tags") or [])}
+    is_rear = bool(shot.get("isRear"))
+    extra: list[str] = []
+    if rating == "sfw" or mode in ("sfw_keep", "sfw_swap"):
+        extra.append("nude, naked, nipples, areola, pussy, explicit, nsfw, topless, see-through, sex, cum")
+    if is_rear or "doggy" in ftag or "doggy" in tags:
+        extra.append("breasts facing camera, front view torso, front view chest, twisted torso")
+    return ", ".join([base, *extra])
+
+
+def _wave_anime_positive(
+    shot: dict,
+    resolved_prompt: str,
+    dna: dict,
+    char_triggers: list[str],
+    global_prefix: str = "",
+    global_suffix: str = "",
+) -> str:
+    """Assemble clean top-creator Danbooru positive tags (rating-locked, adult-locked, deduplicated)."""
+    mode = str(shot.get("mode") or "nude").lower()
+    rating = str(shot.get("rating") or shot.get("setRating") or "explicit").lower()
+    body = resolved_prompt.strip()
+    body_low = body.lower()
+
+    if rating == "sfw" or mode in ("sfw_keep", "sfw_swap"):
+        rating_tags = "safe"
+    elif rating == "suggestive" or mode == "lingerie":
+        rating_tags = "questionable"
+    else:
+        rating_tags = "explicit, uncensored, no mosaic"
+
+    has_partner = bool(re.search(r"\b(?:1boy|2boys|hetero|dark-skinned male|fair-skinned male|headless male)\b", body_low))
+    subj = "1girl, mature female, adult woman" if has_partner else "1girl, solo, mature female, adult woman"
+    qual = "masterpiece, best quality, very aesthetic, absurdres, highres, newest, score_9, score_8"
+
+    parts: list[str] = []
+    gp = (global_prefix or "").strip()
+    if gp:
+        parts.append(gp)
+    if "masterpiece" not in body_low and "masterpiece" not in gp.lower():
+        parts.append(qual)
+    parts.append(rating_tags)
+    for t in char_triggers:
+        if t.lower() not in body_low:
+            parts.append(t)
+    parts.append(subj)
+    adna = str(dna.get("anime_dna") or "").strip()
+    if adna and adna.lower()[:28] not in body_low:
+        parts.append(adna)
+    akeep = str(dna.get("anime_keep") or "").strip()
+    if akeep and akeep.lower()[:20] not in body_low:
+        parts.append(akeep)
+    if body:
+        parts.append(body)
+    gs = (global_suffix or "").strip()
+    if gs:
+        parts.append(gs)
+    # Collapse duplicate commas / whitespace cleanly
+    joined = ", ".join(p.strip(" ,") for p in parts if p and p.strip(" ,"))
+    return re.sub(r",\s*,+", ", ", joined).strip(" ,")
+
+
+def _wave_anime_sampler_cfg(engine: str, ckpt_name: str, opts: dict) -> tuple[int, float, str, str]:
+    steps_ov = int(opts.get("anime_steps") or 0)
+    if steps_ov > 0:
+        steps = max(12, min(40, steps_ov))
+    elif engine == "anima":
+        steps = 20 if "hoseki" in ckpt_name.lower() else 22
+    else:
+        steps = 24
+    cfg_ov = float(opts.get("anime_cfg") or 0.0)
+    cfg = max(2.0, min(8.0, cfg_ov)) if cfg_ov > 0 else (4.0 if engine == "anima" else 4.5)
+    # Live RTX 5090 visual QA: Anima 2B is Cosmos Flow-Matching -> er_sde/simple is razor-sharp & 8.6s/shot;
+    # karras distorts RF sigmas into orange haze. NoobAI-XL is SDXL -> euler_ancestral/karras is native.
+    default_samp = "er_sde" if engine == "anima" else "euler_a"
+    samp_opt = str(opts.get("anime_sampler") or default_samp).strip().lower()
+    if samp_opt in ("er_sde", "ersde"):
+        return steps, cfg, "er_sde", "simple"
+    return steps, cfg, "euler_ancestral", "karras"
+
+
+def _wave_anime_use_fp8(engine: str, ckpt_name: str, opts: dict) -> bool:
+    # Live RTX 5090 visual QA: dynamic fp8_e4m3fn casting fries BF16 Anima 2B UNETs into orange scribble noise.
+    # Default OFF (pure lossless BF16 + Comfy Kitchen INT8 attention = 8.6s/shot with zero quality loss).
+    if engine != "anima" or not opts.get("anime_fp8", False):
+        return False
+    low = ckpt_name.lower()
+    return not any(w in low for w in ("fp8", "int8", "nf4", "gguf", "q4", "q5", "q8"))
+
+
+def _wave_build_anime_shot_graph(
+    engine: str,
+    ckpt_name: str,
+    char_loras: list[tuple[str, float]],
+    positive: str,
+    negative: str,
+    shot: dict,
+    env: dict,
+    opts: dict,
+    seed: int,
+    prefix: str,
+    *,
+    ref_inp: str | None = None,
+    use_compile: bool = False,
+    use_fast_attn: bool = True,
+) -> dict:
+    """Build single-graph 2-pass Anime pipeline: 832x1216 -> 1.5x Neural 4x-AnimeSharp Hi-Res Fix (1248x1824)."""
+    steps, cfg, sampler, scheduler = _wave_anime_sampler_cfg(engine, ckpt_name, opts)
+    g: dict = {}
+
+    if engine == "noob":
+        g["1"] = {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": ckpt_name}}
+        model: list = ["1", 0]
+        clip: list = ["1", 1]
+        vae: list = ["1", 2]
+    else:
+        wdtype = "fp8_e4m3fn" if _wave_anime_use_fp8(engine, ckpt_name, opts) else "default"
+        g["1"] = {"class_type": "UNETLoader", "inputs": {"unet_name": ckpt_name, "weight_dtype": wdtype}}
+        g["2"] = {"class_type": "CLIPLoader", "inputs": {"clip_name": _WAVE_ANIMA_CLIP, "type": "stable_diffusion", "device": "default"}}
+        g["3"] = {"class_type": "VAELoader", "inputs": {"vae_name": _WAVE_ANIMA_VAE}}
+        model = ["1", 0]
+        clip = ["2", 0]
+        vae = ["3", 0]
+
+    nid = 30
+    for ln, ls in char_loras:
+        g[str(nid)] = {"class_type": "LoraLoader", "inputs": {"model": model, "clip": clip, "lora_name": ln, "strength_model": ls, "strength_clip": ls}}
+        model = [str(nid), 0]
+        clip = [str(nid), 1]
+        nid += 1
+
+    # Optional IP-Adapter Plus for NoobAI / Illustrious when front picture & IP-Adapter models are present
+    if engine == "noob" and ref_inp and opts.get("noob_ipadapter", True):
+        ip_file = _wave_resolve_asset(_WAVE_IPADAPTER_SDXL, env.get("ipadapters") or {})
+        cv_file = _wave_resolve_asset(_WAVE_CLIP_VISION_H, env.get("clip_visions") or {})
+        if ip_file and cv_file:
+            mode = str(shot.get("mode") or "nude").lower()
+            ip_w = 0.55 if mode in ("sfw_keep", "cosplay_kink") else 0.42
+            g["60"] = {"class_type": "IPAdapterModelLoader", "inputs": {"ipadapter_file": ip_file}}
+            g["61"] = {"class_type": "CLIPVisionLoader", "inputs": {"clip_name": cv_file}}
+            g["62"] = {"class_type": "LoadImage", "inputs": {"image": ref_inp}}
+            g["63"] = {
+                "class_type": "IPAdapterAdvanced",
+                "inputs": {
+                    "model": model,
+                    "ipadapter": ["60", 0],
+                    "image": ["62", 0],
+                    "clip_vision": ["61", 0],
+                    "weight": ip_w,
+                    "weight_type": "linear",
+                    "combine_embeds": "concat",
+                    "start_at": 0.0,
+                    "end_at": 0.78,
+                    "embeds_scaling": "V only",
+                },
+            }
+            model = ["63", 0]
+
+    if engine == "anima" and use_fast_attn and env.get("has_fast_attn"):
+        g["4"] = {"class_type": "ModelAttentionBackend", "inputs": {"model": model, "attention": "comfy kitchen attention"}}
+        model = ["4", 0]
+
+    model = _wave_maybe_compile(g, model, "70", env, use_compile)
+
+    g.update({
+        "10": {"class_type": "CLIPTextEncode", "inputs": {"text": positive, "clip": clip}},
+        "11": {"class_type": "CLIPTextEncode", "inputs": {"text": negative, "clip": clip}},
+        "12": {"class_type": "EmptyLatentImage", "inputs": {"width": 832, "height": 1216, "batch_size": 1}},
+        "13": {
+            "class_type": "KSampler",
+            "inputs": {
+                "model": model,
+                "seed": seed,
+                "steps": steps,
+                "cfg": cfg,
+                "sampler_name": sampler,
+                "scheduler": scheduler,
+                "positive": ["10", 0],
+                "negative": ["11", 0],
+                "latent_image": ["12", 0],
+                "denoise": 1.0,
+            },
+        },
+        "14": {"class_type": "VAEDecode", "inputs": {"samples": ["13", 0], "vae": vae}},
+    })
+
+    want_hires = bool(opts.get("anime_hires", opts.get("body_polish", True)))
+    if want_hires:
+        upscaler = _wave_resolve_anime_upscaler(env)
+        if upscaler:
+            g["15"] = {"class_type": "UpscaleModelLoader", "inputs": {"model_name": upscaler}}
+            g["16"] = {"class_type": "ImageUpscaleWithModel", "inputs": {"upscale_model": ["15", 0], "image": ["14", 0]}}
+            g["17"] = {"class_type": "ImageScale", "inputs": {"image": ["16", 0], "upscale_method": "lanczos", "width": 1248, "height": 1824, "crop": "disabled"}}
+            hires_den = 0.36
+        else:
+            g["17"] = {"class_type": "ImageScale", "inputs": {"image": ["14", 0], "upscale_method": "lanczos", "width": 1248, "height": 1824, "crop": "disabled"}}
+            hires_den = 0.38
+        g.update({
+            "18": {"class_type": "VAEEncode", "inputs": {"pixels": ["17", 0], "vae": vae}},
+            "19": {
+                "class_type": "KSampler",
+                "inputs": {
+                    "model": model,
+                    "seed": seed + 7,
+                    "steps": 8,
+                    "cfg": cfg,
+                    "sampler_name": sampler,
+                    "scheduler": scheduler,
+                    "positive": ["10", 0],
+                    "negative": ["11", 0],
+                    "latent_image": ["18", 0],
+                    "denoise": hires_den,
+                },
+            },
+            "20": {"class_type": "VAEDecode", "inputs": {"samples": ["19", 0], "vae": vae}},
+            "24": {"class_type": "SaveImage", "inputs": {"images": ["20", 0], "filename_prefix": prefix}},
+        })
+    else:
+        g["24"] = {"class_type": "SaveImage", "inputs": {"images": ["14", 0], "filename_prefix": prefix}}
+    return g
+
+
+def _wave_build_anime_face_graph(
+    img_inp: str,
+    W: int,
+    H: int,
+    box: dict,
+    engine: str,
+    ckpt_name: str,
+    char_loras: list[tuple[str, float]],
+    positive: str,
+    negative: str,
+    env: dict,
+    opts: dict,
+    seed: int,
+    prefix: str,
+    *,
+    use_compile: bool = False,
+    use_fast_attn: bool = True,
+) -> dict:
+    """Conditional Anime FaceDetailer crop pass (768x768, 10 steps, denoise=0.32) — only invoked for distant faces < 180px."""
+    _, cfg, sampler, scheduler = _wave_anime_sampler_cfg(engine, ckpt_name, opts)
+    r = _wave_face_window(box, W, H, 2.2)
+    f = max(8, int(round(min(r["width"], r["height"]) * 0.14)))
+    g: dict = {}
+    if engine == "noob":
+        g["1"] = {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": ckpt_name}}
+        model: list = ["1", 0]
+        clip: list = ["1", 1]
+        vae: list = ["1", 2]
+    else:
+        wdtype = "fp8_e4m3fn" if _wave_anime_use_fp8(engine, ckpt_name, opts) else "default"
+        g["1"] = {"class_type": "UNETLoader", "inputs": {"unet_name": ckpt_name, "weight_dtype": wdtype}}
+        g["2"] = {"class_type": "CLIPLoader", "inputs": {"clip_name": _WAVE_ANIMA_CLIP, "type": "stable_diffusion", "device": "default"}}
+        g["3"] = {"class_type": "VAELoader", "inputs": {"vae_name": _WAVE_ANIMA_VAE}}
+        model = ["1", 0]
+        clip = ["2", 0]
+        vae = ["3", 0]
+
+    nid = 30
+    for ln, ls in char_loras:
+        g[str(nid)] = {"class_type": "LoraLoader", "inputs": {"model": model, "clip": clip, "lora_name": ln, "strength_model": ls, "strength_clip": ls}}
+        model = [str(nid), 0]
+        clip = [str(nid), 1]
+        nid += 1
+
+    if engine == "anima" and use_fast_attn and env.get("has_fast_attn"):
+        g["4"] = {"class_type": "ModelAttentionBackend", "inputs": {"model": model, "attention": "comfy kitchen attention"}}
+        model = ["4", 0]
+
+    model = _wave_maybe_compile(g, model, "70", env, use_compile)
+
+    face_pos = f"close-up portrait, detailed eyes, detailed face, {positive}"
+    g.update({
+        "6": {"class_type": "LoadImage", "inputs": {"image": img_inp}},
+        "8": {"class_type": "ImageCrop", "inputs": {"image": ["6", 0], "width": r["width"], "height": r["height"], "x": r["x"], "y": r["y"]}},
+        "9": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["8", 0], "upscale_method": "lanczos", "megapixels": 0.5625, "resolution_steps": 16}},
+        "10": {"class_type": "VAEEncode", "inputs": {"pixels": ["9", 0], "vae": vae}},
+        "11": {"class_type": "CLIPTextEncode", "inputs": {"text": face_pos, "clip": clip}},
+        "12": {"class_type": "CLIPTextEncode", "inputs": {"text": negative, "clip": clip}},
+        "13": {
+            "class_type": "KSampler",
+            "inputs": {
+                "model": model,
+                "seed": seed + 19,
+                "steps": 10,
+                "cfg": cfg,
+                "sampler_name": sampler,
+                "scheduler": scheduler,
+                "positive": ["11", 0],
+                "negative": ["12", 0],
+                "latent_image": ["10", 0],
+                "denoise": 0.32,
+            },
+        },
+        "14": {"class_type": "VAEDecode", "inputs": {"samples": ["13", 0], "vae": vae}},
+        "15": {"class_type": "ImageScale", "inputs": {"image": ["14", 0], "upscale_method": "lanczos", "width": r["width"], "height": r["height"], "crop": "disabled"}},
+        "16": {"class_type": "SolidMask", "inputs": {"value": 1.0, "width": r["width"], "height": r["height"]}},
+        "17": {"class_type": "FeatherMask", "inputs": {"mask": ["16", 0], "left": f, "top": f, "right": f, "bottom": f}},
+        "18": {"class_type": "ImageCompositeMasked", "inputs": {"destination": ["6", 0], "source": ["15", 0], "x": r["x"], "y": r["y"], "resize_source": False, "mask": ["17", 0]}},
+        "22": {"class_type": "SaveImage", "inputs": {"images": ["18", 0], "filename_prefix": prefix}},
+    })
+    return g
+
+
 async def _wave_sam3_detect_one(
-    session: aiohttp.ClientSession, run: dict, shot_ref: dict, ws: _WaveComfyWS | None = None
+    session: aiohttp.ClientSession, run: dict, shot_ref: dict, ws: _WaveComfyWS | None = None, query: str = "woman face"
 ) -> tuple[str, int, int, list[dict]]:
     img_inp = await asyncio.to_thread(_wave_to_input_local, shot_ref)
     src_path = safe_join(folder(shot_ref.get("type", "output")), shot_ref.get("subfolder", ""), shot_ref["filename"])
@@ -10499,7 +11309,7 @@ async def _wave_sam3_detect_one(
     find_g = {
         "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": _WAVE_SAM3_CKPT}},
         "2": {"class_type": "LoadImage", "inputs": {"image": img_inp}},
-        "3": {"class_type": "CLIPTextEncode", "inputs": {"text": "woman face", "clip": ["1", 1]}},
+        "3": {"class_type": "CLIPTextEncode", "inputs": {"text": query, "clip": ["1", 1]}},
         "4": {"class_type": "SAM3_Detect", "inputs": {"model": ["1", 0], "image": ["2", 0], "conditioning": ["3", 0], "threshold": 0.35, "refine_iterations": 1, "individual_masks": False}},
         "5": {"class_type": "PreviewAny", "inputs": {"source": ["4", 1]}},
     }
@@ -10637,19 +11447,28 @@ async def _wave_run_task(run: dict):
             env = await _wave_comfy_info(session)
             ws = _WaveComfyWS(session, f"wave_{run['id']}")
             ws.start()
+            try:
+                all_chars = {c["id"]: c for c in json.load(open(CHAR_FILE)) if isinstance(c, dict) and c.get("id")}
+            except (OSError, ValueError):
+                all_chars = {}
+
+            selected_meta = [all_chars[e["id"]] for e in run["chars"] if not e.get("is_quick") and e["id"] in all_chars]
+            engine = _wave_resolve_engine(run, opts, selected_meta if selected_meta and len(selected_meta) == len(run["chars"]) else None)
+            run["engine"] = engine
+
             use_sam3 = bool(opts.get("face_lock", True) and env["has_sam3"])
             stage_batch = bool(opts.get("stage_batch", True))
-            compile_state = {"on": bool(opts.get("torch_compile", False) and env.get("has_torch_compile"))}
+            compile_state = {
+                "on": bool(
+                    (opts.get("anime_torch_compile", opts.get("torch_compile", False)) if engine in ("anima", "noob") else opts.get("torch_compile", False))
+                    and env.get("has_torch_compile")
+                )
+            }
+            attn_state = {"on": bool(engine == "anima" and opts.get("anime_fast_attn", True) and env.get("has_fast_attn"))}
             gpus = int(opts.get("gpus") or 0) or _wave_detect_gpus()
             gpus = max(1, min(16, gpus))
             prequeue = max(2, gpus * 2)
             run["gpus"] = gpus
-            run["speed_badges"] = [
-                *([f"Stage-Batched"] if stage_batch else ["Per-Shot"]),
-                "WS Handoff",
-                f"Pre-queue {prequeue}×",
-                *(["torch.compile"] if compile_state["on"] else []),
-            ]
             gpu_sem = asyncio.Semaphore(prequeue)
             ref_mode = str(opts.get("ref_mode") or "auto")
             if ref_mode not in ("auto", "nude", "clothed"):
@@ -10658,16 +11477,44 @@ async def _wave_run_task(run: dict):
             want_neutral = bool(opts.get("neutral_cutout", True))
             reuse_cutouts = bool(opts.get("reuse_cutouts", True))
 
-            _wave_log(
-                run,
-                f"Starting {run['wave_name']} · {len(run['chars'])} target(s) × {len(shots)} shots on {gpus} GPU(s) "
-                f"[{' · '.join(run['speed_badges'])}] (ref_mode={ref_mode}, SAM3={'on' if use_sam3 else 'off'}, nude_cutout={'on' if needs_nude else 'skip'})",
-            )
-
-            try:
-                all_chars = {c["id"]: c for c in json.load(open(CHAR_FILE)) if isinstance(c, dict) and c.get("id")}
-            except (OSError, ValueError):
-                all_chars = {}
+            if engine in ("anima", "noob"):
+                anime_ckpt = _wave_resolve_anime_checkpoint(engine, opts, env)
+                anime_upscaler = _wave_resolve_anime_upscaler(env)
+                want_anime_hires = bool(opts.get("anime_hires", opts.get("body_polish", True)))
+                # Live 5090 QA: 18/18 faces at 1248x1824 measured 195-528px (100% sharp without P3) -> opt-in default False!
+                use_anime_face = bool(opts.get("anime_face_detail", False) and env["has_sam3"])
+                face_min_px = max(64, min(400, int(opts.get("anime_face_min_px") or 180)))
+                short_ckpt = os.path.basename(anime_ckpt).replace(".safetensors", "")
+                run["speed_badges"] = [
+                    "Anima 2B" if engine == "anima" else "NoobAI-XL",
+                    short_ckpt[:24],
+                    "Zero Cutouts",
+                    "VRAM LoRA-Grouped",
+                    *(["BF16 + Kitchen Attn"] if attn_state["on"] else []),
+                    *(["FP8"] if _wave_anime_use_fp8(engine, anime_ckpt, opts) else []),
+                    *(["1.5× AnimeSharp Hi-Res" if anime_upscaler else "1.5× Lanczos Hi-Res"] if want_anime_hires else []),
+                    *(["Face Detail <" + str(face_min_px) + "px"] if use_anime_face else []),
+                    *(["torch.compile"] if compile_state["on"] else []),
+                    "WS Handoff",
+                    f"Pre-queue {prequeue}×",
+                ]
+                _wave_log(
+                    run,
+                    f"Starting ANIME WAVE ({engine}) {run['wave_name']} · {len(run['chars'])} target(s) × {len(shots)} shots on {gpus} GPU(s) "
+                    f"[{' · '.join(run['speed_badges'])}] (ckpt={anime_ckpt}, upscaler={anime_upscaler or 'lanczos'})",
+                )
+            else:
+                run["speed_badges"] = [
+                    *([f"Stage-Batched"] if stage_batch else ["Per-Shot"]),
+                    "WS Handoff",
+                    f"Pre-queue {prequeue}×",
+                    *(["torch.compile"] if compile_state["on"] else []),
+                ]
+                _wave_log(
+                    run,
+                    f"Starting {run['wave_name']} · {len(run['chars'])} target(s) × {len(shots)} shots on {gpus} GPU(s) "
+                    f"[{' · '.join(run['speed_badges'])}] (ref_mode={ref_mode}, SAM3={'on' if use_sam3 else 'off'}, nude_cutout={'on' if needs_nude else 'skip'})",
+                )
 
             async def _queue_with_compile_heal(build_graph_fn, timeout: int):
                 """Run a graph with optional torch.compile; if host Triton/Inductor errors, auto-disable and retry once cleanly."""
@@ -10685,7 +11532,29 @@ async def _wave_run_task(run: dict):
                         return await _wave_queue_and_wait(session, build_graph_fn(False), run, timeout, ws=ws)
                     raise
 
-            def _prep_char_meta(entry: dict) -> tuple[dict | None, dict | None, str, str]:
+            async def _queue_with_anime_heal(build_graph_fn, timeout: int):
+                """Run an Anime graph with auto-healing fallback for both torch.compile and ModelAttentionBackend."""
+                for _attempt in range(3):
+                    used_c = compile_state["on"]
+                    used_a = attn_state["on"]
+                    try:
+                        return await _wave_queue_and_wait(session, build_graph_fn(used_c, used_a), run, timeout, ws=ws)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as e:  # noqa: BLE001
+                        msg = str(e)
+                        if used_c and _wave_is_compile_error(msg):
+                            compile_state["on"] = False
+                            run["speed_badges"] = [b for b in run.get("speed_badges") or [] if b != "torch.compile"]
+                            _wave_log(run, f"Anime torch.compile auto-disabled ({msg[:120]}) — retrying cleanly")
+                            continue
+                        if used_a and _wave_is_attn_error(msg):
+                            attn_state["on"] = False
+                            _wave_log(run, f"Anime fast attention auto-disabled ({msg[:120]}) — retrying cleanly")
+                            continue
+                        raise
+
+            def _prep_char_meta(entry: dict, require_ref: bool = True) -> tuple[dict | None, dict | None, str, str]:
                 cid = entry["id"]
                 disp = entry["name"]
                 if entry.get("is_quick"):
@@ -10696,7 +11565,7 @@ async def _wave_run_task(run: dict):
                         "_is_dom": bool(entry.get("is_dom")),
                         "site": {"name": disp},
                     }
-                    ref = {"filename": img_name, "subfolder": "", "type": "input"}
+                    ref = {"filename": img_name, "subfolder": "", "type": "input"} if img_name else None
                     tier_ov = str(entry.get("body_tier") or "image_faithful")
                     slug_base = re.sub(r"[^a-z0-9]+", "_", disp.lower()).strip("_")[:22] or "upload"
                     h_short = hashlib.sha1(img_name.encode()).hexdigest()[:6]
@@ -10712,12 +11581,12 @@ async def _wave_run_task(run: dict):
                     return None, None, "", ""
                 views = c.get("views") or {}
                 ref = views.get("front") or c.get("cover") or views.get("face")
-                if not isinstance(ref, dict) or not ref.get("filename"):
+                if require_ref and (not isinstance(ref, dict) or not ref.get("filename")):
                     entry.update(status="error", error="No front/cover picture")
                     run["failed_chars"] += 1
                     return None, None, "", ""
                 slug = re.sub(r"[^a-z0-9]+", "_", disp.lower()).strip("_")[:32] or cid
-                return c, ref, "", slug
+                return c, (ref if isinstance(ref, dict) and ref.get("filename") else None), "", slug
 
             push_tasks: list[asyncio.Task] = []
 
@@ -10764,7 +11633,272 @@ async def _wave_run_task(run: dict):
                 else:
                     await _do_push_and_finish()
 
-            if stage_batch:
+            if engine in ("anima", "noob"):
+                # ================================================================
+                # ANIME WAVE ENGINE (Anima 2B / NoobAI-XL) — 5-Layer Efficiency Stack:
+                #   1. Zero Stage 0 Cutouts (0s)
+                #   2. VRAM-Hot Grouping by (checkpoint, lora_signature) across chunks
+                #   3. Single-UNET torch.compile + optional FP8 weights + fast attention
+                #   4. Fused 2-Pass 832x1216 -> 1.5x Neural 4x-AnimeSharp Hi-Res (1248x1824)
+                #   5. Smart Conditional Face Detailer (ONLY distant faces < 180px)
+                # ================================================================
+                chunk_size = _wave_chunk_size(gpus)
+                queue = list(run["chars"])
+                total_chunks = (len(queue) + chunk_size - 1) // chunk_size
+
+                for ci in range(0, len(queue), chunk_size):
+                    await _wave_wait_if_paused(run)
+                    if run.get("cancelled"):
+                        break
+                    chunk_entries = queue[ci : ci + chunk_size]
+                    chunk_idx = ci // chunk_size + 1
+                    chunk_tag = f"Chunk {chunk_idx}/{total_chunks} · " if total_chunks > 1 else ""
+
+                    ctxs: list[dict] = []
+                    for entry in chunk_entries:
+                        if run.get("cancelled"):
+                            entry["status"] = "cancelled"
+                            continue
+                        c, ref, tier_ov, slug = _prep_char_meta(entry, require_ref=False)
+                        if not c:
+                            continue
+                        t0 = time.time()
+                        entry.update(status="running", step="shots", done_shots=0)
+                        dna = _wave_classify_dna(c, bool(opts.get("use_body_dna", True)), tier_ov)
+                        char_loras, char_triggers = _wave_char_anime_loras(c, engine, env, opts)
+                        ref_inp = None
+                        if engine == "noob" and ref and opts.get("noob_ipadapter", True):
+                            try:
+                                await _cloud_ensure_ref(ref)
+                                ref_inp = await asyncio.to_thread(_wave_to_input_local, ref)
+                            except Exception:  # noqa: BLE001
+                                ref_inp = None
+                        ctxs.append({
+                            "entry": entry, "cid": entry["id"], "disp": entry["name"],
+                            "is_quick": bool(entry.get("is_quick")), "slug": slug, "dna": dna,
+                            "char_loras": char_loras, "char_triggers": char_triggers,
+                            "lora_sig": tuple(char_loras), "ref_inp": ref_inp,
+                            "t0": t0, "error": None, "p1_done": 0, "fin_done": 0,
+                            "shot_results": [None] * len(shots),
+                        })
+                        _wave_log(
+                            run,
+                            f"START ANIME {entry['name']} ({engine}, loras={len(char_loras)}, triggers={char_triggers or 'none'}) · {len(shots)} shots",
+                        )
+
+                    if not ctxs:
+                        continue
+
+                    def _fail_anime_ctx(ctx: dict, msg: str):
+                        if ctx["error"] is None:
+                            ctx["error"] = msg
+                            ctx["entry"].update(status="error", step="error", error=msg[:260])
+                            run["failed_chars"] += 1
+                            _wave_log(run, f"FAIL {ctx['disp']}: {msg[:220]}")
+
+                    shot_jobs: list[dict] = []
+                    for ctx in ctxs:
+                        used_poses: dict[str, set[int]] = {}
+                        for idx, sh in enumerate(shots):
+                            ftag = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(sh.get("ftag") or f"shot_{idx + 1}")).strip("_")[:48] or f"shot_{idx + 1}"
+                            is_rear = bool(sh.get("isRear"))
+                            resolved = _wave_fill_tokens(
+                                str(sh.get("prompt") or ""), ctx["dna"], is_rear,
+                                slug=ctx["slug"], ftag=ftag, used_poses=used_poses, anime_mode=True,
+                            )
+                            pos = _wave_anime_positive(sh, resolved, ctx["dna"], ctx["char_triggers"], global_prefix, global_suffix)
+                            neg = _wave_anime_negative(sh)
+                            seed = random.randint(1, 2**31 - 1)
+                            raw_pref = f"studio/_work/wave_anime_raw_{ctx['slug']}_{ftag}"
+                            fin_pref = f"studio/packs/{ctx['slug']}/{ctx['disp']}_{ftag}"
+                            shot_jobs.append({
+                                "ctx": ctx, "idx": idx, "sh": sh, "ftag": ftag,
+                                "resolved": resolved, "positive": pos, "negative": neg,
+                                "seed": seed, "raw_pref": raw_pref, "fin_pref": fin_pref,
+                                "lora_sig": ctx["lora_sig"], "raw_ref": None, "detect": None,
+                            })
+
+                    async def _commit_anime_shot(sj: dict, final_ref: dict):
+                        ctx = sj["ctx"]
+                        clean_ref = {"filename": final_ref["filename"], "subfolder": final_ref.get("subfolder", ""), "type": final_ref.get("type", "output")}
+                        await _wave_tag_catalog("" if ctx["is_quick"] else ctx["cid"], ctx["disp"], clean_ref, f"{run['wave_name']} · {ctx['disp']} · {sj['ftag']}", sj["positive"])
+                        sh = sj["sh"]
+                        item = {
+                            **clean_ref,
+                            "rating": str(sh.get("rating") or sh.get("setRating") or "explicit"),
+                            "tags": [str(t).strip() for t in (sh.get("tags") or []) if str(t).strip()],
+                            **({"shot_role": str(sh["shotRole"])} if sh.get("shotRole") else {}),
+                            **({"studio_slot_id": str(sj["ftag"])} if sj.get("ftag") else {}),
+                        }
+                        ctx["shot_results"][sj["idx"]] = (sh, item)
+                        ctx["fin_done"] += 1
+                        ctx["entry"]["done_shots"] = ctx["fin_done"]
+                        run["done_shots"] += 1
+                        run["recent_outputs"] = (run.get("recent_outputs") or [])[-23:] + [{**clean_ref, "char": ctx["disp"], "ftag": sj["ftag"], "set_key": sh.get("setKey", "")}]
+                        if ctx["fin_done"] == len(shots) and not ctx["error"]:
+                            await _finalize_char(ctx["entry"], ctx["cid"], ctx["disp"], ctx["is_quick"], ctx["t0"], ctx["shot_results"])
+
+                    # Group ALL chunk shots by (anime_ckpt, lora_sig) so shared stacks stay hot in VRAM!
+                    lora_buckets: dict[tuple, list[dict]] = {}
+                    for sj in shot_jobs:
+                        lora_buckets.setdefault(sj["lora_sig"], []).append(sj)
+                    ordered_sigs = sorted(lora_buckets.keys(), key=lambda sig: (-len(lora_buckets[sig]), len(sig), sig))
+                    stage_total_lbl = "3" if use_anime_face else "1"
+                    short_ck = os.path.basename(anime_ckpt).replace(".safetensors", "")
+
+                    run["stage"] = "anime_gen"
+                    done_p1 = [0]
+                    tot_p1 = len(shot_jobs)
+                    run["stage_detail"] = f"{chunk_tag}Stage 1/{stage_total_lbl} · {short_ck} ({len(ordered_sigs)} VRAM stack{'s' if len(ordered_sigs) != 1 else ''}, 0/{tot_p1})"
+
+                    for sig in ordered_sigs:
+                        b_jobs = lora_buckets[sig]
+                        async def _do_anime_p1(sj: dict):
+                            ctx = sj["ctx"]
+                            if ctx["error"]:
+                                return
+                            await _wave_wait_if_paused(run)
+                            try:
+                                async with gpu_sem:
+                                    outs = await _queue_with_anime_heal(
+                                        lambda uc, ua: _wave_build_anime_shot_graph(
+                                            engine, anime_ckpt, ctx["char_loras"], sj["positive"], sj["negative"],
+                                            sj["sh"], env, opts, sj["seed"],
+                                            sj["raw_pref"] if use_anime_face else sj["fin_pref"],
+                                            ref_inp=ctx["ref_inp"], use_compile=uc, use_fast_attn=ua,
+                                        ),
+                                        360,
+                                    )
+                                img_ref = _wave_first_image(outs)
+                                if not img_ref:
+                                    raise RuntimeError(f"{sj['ftag']}: ComfyUI returned no image")
+                                sj["raw_ref"] = img_ref
+                                ctx["p1_done"] += 1
+                                done_p1[0] += 1
+                                run["stage_detail"] = f"{chunk_tag}Stage 1/{stage_total_lbl} · {short_ck} ({done_p1[0]}/{tot_p1})"
+                                if use_anime_face:
+                                    ctx["entry"]["step"] = f"hires ({ctx['p1_done']}/{len(shots)})"
+                                else:
+                                    await _commit_anime_shot(sj, img_ref)
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception as e:  # noqa: BLE001
+                                _fail_anime_ctx(ctx, str(e))
+
+                        await asyncio.gather(*(_do_anime_p1(sj) for sj in b_jobs))
+
+                    if use_anime_face:
+                        det_jobs = [sj for sj in shot_jobs if sj["raw_ref"] and not sj["ctx"]["error"]]
+                        if det_jobs:
+                            run["stage"] = "sam3_detect"
+                            done_2 = [0]
+                            run["stage_detail"] = f"{chunk_tag}Stage 2/3 · Face size scan (0/{len(det_jobs)})"
+                            for ctx in ctxs:
+                                if not ctx["error"]:
+                                    ctx["entry"]["step"] = "face scan"
+
+                            async def _do_anime_det(sj: dict):
+                                ctx = sj["ctx"]
+                                if ctx["error"]:
+                                    return
+                                await _wave_wait_if_paused(run)
+                                try:
+                                    async with gpu_sem:
+                                        sj["detect"] = await _wave_sam3_detect_one(session, run, sj["raw_ref"], ws=ws, query="face")
+                                except asyncio.CancelledError:
+                                    raise
+                                except Exception:  # noqa: BLE001
+                                    sj["detect"] = None
+                                done_2[0] += 1
+                                run["stage_detail"] = f"{chunk_tag}Stage 2/3 · Face size scan ({done_2[0]}/{len(det_jobs)})"
+
+                            await asyncio.gather(*(_do_anime_det(sj) for sj in det_jobs))
+
+                            # Smart Conditional Face Polish: commit large/close-up faces immediately, refine ONLY < face_min_px!
+                            need_polish: list[dict] = []
+                            skip_polish: list[dict] = []
+                            for sj in det_jobs:
+                                if sj["ctx"]["error"]:
+                                    continue
+                                det = sj["detect"]
+                                if det and det[3]:
+                                    box = det[3][0]
+                                    if max(box["width"], box["height"]) < face_min_px:
+                                        need_polish.append(sj)
+                                        continue
+                                skip_polish.append(sj)
+
+                            # Promote skipped close-up shots cleanly from studio/_work into studio/packs/<slug>/
+                            for sj in skip_polish:
+                                raw_ref = sj["raw_ref"]
+                                final_ref = raw_ref
+                                if raw_ref.get("subfolder") == "studio/_work":
+                                    try:
+                                        src_p = safe_join(OUTPUT, raw_ref["subfolder"], raw_ref["filename"])
+                                        dst_sub = f"studio/packs/{sj['ctx']['slug']}"
+                                        dst_dir = safe_join(OUTPUT, dst_sub)
+                                        os.makedirs(dst_dir, exist_ok=True)
+                                        ext = os.path.splitext(raw_ref["filename"])[1] or ".png"
+                                        dst_fn = f"{sj['ctx']['disp']}_{sj['ftag']}_{sj['seed'] % 100000:05d}{ext}"
+                                        dst_fn = re.sub(r"[^A-Za-z0-9._-]+", "_", dst_fn)
+                                        shutil.move(src_p, os.path.join(dst_dir, dst_fn))
+                                        final_ref = {"filename": dst_fn, "subfolder": dst_sub, "type": "output"}
+                                    except Exception:  # noqa: BLE001
+                                        final_ref = raw_ref
+                                await _commit_anime_shot(sj, final_ref)
+
+                            _wave_log(
+                                run,
+                                f"{chunk_tag}Conditional Anime Face Polish: refining {len(need_polish)}/{len(det_jobs)} distant face(s) <{face_min_px}px (skipped {len(skip_polish)} sharp close-ups)",
+                            )
+
+                            if need_polish:
+                                run["stage"] = "anime_face_detail"
+                                done_3 = [0]
+                                tot_3 = len(need_polish)
+                                run["stage_detail"] = f"{chunk_tag}Stage 3/3 · Anime Face Polish <{face_min_px}px (0/{tot_3} · {len(skip_polish)} skipped)"
+                                p3_buckets: dict[tuple, list[dict]] = {}
+                                for sj in need_polish:
+                                    p3_buckets.setdefault(sj["lora_sig"], []).append(sj)
+                                for sig in sorted(p3_buckets.keys(), key=lambda s: (-len(p3_buckets[s]), s)):
+                                    async def _do_anime_p3(sj: dict):
+                                        ctx = sj["ctx"]
+                                        if ctx["error"]:
+                                            return
+                                        await _wave_wait_if_paused(run)
+                                        raw_ref = sj["raw_ref"]
+                                        img_inp, W, H, boxes = sj["detect"]
+                                        polished = raw_ref
+                                        try:
+                                            async with gpu_sem:
+                                                outs = await _queue_with_anime_heal(
+                                                    lambda uc, ua: _wave_build_anime_face_graph(
+                                                        img_inp, W, H, boxes[0], engine, anime_ckpt, ctx["char_loras"],
+                                                        sj["positive"], sj["negative"], env, opts, sj["seed"], sj["fin_pref"],
+                                                        use_compile=uc, use_fast_attn=ua,
+                                                    ),
+                                                    180,
+                                                )
+                                            polished = _wave_first_image(outs) or raw_ref
+                                        except asyncio.CancelledError:
+                                            raise
+                                        except Exception:  # noqa: BLE001
+                                            polished = raw_ref
+                                        if polished is not raw_ref and raw_ref.get("subfolder") == "studio/_work":
+                                            try: os.remove(safe_join(OUTPUT, raw_ref["subfolder"], raw_ref["filename"]))
+                                            except (OSError, web.HTTPException): pass
+                                        done_3[0] += 1
+                                        run["stage_detail"] = f"{chunk_tag}Stage 3/3 · Anime Face Polish <{face_min_px}px ({done_3[0]}/{tot_3} · {len(skip_polish)} skipped)"
+                                        ctx["entry"]["step"] = f"face-detail ({ctx['fin_done'] + 1}/{len(shots)})"
+                                        await _commit_anime_shot(sj, polished)
+
+                                    await asyncio.gather(*(_do_anime_p3(sj) for sj in p3_buckets[sig]))
+
+                if push_tasks:
+                    run["stage"] = "pushing"
+                    run["stage_detail"] = f"Finishing {len(push_tasks)} UrGF background push(es)…"
+                    await asyncio.gather(*push_tasks, return_exceptions=True)
+            elif stage_batch:
                 # ================================================================
                 # STAGE-BATCHED ROLLING CHUNK ENGINE (~2-2.5x faster, exact quality)
                 # Keeps BiRefNet, FinePorn_V, Krea2 Turbo, and SAM3 hot in VRAM
@@ -11296,6 +12430,12 @@ async def waves_list(req):
             "cowgirl": bool(_wave_resolve_asset(_WAVE_LORAS["cowgirl"], env["loras"])),
             "cum": bool(_wave_resolve_asset(_WAVE_LORAS["cum"], env["loras"])),
             "snofs": bool(_wave_resolve_asset(_WAVE_LORAS["snofs"], env["loras"])),
+            "anima_base": bool(_wave_resolve_asset(_WAVE_ANIMA_BASE_UNET, env["unets"])),
+            "hoseki": bool(_wave_resolve_asset(_WAVE_ANIMA_HOSEKI_UNET, env["unets"])),
+            "janima": bool(_wave_resolve_asset(_WAVE_ANIMA_JANIMA_UNET, env["unets"])),
+            "noob": bool(_wave_resolve_asset(_WAVE_NOOB_CKPT, env.get("checkpoints") or {}) or _wave_resolve_asset(_WAVE_NOOB_UNHOLY_CKPT, env.get("checkpoints") or {})),
+            "anime_upscaler": bool(_wave_resolve_anime_upscaler(env)),
+            "ipadapter": bool(_wave_resolve_asset(_WAVE_IPADAPTER_SDXL, env.get("ipadapters") or {}) and _wave_resolve_asset(_WAVE_CLIP_VISION_H, env.get("clip_visions") or {})),
         },
     })
 
