@@ -105,9 +105,10 @@ def backup():
 def comfy_procs():
     """(port, CUDA_VISIBLE_DEVICES or None, log file) of every ComfyUI this rental runs"""
     backends = [b for b in os.environ.get("COMFY_BACKENDS", "").split(",") if b.strip()]
-    if int(os.environ.get("H3_CARDS", "1") or 1) <= 1 or not backends:
+    wpg = max(1, int(os.environ.get("H3_WORKERS_PER_GPU", "1") or 1))
+    if len(backends) <= 1 or (int(os.environ.get("H3_CARDS", "1") or 1) * wpg) <= 1:
         return [(18188, None, "/var/log/comfyui.log")]
-    out = [(int(b.rsplit(":", 1)[1]), str(i), "/var/log/comfyui.log" if i == 0 else f"/var/log/comfyui-{i}.log") for i, b in enumerate(backends)]
+    out = [(int(b.rsplit(":", 1)[1]), str(i // wpg), "/var/log/comfyui.log" if i == 0 else f"/var/log/comfyui-{i}.log") for i, b in enumerate(backends)]
     ray = os.environ.get("RAY_BACKEND", "").strip()
     if ray: out.append((int(ray.rsplit(":", 1)[1]), None, "/var/log/comfyui-raylight.log"))
     return out

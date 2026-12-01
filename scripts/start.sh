@@ -210,28 +210,45 @@ cd "$COMFY_DIR"
 # own models in memory, so a card is only used when there's ~28 GB of RAM for it.
 GPUS=$(nvidia-smi -L 2>/dev/null | grep -c '^GPU' || true); [[ "$GPUS" =~ ^[0-9]+$ && $GPUS -ge 1 ]] || GPUS=1
 RAM_GB=$(awk '/MemTotal/{print int($2/1048576)}' /proc/meminfo)
+VRAM_MB=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -dc '0-9')
+VRAM_MB="${VRAM_MB:-0}"
 CARDS=$GPUS
 [[ "${MULTI_GPU:-1}" == "0" ]] && CARDS=1
-(( CARDS > RAM_GB / 28 )) && CARDS=$(( RAM_GB / 28 ))
-(( CARDS < 1 )) && CARDS=1
-export H3_CARDS=$CARDS
-if (( CARDS > 1 )); then
+# Optional WORKERS_PER_GPU=2 (for 32 GB+ 5090 Anime rentals: 2B Anima uses ~6 GB VRAM, so 2 workers/card overlaps sampling + upscale + PNG save)
+WPG="${WORKERS_PER_GPU:-1}"
+[[ "$WPG" =~ ^[0-9]+$ ]] || WPG=1
+(( WPG < 1 )) && WPG=1
+(( WPG > 2 )) && WPG=2
+(( WPG > 1 && VRAM_MB < 28000 )) && WPG=1
+(( CARDS > RAM_GB / (24 * WPG) )) && CARDS=$(( RAM_GB / (24 * WPG) ))
+if (( CARDS < 1 )); then
+  WPG=1
+  CARDS=$GPUS
+  [[ "${MULTI_GPU:-1}" == "0" ]] && CARDS=1
+  (( CARDS > RAM_GB / 28 )) && CARDS=$(( RAM_GB / 28 ))
+  (( CARDS < 1 )) && CARDS=1
+fi
+WORKERS=$(( CARDS * WPG ))
+export H3_CARDS=$CARDS H3_WORKERS_PER_GPU=$WPG
+printf '{"cards":%d,"workers_per_gpu":%d,"workers":%d}\n' "$CARDS" "$WPG" "$WORKERS" > "$RUN/workers.json.tmp" && mv "$RUN/workers.json.tmp" "$RUN/workers.json"
+if (( WORKERS > 1 )); then
   BACKENDS=""
-  for i in $(seq 0 $((CARDS - 1))); do
+  for w in $(seq 0 $((WORKERS - 1))); do
+    gpu_idx=$(( w / WPG ))
     # shellcheck disable=SC2086
-    CUDA_VISIBLE_DEVICES=$i python main.py --listen 127.0.0.1 --port $((18200 + i)) $COMFY_ARGS >"/var/log/comfyui$([[ $i -gt 0 ]] && echo "-$i").log" 2>&1 &
-    [[ $i -eq 0 ]] && COMFY_PID=$!
-    BACKENDS+="http://127.0.0.1:$((18200 + i)),"
+    CUDA_VISIBLE_DEVICES=$gpu_idx python main.py --listen 127.0.0.1 --port $((18200 + w)) $COMFY_ARGS >"/var/log/comfyui$([[ $w -gt 0 ]] && echo "-$w").log" 2>&1 &
+    [[ $w -eq 0 ]] && COMFY_PID=$!
+    BACKENDS+="http://127.0.0.1:$((18200 + w)),"
     sleep 3   # a moment apart: each one tidies ComfyUI's shared temp folder when it starts
   done
   export COMFY_BACKENDS="${BACKENDS%,}" RAY_BACKEND=""
-  if [[ -d "$COMFY_DIR/custom_nodes/raylight" && "${RAYLIGHT:-1}" != "0" ]]; then
+  if (( CARDS > 1 )) && [[ -d "$COMFY_DIR/custom_nodes/raylight" && "${RAYLIGHT:-1}" != "0" ]]; then
     # shellcheck disable=SC2086
     python main.py --listen 127.0.0.1 --port 18299 $COMFY_ARGS >/var/log/comfyui-raylight.log 2>&1 &
     export RAY_BACKEND="http://127.0.0.1:18299"
   fi
   nohup python /opt/h3/comfy_router.py >/var/log/comfy-router.log 2>&1 &
-  echo "Multi-GPU: $CARDS cards ($GPUS found, ${RAM_GB} GB RAM)${RAY_BACKEND:+ + Raylight for videos}"
+  echo "Multi-worker ComfyUI: $WORKERS workers ($CARDS cards × $WPG/card, $GPUS found, ${RAM_GB} GB RAM, ${VRAM_MB} MB VRAM)${RAY_BACKEND:+ + Raylight for videos}"
 else
   # shellcheck disable=SC2086
   python main.py --listen 127.0.0.1 --port 18188 $COMFY_ARGS >/var/log/comfyui.log 2>&1 &
@@ -262,5 +279,5 @@ done
 status ready "ComfyUI is up (boot took $(( $(date +%s) - START_TS ))s; other models keep downloading in the background)"
 
 # ---- 4. idle watchdog (auto-destroy + optional output backup) ---------------------------------
-export COMFY_ARGS COMFY_DIR H3_CARDS COMFY_BACKENDS RAY_BACKEND   # watchdog relaunches ComfyUI (each card's) with the same flags if it crashes
+export COMFY_ARGS COMFY_DIR H3_CARDS H3_WORKERS_PER_GPU COMFY_BACKENDS RAY_BACKEND   # watchdog relaunches ComfyUI (each card's) with the same flags if it crashes
 exec python /opt/h3/watchdog.py

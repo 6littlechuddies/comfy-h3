@@ -45,6 +45,7 @@ import {
   syncQaQueueFromUrGF,
   waveSetCoverage,
   type AnimeCheckpointPref,
+  type AnimeSpeedTier,
   type BulkDefaultSet,
   type QaFixItem,
   type QaFixQueueState,
@@ -411,12 +412,18 @@ export function WaveTopBar() {
           <span>WAVES · {targetSummary} · {enabledShots.length} SHOTS ({setCount} SETS) · {totalPics.toLocaleString()} PICS</span>
           {isAnimeMode ? (
             <span className="text-cyan">
-              · ENGINE: {options.engine === "noob" ? "NOOBAI-XL (IP-ADAPTER)" : `ANIMA 2B (${(options.anime_checkpoint || "auto").toUpperCase()})`} · ZERO CUTOUTS
+              · ENGINE: {options.engine === "noob" ? "NOOBAI-XL (IP-ADAPTER)" : `ANIMA 2B (${(options.anime_checkpoint || "auto").toUpperCase()})`}
+              {options.anime_speed_tier && options.anime_speed_tier !== "quality" ? ` · ${options.anime_speed_tier === "fast" ? "TIER 1 FAST" : options.anime_speed_tier === "hybrid_turbo" ? "TIER 2 HYBRID TURBO" : "TIER 3 FULL TURBO"}` : ""}
+              {" "}· ZERO CUTOUTS
             </span>
           ) : (
             <span className="text-ink">· CUTOUT: {options.ref_mode === "auto" ? "AUTO (NUDE/CLOTHED)" : options.ref_mode === "nude" ? "FORCE NUDE" : "FORCE CLOTHED"}</span>
           )}
-          {env && <span className="text-accent">· {env.gpus} GPU{env.gpus === 1 ? "" : "S"}</span>}
+          {env && (
+            <span className="text-accent">
+              · {(env.workers_per_gpu ?? 1) > 1 ? `${env.cards ?? 1} GPU × ${env.workers_per_gpu}/GPU (${env.gpus} WORKERS)` : `${env.gpus} GPU${env.gpus === 1 ? "" : "S"}`}
+            </span>
+          )}
           {isActive && (
             <span className={cx("rounded px-1.5 py-0.5 text-[10px]", activeRun.status === "paused" ? "bg-amber-500/20 text-amber-300" : "bg-good/20 text-good")}>
               {activeRun.status === "paused" ? "PAUSED" : `RUNNING ${activeRun.done_shots}/${activeRun.total_shots}`}
@@ -784,7 +791,18 @@ export function WaveLauncherDrawer() {
               <span className="rounded bg-cyan/15 px-1.5 py-0.5">ZERO CUTOUTS (0s)</span>
               <span className="rounded bg-cyan/15 px-1.5 py-0.5">BF16 + KITCHEN ATTN</span>
               <span className="rounded bg-cyan/15 px-1.5 py-0.5">VRAM LoRA-GROUPED</span>
-              <span className="rounded bg-cyan/15 px-1.5 py-0.5">8.6s/SHOT · 1248×1824</span>
+              <span className="rounded bg-cyan/15 px-1.5 py-0.5">
+                {options.anime_speed_tier === "full_turbo"
+                  ? "~1.6s/SHOT · 6+3 TURBO"
+                  : options.anime_speed_tier === "hybrid_turbo"
+                    ? "~2.8s/SHOT · HYBRID TURBO"
+                    : options.anime_speed_tier === "fast"
+                      ? "~4.0s/SHOT · EASYCACHE"
+                      : "8.6s/SHOT · 1248×1824"}
+              </span>
+              {(env?.workers_per_gpu ?? 1) > 1 && (
+                <span className="rounded bg-good/20 px-1.5 py-0.5 text-good">{env?.workers_per_gpu}× WORKERS/GPU</span>
+              )}
             </div>
             <label className="flex items-center justify-between gap-2 text-[12px] text-muted">
               <span>Checkpoint</span>
@@ -800,6 +818,25 @@ export function WaveLauncherDrawer() {
                 <option value="base">Anima Base v1.0</option>
               </DropSelect>
             </label>
+            <label className="flex items-center justify-between gap-2 text-[12px] text-ink">
+              <span>Speed Tier</span>
+              <DropSelect
+                value={options.anime_speed_tier ?? "quality"}
+                onChange={(e) => {
+                  const nextTier = e.target.value as AnimeSpeedTier;
+                  setOptions({
+                    anime_speed_tier: nextTier,
+                    anime_easycache: nextTier === "fast" || nextTier === "hybrid_turbo",
+                  });
+                }}
+                className="inset h-7 w-44 border px-1.5 text-[11.5px]"
+              >
+                <option value="quality">Quality · BF16 20+8 (8.6s)</option>
+                <option value="fast">Tier 1 · Fast (EasyCache + 5st · ~4s)</option>
+                <option value="hybrid_turbo">Tier 2 · Hybrid Turbo P2 (~2.8s)</option>
+                <option value="full_turbo">Tier 3 · Full 6+3 Turbo (~1.6s)</option>
+              </DropSelect>
+            </label>
             <label className="flex items-center justify-between gap-2 text-[12px] text-muted">
               <span>Sampler</span>
               <DropSelect
@@ -811,9 +848,38 @@ export function WaveLauncherDrawer() {
                 <option value="euler_a">Euler a · Karras (SDXL / NoobAI)</option>
               </DropSelect>
             </label>
+            <label
+              className={cx("flex cursor-pointer items-start gap-2 text-[12px]", options.anime_speed_tier === "full_turbo" ? "text-dim opacity-60" : "text-ink")}
+              title={env?.has_easycache === false ? "ComfyUI EasyCache node not installed on this rental" : "Reuses redundant mid-step residuals in Pass 1 (+1.4–1.8× faster, lossless, auto-heals on error)"}
+            >
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                disabled={options.anime_speed_tier === "full_turbo"}
+                checked={options.anime_speed_tier !== "full_turbo" && !!options.anime_easycache}
+                onChange={(e) => setOptions({ anime_easycache: e.target.checked })}
+              />
+              <span>
+                <b>EasyCache</b>{" "}
+                <span className="text-dim">
+                  (reuse redundant steps · +1.4–1.8×{env?.has_easycache === false ? " · unavailable here" : options.anime_speed_tier === "full_turbo" ? " · N/A on 6st turbo" : " · auto-heals"})
+                </span>
+              </span>
+            </label>
             <label className="flex cursor-pointer items-start gap-2 text-[12px] text-ink">
               <input type="checkbox" className="mt-0.5" checked={options.anime_hires !== false} onChange={(e) => setOptions({ anime_hires: e.target.checked })} />
-              <span><b>Pass 2 · 1.5× AnimeSharp Hi-Res Fix</b> <span className="text-dim">(832×1216 → 1248×1824, 8st, den 0.36)</span></span>
+              <span>
+                <b>Pass 2 · 1.5× Neural Hi-Res Fix</b>{" "}
+                <span className="text-dim">
+                  (1248×1824 ·{" "}
+                  {options.anime_speed_tier === "hybrid_turbo" || options.anime_speed_tier === "full_turbo"
+                    ? "3st CFG=1 Turbo, den 0.32"
+                    : options.anime_speed_tier === "fast"
+                      ? "5st anime_6B, den 0.30"
+                      : "8st anime_6B, den 0.36"}
+                  )
+                </span>
+              </span>
             </label>
             <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
               <input type="checkbox" className="mt-0.5" checked={options.anime_use_char_loras !== false} onChange={(e) => setOptions({ anime_use_char_loras: e.target.checked })} />
@@ -833,6 +899,11 @@ export function WaveLauncherDrawer() {
                 <span><b>NoobAI IP-Adapter Plus</b> <span className="text-dim">(copies front reference image face/style)</span></span>
               </label>
             )}
+            <p className="text-[10.5px] leading-snug text-dim">
+              {(env?.workers_per_gpu ?? 1) > 1
+                ? <span className="text-good">Active: {env?.workers_per_gpu}× workers/GPU ({env?.cards ?? 1} GPU × {env?.workers_per_gpu} = {env?.gpus} parallel ComfyUI workers).</span>
+                : <>Tip: Pass <code>WORKERS_PER_GPU=2</code> in Vast.ai env on 32 GB+ 5090 Anime rentals for ~1.5× extra batch throughput.</>}
+            </p>
           </div>
         ) : (
           <>
@@ -974,11 +1045,14 @@ export function WaveLauncherDrawer() {
       {/* Rental Model Readiness */}
       {env && (
         <div className="flex flex-col gap-1 border-t border-line pt-3">
-          <span className="micro text-dim">RENTAL MODELS · {env.gpus} GPU{env.gpus === 1 ? "" : "S"}</span>
+          <span className="micro text-dim">
+            RENTAL MODELS · {(env.workers_per_gpu ?? 1) > 1 ? `${env.cards ?? 1} GPU × ${env.workers_per_gpu}/GPU (${env.gpus} WORKERS)` : `${env.gpus} GPU${env.gpus === 1 ? "" : "S"}`}
+          </span>
           <div className="flex flex-wrap gap-1 font-mono text-[10px]">
             {([
               ["FinePorn", env.models.fineporn],
               ["SAM 3", env.has_sam3],
+              ["EasyCache", !!env.has_easycache],
               ["Compile", !!env.has_torch_compile],
               ["PAWG2.2", env.models.pawg22],
               ["Cowgirl", env.models.cowgirl],
@@ -986,9 +1060,10 @@ export function WaveLauncherDrawer() {
               ["Snofs", env.models.snofs],
               ["Hoseki", !!env.models.hoseki],
               ["JANIMA", !!env.models.janima],
+              ["Turbo v3", !!env.models.anime_turbo],
               ["Anima", !!env.models.anima_base],
               ["NoobAI", !!env.models.noob],
-              ["AnimeSharp", !!env.models.anime_upscaler],
+              ["anime_6B", !!env.models.anime_upscaler],
             ] as const).map(([label, ok]) => (
               <span key={label} className={cx("rounded border px-1.5 py-0.5", ok ? "border-good/40 bg-good/10 text-good" : "border-line text-dim")}>
                 {ok ? "✓" : "–"} {label}
@@ -1507,6 +1582,7 @@ export function WaveWorkspace() {
                   previewTarget.quickOpts,
                   effEng,
                   options.anime_checkpoint,
+                  options.anime_speed_tier,
                 );
                 return (
                   <span className="font-mono text-[11px] text-dim">
@@ -1530,6 +1606,7 @@ export function WaveWorkspace() {
                     previewTarget.quickOpts,
                     effEng,
                     options.anime_checkpoint,
+                    options.anime_speed_tier,
                   );
                   return (
                     <div key={sh.id} className="rounded border border-line2 bg-black/25 p-2.5 text-[12px]">
