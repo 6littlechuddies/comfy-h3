@@ -180,3 +180,37 @@ loras/BFS         https://huggingface.co/Alissonerdx/BFS-Best-Face-Swap/resolve/
 # becomes one sheet — a face close-up and front, side and back full body — trained for it, so the face holds across the panels
 # better than a prompt alone. Used by Make character sheet for realistic characters once it's here. ---
 loras             https://huggingface.co/Alissonerdx/CharacterSheet/resolve/main/QuadView_krea2_v1.safetensors
+
+# @group waved Wave D · Feet, Heels & Stockings LoRAs (Krea 2, Anima & H3)
+# --- Verified civitai.red LoRAs for Wave D (v9-feet_worship: bare soles POV, arched stilettos, thigh-high stockings peel-off,
+# curled toes & White/BBC footjob POV) + MiniMax H3 Live footjob/stockings motion LoRAs. Stays "later" until you click "Now"
+# in the Studio Models menu (or launch Wave D). Needs CIVITAI_TOKEN. ---
+# Krea 2 (Realistic / Cosplay Wave D):
+#   2292743 / 3329341 Krea2 Soles v2 Pro (trigger: "soles pov")
+loras/civitai     civitai-file:3329341:.safetensors  Krea2_Soles_v2_Pro.safetensors
+#   2212718 / 3187331 Krea2 feet (trigger: "zitfet")
+loras/civitai     civitai-file:3187331:.safetensors  Krea2_feet_zitfet.safetensors
+#   2215685 / 3190171 Krea2 high_heels (trigger: "zithighhls")
+loras/civitai     civitai-file:3190171:.safetensors  Krea2_high_heels.safetensors
+#   2812414 / 3383379 Shoes & Pantyhose-Cleavage v2.0 (triggers: "STOCKINGS, PANTYHOSE, HIGH HEELS")
+loras/civitai     civitai-file:3383379:.safetensors  Krea2_Shoes_Pantyhose_v2.safetensors
+#   2512932 / 3251688 Footjob POV Frontview (triggers: "f00t, footjob, penis between feet, male pov")
+loras/civitai     civitai-file:3251688:.safetensors  Krea2_Footjob_POV_Frontview.safetensors
+# Anima 2B (Anime Wave D):
+#   946498 / 3484733 [Pov] FootWorship - Anima (triggers: "footworship, pov")
+loras/civitai     civitai-file:3484733:.safetensors  midis_FootWorship_V1_Anima.safetensors
+#   2660198 / 3000134 Anime Foot Repair for Anima (trigger: "@footRepair")
+loras/civitai     civitai-file:3000134:.safetensors  anima_footRepair_v2.safetensors
+#   244727 / 3436883 Thong High Heels (Anima) (triggers: "thong high heels, toes, toenails, strappy heels")
+loras/civitai     civitai-file:3436883:.safetensors  ThongHighHeelsAnima.safetensors
+#   985385 / 2924911 pantyhose feet (Anima) (triggers: "pantyhose, feet, toes, no shoes")
+loras/civitai     civitai-file:2924911:.safetensors  pantyhose_foot_anima_V1.0.safetensors
+#   1607171 / 3273646 Footjob Male POV (Anima) (triggers: "footjob, male pov")
+loras/civitai     civitai-file:3273646:.safetensors  Footjob_Male_POV_Anima.safetensors
+# MiniMax H3 Video (Live Action Footjob & Stockings clips):
+#   2839680 / 3396256 H3 Footjobs TypeG v1 (FL2VA, trigger: "fj.")
+loras/minimax     civitai-file:3396256:.safetensors  H3_Footjob_TypeG_v1.safetensors
+#   3012696 / 3419318 Stockings_wearing_MiniMax-H3 (trigger: "Make the woman wear stockings")
+loras/minimax     civitai-file:3419318:.safetensors  Stockings_transition_MiniMax-H3.safetensors
+#   3006953 / 3411833 Polyhedron: Perfect Feet H3 (triggers: "fee8t, perfect feet")
+loras/minimax     civitai-file:3411833:.safetensors  polyhedron_minimax_h3_fee8t.safetensors

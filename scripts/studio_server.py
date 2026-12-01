@@ -9108,6 +9108,41 @@ _WAVE_LORAS = {
     "nsfw_helper": "civitai/nsfw_helper_slider_loraholic.safetensors",
     "look": "civitai/TheLook-Krea2Turbo.safetensors",
     "emo": "civitai/Emotions_V1.safetensors",
+    # Wave D · Feet, Heels & Stockings Worship (verified civitai.red Krea 2 LoRAs)
+    "feet_soles": "civitai/Krea2_Soles_v2_Pro.safetensors",
+    "feet_detail": "civitai/Krea2_feet_zitfet.safetensors",
+    "feet_heels": "civitai/Krea2_high_heels.safetensors",
+    "feet_stockings": "civitai/Krea2_Shoes_Pantyhose_v2.safetensors",
+    "feet_footjob": "civitai/Krea2_Footjob_POV_Frontview.safetensors",
+}
+_WAVE_LORA_ALIASES: dict[str, tuple[str, ...]] = {
+    "feet_soles": (
+        "civitai/Krea2_Soles_v2_Pro.safetensors",
+        "civitai/soles pov.safetensors",
+        "soles pov.safetensors",
+    ),
+    "feet_detail": (
+        "civitai/Krea2_feet_zitfet.safetensors",
+        "civitai/feet.safetensors",
+        "feet.safetensors",
+    ),
+    "feet_heels": (
+        "civitai/Krea2_high_heels.safetensors",
+        "civitai/high heels.safetensors",
+        "high heels.safetensors",
+    ),
+    "feet_stockings": (
+        "civitai/Krea2_Shoes_Pantyhose_v2.safetensors",
+        "civitai/cleavage-stockingsV20.safetensors",
+        "cleavage-stockingsV20.safetensors",
+    ),
+    "feet_footjob": (
+        "civitai/Krea2_Footjob_POV_Frontview.safetensors",
+        "civitai/k_footjob.safetensors",
+        "k_footjob.safetensors",
+        "civitai/KREA2_F00TJ0B_v1.safetensors",
+        "civitai/footjobKrea2_v1.safetensors",
+    ),
 }
 
 # Anime Wave Engine (Anima 2B + NoobAI/Illustrious + 1.5x neural anime hi-res fix)
@@ -9144,13 +9179,40 @@ _WAVE_ANIME_PRIORITY_LORAS = {
     "f1f_v1_epoch30.safetensors",
     "tanjiu_v1.safetensors",
     "olgadiscordia-anima-nvwls-v1.safetensors",
+    # Wave D · Verified civitai.red Anima 2B Feet/Heels/Stockings/Footjob LoRAs
+    "midis_footworship_v1_anima.safetensors",
+    "midis_footworship_v1[anima].safetensors",
+    "anima_footrepair_v2.safetensors",
+    "thonghighheelsanima.safetensors",
+    "pantyhose_foot_anima_v1.0.safetensors",
+    "pantyhose foot_anima_v1.0.safetensors",
+    "footjob_male_pov_anima.safetensors",
+    "footjob_male_pov_anima_anima_3273188_epoch_9.safetensors",
+}
+_WAVE_ANIME_WAVE_D_LORAS: dict[str, tuple[tuple[tuple[str, ...], float], ...]] = {
+    "feet_soles": (
+        (("civitai/midis_FootWorship_V1_Anima.safetensors", "civitai/midis_FootWorship_V1[Anima].safetensors", "midis_FootWorship_V1[Anima].safetensors"), 0.62),
+        (("civitai/anima_footRepair_v2.safetensors", "anima_footRepair_v2.safetensors"), 0.45),
+    ),
+    "feet_heels": (
+        (("civitai/ThongHighHeelsAnima.safetensors", "ThongHighHeelsAnima.safetensors"), 0.65),
+        (("civitai/anima_footRepair_v2.safetensors", "anima_footRepair_v2.safetensors"), 0.40),
+    ),
+    "feet_stockings": (
+        (("civitai/pantyhose_foot_anima_V1.0.safetensors", "civitai/pantyhose foot_anima_V1.0.safetensors", "pantyhose foot_anima_V1.0.safetensors"), 0.68),
+        (("civitai/anima_footRepair_v2.safetensors", "anima_footRepair_v2.safetensors"), 0.38),
+    ),
+    "feet_footjob": (
+        (("civitai/Footjob_Male_POV_Anima.safetensors", "civitai/Footjob_Male_POV_Anima_anima_3273188_epoch_9.safetensors", "Footjob_Male_POV_Anima_anima_3273188_epoch_9.safetensors"), 0.72),
+        (("civitai/anima_footRepair_v2.safetensors", "anima_footRepair_v2.safetensors"), 0.42),
+    ),
 }
 _WAVE_BOGUS_TRIGGERS = {
     "", "none", "n/a", "na", "needed", "required", "no trigger", "no triggers",
     "not needed", "not required", "optional", "masterpiece", "best quality", "very aesthetic",
 }
 _WAVE_KREA_LORA_EXCLUDE_RE = re.compile(
-    r"krea2|krea[-_]|pawg|snofs|realcum|fineporn|desirex|lookdaal|thelook|emotions_v1|hotshot|realisticsnapshot|inline-skin|cowgirl_position_krea2|wetness_krea2|nsfw_helper_slider_loraholic",
+    r"krea2|krea[-_]|pawg|snofs|realcum|fineporn|desirex|lookdaal|thelook|emotions_v1|hotshot|realisticsnapshot|inline-skin|cowgirl_position_krea2|wetness_krea2|nsfw_helper_slider_loraholic|k_footjob|soles pov|cleavage-stockings|onglass-krea2",
     re.I,
 )
 
@@ -9226,6 +9288,39 @@ def _wave_resolve_asset(want: str, installed: dict[str, str]) -> str | None:
         if k.split("/")[-1] == base:
             return v
     return None
+
+
+def _wave_resolve_lora_key(key: str, installed: dict[str, str]) -> str | None:
+    """Resolve a `_WAVE_LORAS` key, also accepting original CivitAI download filenames."""
+    primary = _WAVE_LORAS.get(key)
+    if primary:
+        hit = _wave_resolve_asset(primary, installed)
+        if hit:
+            return hit
+    for alias in _WAVE_LORA_ALIASES.get(key, ()):
+        hit = _wave_resolve_asset(alias, installed)
+        if hit:
+            return hit
+    return None
+
+
+def _wave_anime_recipe_loras(engine: str, shot: dict, env: dict) -> list[tuple[str, float]]:
+    """Optional installed civitai.red Anima 2B Wave D recipe LoRAs (gracefully skipped when absent)."""
+    if engine != "anima":
+        return []
+    recipe = str(shot.get("recipe") or "auto")
+    specs = _WAVE_ANIME_WAVE_D_LORAS.get(recipe)
+    if not specs:
+        return []
+    installed = env.get("loras") or {}
+    out: list[tuple[str, float]] = []
+    for aliases, weight in specs:
+        for cand in aliases:
+            hit = _wave_resolve_asset(cand, installed)
+            if hit:
+                out.append((hit, weight))
+                break
+    return out
 
 
 def _wave_sanitize_lore(text: str) -> str:
@@ -9823,6 +9918,47 @@ _WAVE_POSE_POOLS: dict[str, list[str]] = {
         # Option B (4/4 visually verified zero owl-twist): Strict Side 3/4 Doggy Creampie
         "Strict side three-quarter angle solo bedroom POV from beside the bed in {room}: she is completely naked on all fours in clean side profile facing away along the bed with her bare back deeply arched and bare hands resting on the rumpled sheets, knees apart so her lifted round ass and thick glistening white creampie cum dripping freely out of her wet pussy down her inner thighs are clearly visible, glancing back over her bare shoulder toward the camera with soft heavy-lidded bedroom eyes and slightly parted lips, natural even skin tone.",
     ],
+    # Wave D · Feet, Heels & Stockings Worship (distilled from krea_ref 144128200, 137442928, 146644613 + civitai.red Krea 2 LoRAs)
+    "pose_feet_soles": [
+        # krea_ref 144128200 — Low 24mm wide-angle foot-of-bed bare soles foreground
+        "soles pov, zitfet, Candid low-angle wide 24mm smartphone POV from the foot of the bed at night in {room}: she reclines propped back on her bare elbows across the rumpled bedsheets wearing solely {lingerie} directly on bare skin, extending both bare legs straight toward the lens so her smooth soft bare soles, delicate high arches, and neatly pedicured 5 toes per foot fill the near foreground in crisp focus while she smiles playfully back over her bare feet with warm teasing eye contact, warm bedside lamp light",
+        # krea_ref 137442928 / stomach soles up
+        "soles pov, zitfet, Intimate bedroom POV on the bed in {room}: she lies casually on her stomach across rumpled sheets propped up on her bare forearms wearing solely {lingerie} directly on bare skin, knees bent upward behind her with ankles lightly crossed presenting both smooth bare soles and gently flexed neatly pedicured 5 toes per foot directly toward the camera while glancing back over her bare shoulder with a playful teasing lip-bite smirk, soft natural indoor lighting",
+        # Bunnykiin 131962348 adaptation — seated single-foot presentation
+        "soles pov, zitfet, Low-angle candid bedroom POV in {room}: she sits back comfortably on her messy bed leaning on one bare palm wearing solely {lingerie} directly on bare skin, playfully lifting one bare foot high right toward the lens to showcase her soft smooth bare sole, curved instep, and neatly pedicured 5 toes per foot while resting her other bare foot on the mattress, cheeky flirty eye contact straight into the camera, natural warm room light",
+        # krea_ref 137442928 — seated on bedroom rug upturned soles
+        "soles pov, zitfet, Candid slightly elevated bedroom smartphone POV in {room}: sitting comfortably on a soft bedroom rug beside her bed wearing solely {lingerie} directly on bare skin, knees drawn up with both bare feet planted close together and tilted forward presenting her clean smooth bare soles, delicate arches, and neatly pedicured 5 toes per foot clearly toward the lens, playful cheeky smile and sparkling direct eye contact",
+    ],
+    "pose_feet_heels": [
+        # Dominant low-angle bed-edge arched stilettos POV
+        "zithighhls, HIGH HEELS, Candid low-angle worship POV from the floor looking slightly up in {room}: she perches confidently on the edge of her bed wearing solely {lingerie} directly on bare skin paired with glossy sleek black stiletto high heels, crossing one long toned leg high over the other so her sharply arched instep and pointed stiletto dangle provocatively toward the foreground lens, {attitude}, warm moody indoor lighting",
+        # Standing bedside high-arch strappy stilettos
+        "zithighhls, HIGH HEELS, Slightly low-angle bedroom candid smartphone photo in {room}: standing beside her bed wearing solely {lingerie} directly on bare skin and strappy pointed stiletto high heels, shifting weight onto one hip while lifting her other arched heel slightly off the floor showing off her sculpted calves, ankles, and glossy stilettos, looking down at the camera with a wicked teasing smirk, warm natural lighting",
+        # Reclining bed strappy heels arch tease
+        "zithighhls, HIGH HEELS, Intimate bedroom POV from the foot of the bed in {room}: reclining back across rumpled sheets propped on one bare elbow wearing solely {lingerie} directly on bare skin and glossy stiletto high heels, knees bent gracefully with one heel extended toward the camera highlighting her dramatic high arch and neatly pedicured 5 toes inside the open-toe strap, sultry hooded bedroom eye contact",
+        # Heel-dangle bed-edge tease
+        "zithighhls, HIGH HEELS, Low-angle intimate bedroom POV in {room}: seated casually on the bed edge leaning back on both bare hands wearing solely {lingerie} directly on bare skin and sleek stiletto high heels, teasingly letting one glossy heel dangle loosely from her arched bare toes right toward the foreground lens, confident raised-eyebrow teasing smirk",
+    ],
+    "pose_feet_stockings": [
+        # krea_ref 146644613 + fateno4455131 128491435 — bed-edge thigh-high stocking peel-off
+        "STOCKINGS, PANTYHOSE, zitfet, Candid bedroom smartphone POV in {room}: seated on the edge of her bed leaning slightly forward wearing solely {lingerie} directly on bare skin and sheer glossy black thigh-high lace-top stockings, using both bare hands to slowly roll and peel one sheer stocking halfway down her calf exposing smooth bare thigh and bare arch while her other leg stays sheathed in sheer nylon, biting her lower lip with playful teasing eye contact straight into the lens, warm natural lamp light",
+        # Seated nylon toe-cap slip-off
+        "STOCKINGS, PANTYHOSE, zitfet, Intimate low-angle bedroom POV in {room}: sitting back on rumpled bedsheets with one knee drawn close wearing solely {lingerie} directly on bare skin and delicate sheer thigh-high stockings with lace tops, bare fingers gently sliding the sheer nylon toe-cap halfway off her arched foot revealing smooth bare pink-tinted 5 toes and bare sole while glancing up into the lens with a flirty cheeky smirk, soft golden window light",
+        # krea_ref 146644613 + 149314314 — reclining legs raised garter & nylon soles
+        "STOCKINGS, PANTYHOSE, zitfet, Candid wide-angle bedroom smartphone photo in {room}: lying back across rumpled bedsheets with both long legs raised playfully toward the camera wearing solely {lingerie} directly on bare skin, garter straps, and sheer glossy thigh-high stockings, slowly slipping one stocking down past her knee with bare fingertips while angling her nylon-sheathed foot and smooth bare sole side by side toward the foreground lens, sultry bedroom eye contact",
+        # Perched on bed peeling lace thigh band
+        "STOCKINGS, PANTYHOSE, zitfet, Candid three-quarter bedroom POV in {room}: perched casually on her rumpled bed with one leg stretched out wearing solely {lingerie} directly on bare skin and sheer glossy thigh-high stockings, bare hands sliding gently along the lace thigh band as she peels the sheer stocking down over her knee showing smooth bare skin and sleek arches, playful parted-lip smile straight at the camera",
+    ],
+    "pose_feet_curled": [
+        # Supine nude toes curled into bedsheets afterglow
+        "soles pov, zitfet, Intimate candid bedroom POV from the foot of the bed in {room}: she lies completely naked stretched out across rumpled white cotton bedsheets with her bare legs extended toward the foreground, bare soles tilted naturally and all 5 neatly pedicured toes on both feet curling tightly into the soft sheets in relaxed afterglow bliss, bare arms resting lazily near her head while she gazes softly toward the lens with heavy-lidded bedroom eyes and softly parted lips, warm golden morning window light",
+        # Lying on stomach nude toes curled upward
+        "soles pov, zitfet, Candid bedroom POV on the messy bed in {room}: lying completely naked on her stomach across rumpled sheets with her bare elbows propped on a pillow ahead of her, bending both bare legs up behind her with her bare soles turned toward the camera and neatly pedicured 5 toes per foot playfully curled and flexing in the air, glancing back over her bare shoulder with a warm teasing half-smile and natural unretouched skin",
+        # Seated nude leaning back curling toes on duvet
+        "soles pov, zitfet, Low wide-angle bedroom POV from mattress level in {room}: sitting completely naked back on her rumpled duvet braced on both bare palms behind her, extending both bare legs cleanly toward the near camera with arches flexed and all 5 neatly pedicured toes per foot curling snugly against the rumpled bedding, bare natural breasts and hips framed cleanly in soft warm bedside lamp light with relaxed heavy-lidded eye contact",
+        # Side-lying nude curled bare toes & soles candid
+        "soles pov, zitfet, Intimate candid smartphone photo in {room}: lying completely naked on her side along rumpled bedsheets with her bare knees softly bent and both bare feet angled toward the lower foreground, smooth bare soles and neatly pedicured 5 toes per foot curling playfully against the warm cotton sheets as she looks lazily back into the lens with softly parted lips and bedroom eyes",
+    ],
     # Top-creator Anima / Illustrious Danbooru pose pools (scraped from civitai.red anima anime + Most Collected)
     "pose_anime_selfie_front": [
         "selfie, upper body, peace sign, wink, head tilt, playful smile, looking at viewer, dutch angle, warm window light, {room}",
@@ -9863,6 +9999,31 @@ _WAVE_POSE_POOLS: dict[str, list[str]] = {
     "pose_anime_doggy_creampie": [
         "doggystyle, all fours, face down ass up, from behind, rear view, arched back, spread knees, ass focus, looking back over shoulder, creampie, cum drip, cum on thighs, flushed cheeks, parted lips, after sex, messy bedsheets, {room}",
         "from side, side view, all fours, arched back, looking back at viewer, ass focus, creampie, cum drip, cum on thighs, heavy-lidded bedroom eyes, flushed cheeks, parted lips, messy bedsheets, {room}",
+    ],
+    # Wave D · Anima 2B / NoobAI Danbooru Feet, Heels & Stockings pools (from anima_anime 131922516/131922453 + Bunnykiin 131962348 + fateno4455131 128491435)
+    "pose_anime_feet_soles": [
+        "footworship, pov, @footRepair, barefoot, presenting foot, foot focus, soles, instep, 5toes, toes, toenails, from below, sitting on bed, leaning back, spread legs, {lingerie}, looking at viewer, teasing smirk, bedroom eyes, blush, warm indoor lighting, {room}",
+        "footworship, pov, @footRepair, barefoot, on stomach, lying on bed, elbow rest, legs bent up, feet up, foot focus, soles, 5toes, toes, looking back over shoulder, {lingerie}, playful smile, blush, messy bedsheets, {room}",
+        "footworship, pov, @footRepair, barefoot, lifting foot, single foot focus, sole, instep, 5toes, toes, foreground, depth of field, sitting on couch, leaning back, {lingerie}, looking at viewer, half-closed eyes, soft blush, {room}",
+        "footworship, pov, @footRepair, barefoot, lying on back, on bed, feet toward viewer, foot focus, soles, 5toes, greek toe, {lingerie}, looking at viewer, biting lower lip, bedroom eyes, warm bedside lamp, {room}",
+    ],
+    "pose_anime_feet_heels": [
+        "thong high heels, strappy heels, high heels, @footRepair, toes, toenails, from below, low angle, sitting on bed edge, crossed legs, arched foot, foot focus, {lingerie}, {attitude}, teasing smirk, looking down at viewer, {room}",
+        "thong high heels, strappy heels, stiletto heels, @footRepair, toes, toenails, standing beside bed, low angle, leg lift, arched foot, {lingerie}, hand on hip, smug, confident smile, looking down at viewer, warm indoor lighting, {room}",
+        "thong high heels, high heels, @footRepair, toes, toenails, dangling shoe, shoe dangle, sitting on bed, leaning back on hands, leg extended toward viewer, foot focus, {lingerie}, playful smirk, looking at viewer, blush, {room}",
+        "thong high heels, strappy heels, @footRepair, toes, toenails, lying on bed, leaning on elbow, bent knee, heel raised toward viewer, arched foot, {lingerie}, bedroom eyes, parted lips, warm bedside lamp, {room}",
+    ],
+    "pose_anime_feet_stockings": [
+        "pantyhose, thighhighs, lace stockings, feet, toes, no shoes, @footRepair, taking off legwear, mismatched legwear, one bare foot, sole, calf, thigh, skindentation, sitting on bed edge, {lingerie}, looking at viewer, biting lower lip, blush, {room}",
+        "pantyhose, sheer legwear, lace-trimmed legwear, feet, toes, no shoes, @footRepair, pulling down thighhighs, sitting on bed, knee up, hands on leg, sexy legs view, foreground, depth of field, {lingerie}, playful smirk, looking at viewer, {room}",
+        "pantyhose, garter straps, black thighhighs, feet, toes, no shoes, @footRepair, lying on back, legs up, feet focus, sole, skindentation, {lingerie}, bedroom eyes, parted lips, looking at viewer, warm indoor lighting, {room}",
+        "pantyhose, sheer stockings, feet, toes, no shoes, @footRepair, taking off socks, sitting on rumpled bedsheets, bent knee, bare toes peeking out, sole, {lingerie}, teasing smile, looking up at viewer, soft blush, {room}",
+    ],
+    "pose_anime_feet_curled": [
+        "footworship, pov, @footRepair, completely nude, barefoot, lying on back, messy bedsheets, curled toes, 5toes, toes, soles, foot focus, foreground, depth of field, eyes closed, parted lips, breathless, afterglow, blush, warm morning light, {room}",
+        "footworship, pov, @footRepair, completely nude, barefoot, on stomach, lying on bed, legs up, curled toes, 5toes, soles, foot focus, looking back over shoulder, bedroom eyes, soft smile, blush, rumpled sheets, {room}",
+        "footworship, pov, @footRepair, completely nude, barefoot, sitting on bed, leaning back on hands, legs extended toward viewer, curled toes, 5toes, soles, bare breasts, looking at viewer, parted lips, blush, warm bedside lamp, {room}",
+        "footworship, pov, @footRepair, completely nude, barefoot, lying on side, messy bedsheets, bent knees, curled toes, 5toes, soles, foot focus, looking at viewer, heavy-lidded eyes, soft blush, {room}",
     ],
 }
 
@@ -10589,6 +10750,28 @@ def _wave_expr_profile(shot: dict) -> dict | None:
     is_rear = bool(shot.get("isRear"))
 
     if mode not in ("nude", "cosplay_kink") and recipe != "keyholder":
+        if recipe == "feet_heels":
+            return {
+                "key": "feet_heels_sultry",
+                "p1_loras": [("look", 0.25)],
+                "p3_loras": [("look", 0.24)],
+                "p3_denoise": 0.26,
+                "p3_rb": 1.34,
+                "trig": "LookDaal,",
+                "p3_trig": "LookDaal,",
+                "expr_lock": "intense hooded bedroom eyes with a confident wicked teasing smirk looking down toward the camera, exact natural even skin tone matching the second picture cleanly",
+            }
+        if recipe in ("feet_soles", "feet_stockings"):
+            return {
+                "key": "feet_playful",
+                "p1_loras": [("emo", 0.22)],
+                "p3_loras": [("emo", 0.22)],
+                "p3_denoise": 0.27,
+                "p3_rb": 1.35,
+                "trig": "Detailed Emotions and Expressions,",
+                "p3_trig": "Detailed Emotions and Expressions,",
+                "expr_lock": "playful teasing half-smile or soft lower-lip bite with sparkling bedroom eye contact, exact natural even skin tone matching the second picture cleanly",
+            }
         if recipe == "sfw_snap":
             return {
                 "key": "sfw_lively",
@@ -10601,6 +10784,29 @@ def _wave_expr_profile(shot: dict) -> dict | None:
                 "expr_lock": "lively natural expression matching this crop cleanly — playful warm smile, cheeky smirk, wink, or soft bedroom gaze — exact natural even skin tone matching the second picture cleanly",
             }
         return None
+
+    if recipe == "feet_footjob":
+        return {
+            "key": "feet_footjob_sultry",
+            "p1_loras": [("look", 0.20)],
+            "p3_loras": [("look", 0.25), ("emo", 0.20)],
+            "p3_denoise": 0.26,
+            "p3_rb": 1.32,
+            "trig": "LookDaal,",
+            "p3_trig": "LookDaal, Detailed Emotions and Expressions,",
+            "expr_lock": "intense hooded bedroom eyes locked on camera with a wicked teasing parted-lip smirk, exact natural even skin tone matching the second picture cleanly",
+        }
+    if recipe == "feet_soles":
+        return {
+            "key": "feet_curled_afterglow",
+            "p1_loras": [("emo", 0.20)],
+            "p3_loras": [("emo", 0.22)],
+            "p3_denoise": 0.25,
+            "p3_rb": 1.32,
+            "trig": "Detailed Emotions and Expressions,",
+            "p3_trig": "Detailed Emotions and Expressions,",
+            "expr_lock": "soft heavy-lidded bedroom eyes and softly parted breathing lips in relaxed afterglow bliss, exact natural even skin tone matching the second picture cleanly",
+        }
 
     if ("finish_" in ftag and ("cuckold" in ftag or "cuckold_pov" in tags)):
         if "bbc" in ftag or "bbc" in tags:
@@ -10709,7 +10915,7 @@ def _wave_build_shot_graph(
     id_v2 = _wave_resolve_asset(_WAVE_ID_V2, loras_map) or _WAVE_ID_V2
 
     def add_lora(lst: list, key: str, weight: float):
-        hit = _wave_resolve_asset(_WAVE_LORAS[key], loras_map)
+        hit = _wave_resolve_lora_key(key, loras_map)
         if hit and not any(x[0] == hit for x in lst):
             lst.append((hit, weight))
 
@@ -10723,19 +10929,37 @@ def _wave_build_shot_graph(
     if recipe in ("sfw_snap", "keyholder") or mode not in ("nude", "cosplay_kink"):
         unet = krea_unet
         p2_unet = krea_unet
-        # Relaxed ref_boost (1.26 on sfw_keep/lingerie vs old stiff 1.42) unlocks natural krea_ref poses without losing outfit/face lock
-        rb = 1.28 if mode == "sfw_swap" else 1.26
+        # Relaxed ref_boost (1.24-1.26 on sfw_keep/lingerie vs old stiff 1.42) unlocks natural krea_ref & Wave D poses without losing outfit/face lock
+        rb = 1.24 if recipe.startswith("feet_") else (1.28 if mode == "sfw_swap" else 1.26)
         p2_den = 0.16 if mode not in ("nude", "cosplay_kink") else 0.14
         if recipe == "sfw_snap":
             add_lora(p1_loras, "snap_v2", 0.48)
             add_lora(p2_loras, "snap_v2", 0.30)
+        elif recipe == "feet_soles":
+            add_lora(p1_loras, "feet_soles", 0.72)
+            add_lora(p1_loras, "feet_detail", 0.32)
+            add_lora(p2_loras, "snap_v2", 0.28)
+        elif recipe == "feet_heels":
+            add_lora(p1_loras, "feet_heels", 0.65)
+            add_lora(p1_loras, "feet_stockings", 0.30)
+            add_lora(p1_loras, "snap_v2", 0.25)
+            add_lora(p2_loras, "snap_v2", 0.28)
+        elif recipe == "feet_stockings":
+            add_lora(p1_loras, "feet_stockings", 0.65)
+            add_lora(p1_loras, "feet_detail", 0.32)
+            add_lora(p1_loras, "snap_v2", 0.25)
+            add_lora(p2_loras, "snap_v2", 0.28)
+        elif recipe == "feet_footjob":
+            add_lora(p1_loras, "feet_footjob", 0.72)
+            add_lora(p1_loras, "feet_soles", 0.32)
+            add_lora(p2_loras, "snap_v2", 0.28)
         if expr:
             for lk, lw in expr["p1_loras"]:
                 add_lora(p1_loras, lk, lw)
     else:
         unet = fineporn_unet
         p2_unet = fineporn_unet
-        rb = 1.24 if (expr and expr.get("p1_loras")) else 1.28
+        rb = 1.22 if recipe == "feet_footjob" else (1.24 if (expr and expr.get("p1_loras")) else 1.28)
         p2_den = 0.14
         if recipe == "pov_cowgirl" or ("cowgirl" in ftag and recipe == "pov"):
             add_lora(p1_loras, "cowgirl", 0.82)
@@ -10760,6 +10984,22 @@ def _wave_build_shot_graph(
             add_lora(p1_loras, "emo", 0.35)
         elif recipe == "cuck_clean":
             add_lora(p1_loras, "snofs", 0.38)
+        elif recipe == "feet_soles":
+            add_lora(p1_loras, "feet_soles", 0.65)
+            add_lora(p1_loras, "feet_detail", 0.35)
+            add_lora(p1_loras, "nude", 0.25)
+        elif recipe == "feet_heels":
+            add_lora(p1_loras, "feet_heels", 0.65)
+            add_lora(p1_loras, "feet_stockings", 0.30)
+            add_lora(p1_loras, "nude", 0.25)
+        elif recipe == "feet_stockings":
+            add_lora(p1_loras, "feet_stockings", 0.65)
+            add_lora(p1_loras, "feet_detail", 0.32)
+            add_lora(p1_loras, "nude", 0.25)
+        elif recipe == "feet_footjob":
+            add_lora(p1_loras, "feet_footjob", 0.72)
+            add_lora(p1_loras, "feet_soles", 0.32)
+            add_lora(p1_loras, "wet", 0.20)
         else:  # nude_solo
             add_lora(p1_loras, "nude", 0.30)
             if "vibrator" in ftag or "fingering" in ftag or "wet" in ftag:
@@ -10998,6 +11238,8 @@ def _wave_anime_negative(shot: dict) -> str:
         extra.append("nude, naked, nipples, areola, pussy, explicit, nsfw, topless, see-through, sex, cum")
     if is_rear or "doggy" in ftag or "doggy" in tags:
         extra.append("breasts facing camera, front view torso, front view chest, twisted torso")
+    if str(shot.get("recipe") or "").startswith("feet_") or "feet" in tags or "soles" in tags or "footjob" in tags or "feet_" in ftag:
+        extra.append("bad feet, extra toes, fused toes, mutated feet, deformed feet, missing toes")
     return ", ".join([base, *extra])
 
 
@@ -11116,7 +11358,13 @@ def _wave_build_anime_shot_graph(
         vae = ["3", 0]
 
     nid = 30
-    for ln, ls in char_loras:
+    merged_loras = list(char_loras)
+    seen_ln = {ln for ln, _ in merged_loras}
+    for ln, ls in _wave_anime_recipe_loras(engine, shot, env):
+        if ln not in seen_ln:
+            merged_loras.append((ln, ls))
+            seen_ln.add(ln)
+    for ln, ls in merged_loras:
         g[str(nid)] = {"class_type": "LoraLoader", "inputs": {"model": model, "clip": clip, "lora_name": ln, "strength_model": ls, "strength_clip": ls}}
         model = [str(nid), 0]
         clip = [str(nid), 1]
@@ -11711,11 +11959,17 @@ async def _wave_run_task(run: dict):
                             seed = random.randint(1, 2**31 - 1)
                             raw_pref = f"studio/_work/wave_anime_raw_{ctx['slug']}_{ftag}"
                             fin_pref = f"studio/packs/{ctx['slug']}/{ctx['disp']}_{ftag}"
+                            shot_loras = list(ctx["char_loras"])
+                            seen_sl = {ln for ln, _ in shot_loras}
+                            for ln, ls in _wave_anime_recipe_loras(engine, sh, env):
+                                if ln not in seen_sl:
+                                    shot_loras.append((ln, ls))
+                                    seen_sl.add(ln)
                             shot_jobs.append({
                                 "ctx": ctx, "idx": idx, "sh": sh, "ftag": ftag,
                                 "resolved": resolved, "positive": pos, "negative": neg,
                                 "seed": seed, "raw_pref": raw_pref, "fin_pref": fin_pref,
-                                "lora_sig": ctx["lora_sig"], "raw_ref": None, "detect": None,
+                                "shot_loras": shot_loras, "lora_sig": tuple(shot_loras), "raw_ref": None, "detect": None,
                             })
 
                     async def _commit_anime_shot(sj: dict, final_ref: dict):
@@ -11762,7 +12016,7 @@ async def _wave_run_task(run: dict):
                                 async with gpu_sem:
                                     outs = await _queue_with_anime_heal(
                                         lambda uc, ua: _wave_build_anime_shot_graph(
-                                            engine, anime_ckpt, ctx["char_loras"], sj["positive"], sj["negative"],
+                                            engine, anime_ckpt, sj["shot_loras"], sj["positive"], sj["negative"],
                                             sj["sh"], env, opts, sj["seed"],
                                             sj["raw_pref"] if use_anime_face else sj["fin_pref"],
                                             ref_inp=ctx["ref_inp"], use_compile=uc, use_fast_attn=ua,
@@ -12426,10 +12680,14 @@ async def waves_list(req):
         "models": {
             "fineporn": bool(_wave_resolve_asset(_WAVE_FINEPORN_UNET, env["unets"])),
             "desirex": bool(_wave_resolve_asset(_WAVE_DESIREX_UNET, env["unets"])),
-            "pawg22": bool(_wave_resolve_asset(_WAVE_LORAS["pawg22"], env["loras"])),
-            "cowgirl": bool(_wave_resolve_asset(_WAVE_LORAS["cowgirl"], env["loras"])),
-            "cum": bool(_wave_resolve_asset(_WAVE_LORAS["cum"], env["loras"])),
-            "snofs": bool(_wave_resolve_asset(_WAVE_LORAS["snofs"], env["loras"])),
+            "pawg22": bool(_wave_resolve_lora_key("pawg22", env["loras"])),
+            "cowgirl": bool(_wave_resolve_lora_key("cowgirl", env["loras"])),
+            "cum": bool(_wave_resolve_lora_key("cum", env["loras"])),
+            "snofs": bool(_wave_resolve_lora_key("snofs", env["loras"])),
+            "feet_soles": bool(_wave_resolve_lora_key("feet_soles", env["loras"]) or _wave_anime_recipe_loras("anima", {"recipe": "feet_soles"}, env)),
+            "feet_heels": bool(_wave_resolve_lora_key("feet_heels", env["loras"]) or _wave_anime_recipe_loras("anima", {"recipe": "feet_heels"}, env)),
+            "feet_stockings": bool(_wave_resolve_lora_key("feet_stockings", env["loras"]) or _wave_anime_recipe_loras("anima", {"recipe": "feet_stockings"}, env)),
+            "feet_footjob": bool(_wave_resolve_lora_key("feet_footjob", env["loras"]) or _wave_anime_recipe_loras("anima", {"recipe": "feet_footjob"}, env)),
             "anima_base": bool(_wave_resolve_asset(_WAVE_ANIMA_BASE_UNET, env["unets"])),
             "hoseki": bool(_wave_resolve_asset(_WAVE_ANIMA_HOSEKI_UNET, env["unets"])),
             "janima": bool(_wave_resolve_asset(_WAVE_ANIMA_JANIMA_UNET, env["unets"])),

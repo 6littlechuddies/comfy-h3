@@ -70,9 +70,9 @@ Return ONLY valid JSON with no markdown commentary:
 CANONICAL 105-TAG TAXONOMY (pick ONLY exact tags that match pixels):
 - Participant (REQUIRED - pick 1): solo, partnered, threesome_cuck
 - Partner ethnicity (REQUIRED when male visible): bbc, white_partner
-- Clothing/Continuity: clothed, casual, lingerie, black_lingerie, red_lingerie, white_lingerie, pink_lingerie, lace, satin, bikini, topless, nude, sheer, stockings, cosplay, dress, skirt, oversized_shirt, towel, silk_slip, heels, choker, athleisure
-- Anatomy: face, cleavage, breasts_bare, nipples, ass, thighs, pussy, feet
-- Poses & Actions: selfie, mirror, doggy, bent_over, spread, fingering, dildo, vibrator, cuckold_pov, sitting, lying_down, standing, skirt_lift, shirt_lift, panties_aside, kneeling, dominant_pose, pov, oral_pov, deepthroat, handjob, missionary_pov, cowgirl_pov, reverse_cowgirl, titjob_pov, facial_target, tongue_out, creampie, cum_finish, cum_face, cum_mouth, cum_chest, cum_ass, pussy_closeup, ass_closeup, looking_back, eye_contact, chastity_keyholder, strip_stage_1, strip_stage_2, strip_stage_3, strip_stage_4, flash_photo, flushed
+- Clothing/Continuity: clothed, casual, lingerie, black_lingerie, red_lingerie, white_lingerie, pink_lingerie, lace, satin, bikini, topless, nude, sheer, stockings, cosplay, dress, skirt, oversized_shirt, towel, silk_slip, heels, stilettos, barefoot, choker, athleisure
+- Anatomy: face, cleavage, breasts_bare, nipples, ass, thighs, pussy, feet, soles, toes
+- Poses & Actions: selfie, mirror, doggy, bent_over, spread, fingering, dildo, vibrator, cuckold_pov, sitting, lying_down, standing, skirt_lift, shirt_lift, panties_aside, kneeling, dominant_pose, pov, oral_pov, deepthroat, handjob, footjob, curled_toes, missionary_pov, cowgirl_pov, reverse_cowgirl, titjob_pov, facial_target, tongue_out, creampie, cum_finish, cum_face, cum_mouth, cum_chest, cum_ass, pussy_closeup, ass_closeup, looking_back, eye_contact, chastity_keyholder, strip_stage_1, strip_stage_2, strip_stage_3, strip_stage_4, flash_photo, flushed
 - Expression/Vibe (pick 1-2): sweet_gfe, playful_tease, smug_dominant, submissive_bliss, eyes_closed_moan, lip_bite
 - Setting/Lighting (pick 1-2): bedroom, bathroom, shower, couch, outdoors, studio, car, restaurant_bar, hotel, hallway, fitting_room, stairwell, luxury, wine_champagne, morning_light, night_dim, warm_lamp, daylight, gfe
 
@@ -84,7 +84,7 @@ STRICT ANTI-HALLUCINATION & QUALITY RULES:
 - ALWAYS tag specific cum placement when visible: cum_face, cum_mouth, cum_chest, cum_ass, creampie, facial_target, cum_finish.
 - animate_ready = true ONLY when score >= 8, face_match is exact/good, zero hand/limb artifacts, and clean framing suitable for MiniMax H3 video animation.
 - Flag extra_limbs, phantom_body_parts, mangled_hands, anatomy_melt, genital_artifact, animal_artifact, white_gloves, black_gloves, sfw_nipple_slip, wrong_theme, wrong_ears_or_prop, missing_motif, outfit_hallucination, garbled_text, face_drift.
-- Verify folder match: v9-selfies/intro-images MUST have zero bare nipples; v9-chastity_cuck MUST show key/padlock/chastity or denied voyeur framing; v9-cum_finishes MUST show cum/tongue/creampie; v9-partner_pov = 2-person penetrative sex; v9-pov_oral_finish = blowjob/titjob/oral finish; v9-cuckold = 3-person/spectator cuckold POV.
+- Verify folder match: v9-selfies/intro-images MUST have zero bare nipples; v9-chastity_cuck MUST show key/padlock/chastity or denied voyeur framing; v9-cum_finishes MUST show cum/tongue/creampie; v9-partner_pov = 2-person penetrative sex; v9-pov_oral_finish = blowjob/titjob/oral finish; v9-cuckold = 3-person/spectator cuckold POV; v9-feet_worship MUST show bare soles, arched heels/stilettos, stockings peel-off, curled toes, or POV footjob with clean 5-toe anatomy per foot.
 """
 
 

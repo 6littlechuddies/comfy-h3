@@ -54,7 +54,11 @@ export type WaveRecipe =
   | "solo_creampie"
   | "clean_target"
   | "keyholder"
-  | "cuck_clean";
+  | "cuck_clean"
+  | "feet_soles"
+  | "feet_heels"
+  | "feet_stockings"
+  | "feet_footjob";
 
 export interface WaveShotSpec {
   id: string;
@@ -204,6 +208,10 @@ export interface WaveEnvInfo {
     cowgirl: boolean;
     cum: boolean;
     snofs: boolean;
+    feet_soles?: boolean;
+    feet_heels?: boolean;
+    feet_stockings?: boolean;
+    feet_footjob?: boolean;
     anima_base?: boolean;
     hoseki?: boolean;
     janima?: boolean;
@@ -228,6 +236,10 @@ export const WAVE_PLACEHOLDERS: { token: string; label: string; hint: string }[]
   { token: "{pose_cosplay_selfie}", label: "{pose_cosplay_selfie}", hint: "Rotates per-char across curated krea ref cosplay mirror/front/bed selfies (zero repeats)" },
   { token: "{pose_selfie_mirror}", label: "{pose_selfie_mirror}", hint: "Rotates per-char across curated krea ref SFW mirror selfie poses" },
   { token: "{pose_selfie_front}", label: "{pose_selfie_front}", hint: "Rotates per-char across curated krea ref SFW front-cam & bed selfie poses" },
+  { token: "{pose_feet_soles}", label: "{pose_feet_soles}", hint: "Wave D bare soles close-up POV poses (distilled from krea ref 144128200 + Krea2 Soles v2 Pro)" },
+  { token: "{pose_feet_heels}", label: "{pose_feet_heels}", hint: "Wave D arched heels & stiletto worship poses (Krea2 high_heels + Shoes & Pantyhose)" },
+  { token: "{pose_feet_stockings}", label: "{pose_feet_stockings}", hint: "Wave D thigh-high stockings peel-off poses (krea ref + Shoes & Pantyhose)" },
+  { token: "{pose_feet_curled}", label: "{pose_feet_curled}", hint: "Wave D toes curled on bed / upturned soles poses (krea ref 137442928 + Krea2 feet)" },
   { token: "{pose_lingerie}", label: "{pose_lingerie}", hint: "Rotates per-char across 14+ curated krea ref lingerie & stockings poses (zero repeats)" },
   { token: "{pose_doggy_creampie}", label: "{pose_doggy_creampie}", hint: "Rotates Option A (Direct Rear-Back) & Option B (Side 3/4) owl-twist-free doggy creampie" },
   { token: "{pose_anime_selfie_front}", label: "{pose_anime_selfie_front}", hint: "Rotates across 10 SFW Danbooru anime front-cam & bed selfies" },
@@ -258,6 +270,10 @@ export const WAVE_RECIPES: { value: WaveRecipe; label: string }[] = [
   { value: "clean_target", label: "Clean Target (Look + Emotions + Nude)" },
   { value: "keyholder", label: "Keyholder Lingerie (Krea2 Clean)" },
   { value: "cuck_clean", label: "Spectator Clean (Snofs + Nude)" },
+  { value: "feet_soles", label: "Feet · Bare Soles & Curled Toes (Soles v2 Pro + Feet)" },
+  { value: "feet_heels", label: "Feet · Arched Stiletto Heels (High Heels + Stockings)" },
+  { value: "feet_stockings", label: "Feet · Stockings Peel-Off (Shoes & Pantyhose + Feet)" },
+  { value: "feet_footjob", label: "Feet · Footjob POV (FinePorn + Footjob POV + Soles)" },
 ];
 
 const WHITE_MAN = "an athletic fair-skinned white man (light fair skin on his thighs, hips, hands, forearms, and erect pale cock)";
@@ -439,6 +455,30 @@ export const BUILTIN_WAVES: WavePreset[] = [
         `LookDaal, Detailed Emotions and Expressions, Bedroom spectator POV in {room}: she stands completely naked beside ${BLACK_MAN} next to the messy bed with one bare arm draped possessively over his broad bare dark-skinned human shoulder while her other bare hand dangles a tiny silver padlock key toward the camera, chin slightly tucked locking intense hooded bedroom eyes straight into the lens with a wicked teasing parted-lip half-smirk, natural even skin tone.`),
       mk("v9-chastity_cuck", "Chastity & Keyholder Cuckold", "premium", "explicit", "explicit", "chastity_4_denied_corner_voyeur", "cuckold_pov_glance", ["cuckold_pov", "chastity_keyholder", "doggy", "bbc"], "nude", "pov_doggy",
         `LookDaal, Detailed Emotions and Expressions, Strict side-angle rear doggy denied voyeur POV from beside the bed in {room}: across the rumpled bedsheets she is completely naked on all fours facing away with her back deeply arched getting fucked hard from behind doggy-style by ${BLACK_MAN} (deep dark-brown Black male hands gripping her bare hips tightly as his thick dark brown Black cock penetrates deep inside her wet pussy from behind), looking back over her bare shoulder locking intense hooded bedroom eyes straight into the viewer's camera with chin slightly tucked and a wicked teasing breathy half-smirk as her lips part slightly, natural even skin tone.`, true),
+    ],
+  },
+  {
+    id: "wave_d",
+    name: "Wave D · Feet, Heels & Stockings Worship",
+    badge: "Wave D",
+    summary: "1 set = 6 shots/char (v9-feet_worship · Bare soles POV, arched stilettos, thigh-high stockings peel-off, toes curled on bed & White/BBC Footjob POV · civitai.red Krea 2 LoRAs)",
+    builtin: true,
+    defaultTarget: "cosplay",
+    globalPrefix: "",
+    globalSuffix: "",
+    shots: [
+      mk("v9-feet_worship", "Feet, Heels & Stockings Worship", "premium", "explicit", "suggestive", "feet_1_bare_soles_pov", "feet_soles_pov", ["feet", "soles", "pov", "barefoot", "toes"], "lingerie", "feet_soles",
+        "{pose_feet_soles}"),
+      mk("v9-feet_worship", "Feet, Heels & Stockings Worship", "premium", "explicit", "suggestive", "feet_2_arched_stilettos", "feet_heels_worship", ["feet", "heels", "stilettos", "dominant_pose", "pov"], "lingerie", "feet_heels",
+        "{pose_feet_heels}"),
+      mk("v9-feet_worship", "Feet, Heels & Stockings Worship", "premium", "explicit", "suggestive", "feet_3_stockings_peel", "feet_stockings_peel", ["feet", "stockings", "thighs", "lingerie", "tease"], "lingerie", "feet_stockings",
+        "{pose_feet_stockings}"),
+      mk("v9-feet_worship", "Feet, Heels & Stockings Worship", "premium", "explicit", "explicit", "feet_4_toes_curled_bed", "feet_toes_curled", ["feet", "soles", "toes", "barefoot", "nude", "bedroom"], "nude", "feet_soles",
+        "{pose_feet_curled}"),
+      mk("v9-feet_worship", "Feet, Heels & Stockings Worship", "premium", "explicit", "explicit", "feet_5_footjob_pov_white", "feet_footjob_pov", ["feet", "soles", "footjob", "pov", "partnered", "white_partner"], "nude", "feet_footjob",
+        `f00t, footjob, penis between feet, male pov, soles pov, LookDaal, Detailed Emotions and Expressions, Candid first-person male POV looking down across the bed in {room}: she reclines completely naked propped back on her bare elbows on the rumpled sheets facing the camera with both bare legs extended straight toward the viewer, pressing the smooth soft bare soles and neatly pedicured curled toes of both feet snugly around the single thick erect pale cock of ${WHITE_MAN} (cropped strictly from his bare waist and thighs at the bottom edge of the frame) stroking his shaft cleanly between her bare arches, locking intense hooded bedroom eyes straight into the lens with a wicked teasing parted-lip smirk, natural 5 toes per foot, natural even skin tone.`),
+      mk("v9-feet_worship", "Feet, Heels & Stockings Worship", "premium", "explicit", "explicit", "feet_6_footjob_pov_bbc", "feet_footjob_pov", ["feet", "soles", "footjob", "pov", "partnered", "bbc"], "nude", "feet_footjob",
+        `f00t, footjob, penis between feet, male pov, soles pov, LookDaal, Detailed Emotions and Expressions, Candid first-person male POV looking down across the bed in {room}: she reclines completely naked propped back on her bare elbows on the rumpled sheets facing the camera with both bare legs extended straight toward the viewer, pressing the smooth soft bare soles and neatly pedicured curled toes of both feet snugly around the single thick erect dark-brown cock of ${BLACK_MAN} (cropped strictly from his bare dark-brown waist and thighs at the bottom edge of the frame) stroking his shaft cleanly between her bare arches, locking intense hooded bedroom eyes straight into the lens with a wicked teasing parted-lip smirk, natural 5 toes per foot, natural even skin tone.`),
     ],
   },
   {
@@ -633,6 +673,31 @@ export const BUILTIN_WAVES: WavePreset[] = [
         "1boy, hetero, ntr, viewer pov, standing beside bed, completely nude, arm around muscular dark-skinned male shoulder, holding key, padlock key toward viewer, smug, teasing smirk, looking at viewer, {room}"),
       mk("v9-chastity_cuck", "Chastity & Keyholder Cuckold", "premium", "explicit", "explicit", "chastity_4_denied_corner_voyeur", "cuckold_pov_glance", ["cuckold_pov", "chastity_keyholder", "doggy", "bbc", "anime"], "nude", "auto",
         "1boy, hetero, ntr, viewer pov, from side, doggystyle, all fours, completely nude, dark-skinned male, bbc, large penis, vaginal penetration, looking back over shoulder at viewer, smug, teasing smirk, blush, {room}", true),
+    ],
+  },
+  {
+    id: "anime_wave_d",
+    name: "Anime Wave D · Feet, Heels & Stockings Worship",
+    badge: "Anime D",
+    summary: "1 set = 6 Danbooru shots/char (v9-feet_worship · Bare soles POV, arched stilettos, stockings peel-off, curled toes & White/BBC Footjob POV · civitai.red Anima LoRAs)",
+    builtin: true,
+    defaultTarget: "anime",
+    defaultEngine: "anima",
+    globalPrefix: "",
+    globalSuffix: "",
+    shots: [
+      mk("v9-feet_worship", "Feet, Heels & Stockings Worship", "premium", "explicit", "suggestive", "feet_1_bare_soles_pov", "feet_soles_pov", ["feet", "soles", "pov", "barefoot", "toes", "anime"], "lingerie", "feet_soles",
+        "{pose_anime_feet_soles}"),
+      mk("v9-feet_worship", "Feet, Heels & Stockings Worship", "premium", "explicit", "suggestive", "feet_2_arched_stilettos", "feet_heels_worship", ["feet", "heels", "stilettos", "dominant_pose", "pov", "anime"], "lingerie", "feet_heels",
+        "{pose_anime_feet_heels}"),
+      mk("v9-feet_worship", "Feet, Heels & Stockings Worship", "premium", "explicit", "suggestive", "feet_3_stockings_peel", "feet_stockings_peel", ["feet", "stockings", "thighs", "lingerie", "tease", "anime"], "lingerie", "feet_stockings",
+        "{pose_anime_feet_stockings}"),
+      mk("v9-feet_worship", "Feet, Heels & Stockings Worship", "premium", "explicit", "explicit", "feet_4_toes_curled_bed", "feet_toes_curled", ["feet", "soles", "toes", "barefoot", "nude", "bedroom", "anime"], "nude", "feet_soles",
+        "{pose_anime_feet_curled}"),
+      mk("v9-feet_worship", "Feet, Heels & Stockings Worship", "premium", "explicit", "explicit", "feet_5_footjob_pov_white", "feet_footjob_pov", ["feet", "soles", "footjob", "pov", "partnered", "white_partner", "anime"], "nude", "feet_footjob",
+        "1boy, hetero, male pov, footjob, @footRepair, foot on penis, penis between feet, soles, 5toes, toes, barefoot, completely nude, lying on bed, leaning back, spread legs, fair-skinned male, pale penis, precum, looking at viewer, smug, teasing smirk, half-closed eyes, blush, {room}"),
+      mk("v9-feet_worship", "Feet, Heels & Stockings Worship", "premium", "explicit", "explicit", "feet_6_footjob_pov_bbc", "feet_footjob_pov", ["feet", "soles", "footjob", "pov", "partnered", "bbc", "anime"], "nude", "feet_footjob",
+        "1boy, hetero, male pov, footjob, @footRepair, foot on penis, penis between feet, soles, 5toes, toes, barefoot, completely nude, lying on bed, leaning back, spread legs, dark-skinned male, bbc, large penis, size difference, precum, looking at viewer, smug, teasing smirk, half-closed eyes, blush, {room}"),
     ],
   },
   {
@@ -1024,12 +1089,20 @@ export function resolveShotPreview(
     const charLoras = (c.loras ?? [])
       .filter((l) => !l.off && l.strength !== 0)
       .map((l) => `${l.name.split("/").pop()?.replace(/\.safetensors$/i, "")} @${l.strength}`);
+    const recipeLoras: string[] = [];
+    if (engine === "anima") {
+      if (shot.recipe === "feet_soles") recipeLoras.push("FootWorship Anima @0.62", "FootRepair Anima @0.45");
+      else if (shot.recipe === "feet_heels") recipeLoras.push("ThongHighHeels Anima @0.65", "FootRepair Anima @0.40");
+      else if (shot.recipe === "feet_stockings") recipeLoras.push("PantyhoseFeet Anima @0.68", "FootRepair Anima @0.38");
+      else if (shot.recipe === "feet_footjob") recipeLoras.push("Footjob Male POV Anima @0.72", "FootRepair Anima @0.42");
+    }
+    const allLoras = [...charLoras, ...recipeLoras];
     const head = globalPrefix.trim() || "masterpiece, best quality, very aesthetic, absurdres, score_9, score_8";
     return {
       dna,
       unet: ckMap[animeCheckpoint] || "Anima 2B",
       refCutout: engine === "noob" ? "Direct Front Ref (IP-Adapter · 0 cutouts)" : "Zero Cutouts (Tag-DNA + LoRA · 0s)",
-      loras: charLoras.length ? charLoras : ["Clean Checkpoint Stack (no extra LoRA)"],
+      loras: allLoras.length ? allLoras : ["Clean Checkpoint Stack (no extra LoRA)"],
       prompt: `${head}, ${ratingTag}, 1girl, mature female, adult woman, ${rep.anime_dna}, ${body}`,
     };
   }
@@ -1053,6 +1126,12 @@ export function resolveShotPreview(
   else if (recipe === "solo_creampie") loras.push(shot.isRear ? "Cum @0.55" : "Cum @0.60", shot.isRear ? "Wet @0.35" : "Wet @0.40");
   else if (recipe === "clean_target") loras.push("Look @0.35", "Emotions @0.35");
   else if (recipe === "cuck_clean") loras.push("Snofs @0.38");
+  else if (recipe === "feet_soles") {
+    if (effMode === "nude") loras.push("Soles v2 Pro @0.65", "Feet @0.35", "Nude @0.25", "Emotions @0.20");
+    else loras.push("Soles v2 Pro @0.72", "Feet @0.32", "Emotions @0.22");
+  } else if (recipe === "feet_heels") loras.push("High Heels @0.65", "Shoes & Pantyhose @0.30", "SnapV2 @0.25", "Look @0.25");
+  else if (recipe === "feet_stockings") loras.push("Shoes & Pantyhose @0.65", "Feet @0.32", "SnapV2 @0.25", "Emotions @0.22");
+  else if (recipe === "feet_footjob") loras.push("Footjob POV @0.72", "Soles v2 Pro @0.32", "Wet @0.20", "Look @0.20");
   else if (recipe === "nude_solo") loras.push("Nude @0.30");
   if (shot.isRear && dna.pawgWeight > 0) loras.push(`PAWGK2.2 @${dna.pawgWeight} (rear-only)`);
   const head = globalPrefix.trim() || "Crisp authentic candid modern iPhone 15 photograph filling the frame edge to edge";
