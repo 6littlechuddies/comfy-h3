@@ -1182,7 +1182,7 @@ export function WaveWorkspace() {
 
   const triggerDriveBackup = async () => {
     try {
-      const r = await fetch("/studio-api/proton?force=1", { method: "POST" });
+      const r = await fetch("/studio-api/proton?force=1&preempt=1", { method: "POST" });
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
       toast("Forced Google Drive backup started!", "good", "batch");
     } catch (e) {

@@ -203,22 +203,32 @@ STUDIO_API = "http://127.0.0.1:18190/studio-api/proton"
 
 
 def proton_final(timeout=1800):
-    """Proton Drive as the backup: one last full save (your Studio results + an export of everything else), and only a
-    save that finished without an error counts — otherwise the rental is stopped, not destroyed"""
+    """Proton/Google Drive as the backup: one last full save (preempting any wedged background sync, up to 2 attempts),
+    and only a save that finished without an error counts — otherwise the rental is stopped, not destroyed"""
     if not PROTON: return False
-    try:
-        t0 = time.time()
-        urllib.request.urlopen(urllib.request.Request(STUDIO_API, data=b"", method="POST"), timeout=30).read()
-        time.sleep(5)
-        while time.time() - t0 < timeout:
-            with urllib.request.urlopen(STUDIO_API, timeout=15) as r: st = json.load(r)
-            if not st.get("running"):
-                ok = st.get("state") == "ok" and (st.get("last_ok") or 0) >= t0
-                print(("Proton Drive: final save ok" if ok else f"!! Proton Drive final save failed: {st.get('error', '')[:300]}"), flush=True)
-                return ok
+    deadline = time.time() + timeout
+    for attempt in range(1, 3):
+        try:
+            t0 = time.time()
+            url = f"{STUDIO_API}?force=1&preempt=1"
+            urllib.request.urlopen(urllib.request.Request(url, data=b"", method="POST"), timeout=30).read()
+            time.sleep(5)
+            while time.time() < deadline:
+                with urllib.request.urlopen(STUDIO_API, timeout=15) as r: st = json.load(r)
+                if not st.get("running"):
+                    ok = st.get("state") == "ok" and (st.get("last_ok") or 0) >= t0 - 2
+                    print((f"Drive final save ok (attempt {attempt})" if ok else f"!! Drive final save failed (attempt {attempt}): {st.get('error', '')[:300]}"), flush=True)
+                    if ok:
+                        return True
+                    err_low = str(st.get("error") or "").lower()
+                    if any(k in err_low for k in ("drive is full", "invalid_grant", "sign-in")):
+                        return False
+                    break
+                time.sleep(10)
+        except Exception as e:  # noqa: BLE001
+            print(f"!! Drive final save (attempt {attempt}): {e}", flush=True)
+        if attempt < 2 and time.time() + 30 < deadline:
             time.sleep(10)
-    except Exception as e:  # noqa: BLE001
-        print(f"!! Proton Drive final save: {e}", flush=True)
     return False
 
 

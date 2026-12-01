@@ -982,7 +982,7 @@ const useSaveEnd = create<{ watching: boolean }>(() => ({ watching: false }));
 /** the chip while a save-and-shut-down runs */
 function SaveEndChip() {
   const watching = useSaveEnd((s) => s.watching);
-  const [st, setSt] = useState<{ state: string; error: string } | null>(null);
+  const [st, setSt] = useState<{ state: string; error: string; sync?: { phase?: string } } | null>(null);
   useEffect(() => {
     if (!watching) return;
     const t = setInterval(() => fetch("/studio-api/save-end").then((r) => r.json()).then((d) => {
@@ -993,8 +993,10 @@ function SaveEndChip() {
     return () => clearInterval(t);
   }, [watching]);
   if (!watching) return null;
+  const phaseMap: Record<string, string> = { setup: "connecting", kept: "syncing reference photos", export: "saving characters & settings", prune: "tidying old exports", results: "uploading new results", bundles: "updating previews" };
+  const phaseLabel = st?.sync?.phase ? (phaseMap[st.sync.phase] ?? st.sync.phase) : "";
   return createPortal(<div className="fixed bottom-14 left-1/2 z-[95] flex -translate-x-1/2 items-center gap-2 border border-accent bg-panel px-4 py-2 text-[13px] shadow-xl">
-    <span className="pulse text-accent">●</span>{st?.state === "ending" ? "Saved — the rental is shutting down. You can close this tab." : "Saving everything to your drive… (you can close this tab — it finishes and shuts down by itself)"}</div>, document.body);
+    <span className="pulse text-accent">●</span>{st?.state === "ending" ? "Saved — the rental is shutting down. You can close this tab." : `Saving everything to your drive${phaseLabel ? ` (${phaseLabel})` : ""}… (you can close this tab — it finishes and shuts down by itself)`}</div>, document.body);
 }
 
 /** a full drive (or a backup that keeps failing) stays on screen until it's fixed: nothing new is being saved */
@@ -1015,7 +1017,7 @@ function DriveWarn() {
       <span className={cx("font-bold", rateLimited ? "text-accent" : "text-bad")}>{full ? "YOUR GOOGLE DRIVE IS FULL" : rateLimited ? "GOOGLE DRIVE RATE-LIMITED" : "BACKUP TO YOUR DRIVE FAILED"}</span>
       <span className="min-w-0 flex-1 truncate text-ink/80" title={err}>{full ? "Nothing new is being saved — characters, names and profiles made on this rental are only here. Free space (Storage → empty the drive's trash, prune exports, delete old results) or add storage, then ⋯ → Send to drive now." : rateLimited ? "Google Drive briefly throttled API requests (your Drive is NOT full). Backups automatically retry on the next cycle or when you click Try again." : err}</span>
       <button className="press border border-line px-2.5 py-1 text-ink hover:border-accent" onClick={() => import("./components/Storage").then((m) => m.openStorage()).catch(() => {})}>Storage</button>
-      <button className="press border border-line px-2.5 py-1 text-ink hover:border-accent" onClick={() => { fetch("/studio-api/proton?force=1", { method: "POST" }).then(() => useJobs.getState().toast("Trying the drive again…", "info")); setTimeout(() => fetch("/studio-api/proton").then((r) => r.json()).then((d) => setErr(d?.on && d.state === "error" ? String(d.error || "") : "")).catch(() => {}), 8000); }}>Try again</button>
+      <button className="press border border-line px-2.5 py-1 text-ink hover:border-accent" onClick={() => { fetch("/studio-api/proton?force=1&preempt=1", { method: "POST" }).then(() => useJobs.getState().toast("Trying the drive again…", "info")); setTimeout(() => fetch("/studio-api/proton").then((r) => r.json()).then((d) => setErr(d?.on && d.state === "error" ? String(d.error || "") : "")).catch(() => {}), 8000); }}>Try again</button>
       <button aria-label="Hide" title="Hide (it comes back if a different problem shows up — Storage still shows it)" className="press px-1.5 text-[16px] leading-none text-muted hover:text-ink"
         onClick={() => { const k = kindOf(err); setHid(k); try { sessionStorage.setItem("h3.drivewarn.hid", k); } catch { /* private mode */ } }}>×</button>
     </div>, document.body);
