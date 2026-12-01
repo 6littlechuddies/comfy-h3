@@ -10653,9 +10653,10 @@ def _wave_expr_profile(shot: dict) -> dict | None:
         }
     if (
         recipe == "solo_creampie"
+        or "eyes_closed_moan" in tags
         or "creampie" in ftag or "creampie" in tags
         or "fingering" in ftag or "fingering" in tags
-        or "vibrator" in ftag or "vibrator" in tags
+        or (("vibrator" in ftag or "vibrator" in tags) and "lip_bite" not in tags and "playful_tease" not in tags)
         or "missionary" in ftag or "missionary" in tags
     ):
         return {
@@ -10670,6 +10671,8 @@ def _wave_expr_profile(shot: dict) -> dict | None:
     if (
         recipe in ("cuck_clean", "pov_cowgirl", "keyholder")
         or "chastity" in ftag or "cuck_" in ftag or "cowgirl" in ftag
+        or "findom_" in ftag or "strapon_" in ftag
+        or "smug_dominant" in tags
         or ("cuckold_pov" in tags and "finish_" not in ftag)
     ):
         return {
@@ -10998,6 +11001,11 @@ def _wave_anime_negative(shot: dict) -> str:
         extra.append("nude, naked, nipples, areola, pussy, explicit, nsfw, topless, see-through, sex, cum")
     if is_rear or "doggy" in ftag or "doggy" in tags:
         extra.append("breasts facing camera, front view torso, front view chest, twisted torso")
+    if "feet" in tags or "feet" in ftag or "foot" in ftag:
+        extra.append("bad feet, extra toes, fused toes, missing toes, deformed feet")
+    set_key = str(shot.get("setKey") or "").lower()
+    if any(k in ftag or k in set_key for k in ("bondage", "rough", "spank")):
+        extra.append("crying, tears, scared, distressed, bruise, bruises, blood, injury, wound, nonconsensual")
     return ", ".join([base, *extra])
 
 
