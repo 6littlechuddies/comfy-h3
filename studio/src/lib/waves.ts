@@ -8,6 +8,7 @@ export type WaveMode = "nude" | "lingerie" | "sfw_swap" | "sfw_keep" | "cosplay_
 export type WaveRefMode = "auto" | "nude" | "clothed";
 export type WaveEngine = "auto" | "krea2" | "anima" | "noob";
 export type AnimeCheckpointPref = "auto" | "hoseki" | "janima" | "unholy" | "base";
+export type AnimeSpeedTier = "quality" | "fast" | "hybrid_turbo" | "full_turbo";
 export const COSPLAY_BENCHMARK_NAMES = [
   "Albado", "Janey", "Eve", "Lupe", "Mirka", "Cantara", "Wren", "Ade", "Tiva",
 ] as const;
@@ -104,6 +105,8 @@ export interface WaveOptions {
   recast_ethnicity?: boolean; // optional non-destructive 8-step ethnic [REF] re-cast (e.g. Ade/Tiva benchmark)
   // Anime Wave Engine options (Anima 2B / NoobAI-XL + 5-layer zero-loss efficiency stack)
   anime_checkpoint?: AnimeCheckpointPref;
+  anime_speed_tier?: AnimeSpeedTier;
+  anime_easycache?: boolean;
   anime_sampler?: "euler_a" | "er_sde";
   anime_fp8?: boolean;
   anime_hires?: boolean;
@@ -130,6 +133,8 @@ export const DEFAULT_WAVE_OPTIONS: WaveOptions = {
   skip_existing_sets: false,
   recast_ethnicity: false,
   anime_checkpoint: "auto",
+  anime_speed_tier: "quality",
+  anime_easycache: false,
   anime_sampler: "er_sde",
   anime_fp8: false,
   anime_hires: true,
@@ -194,7 +199,10 @@ export interface WaveEnvInfo {
   runs: WaveRunStatus[];
   active_id: string | null;
   gpus: number;
+  cards?: number;
+  workers_per_gpu?: number;
   has_sam3: boolean;
+  has_easycache?: boolean;
   has_torch_compile?: boolean;
   pose_pools?: Record<string, number>;
   models: {
@@ -207,6 +215,7 @@ export interface WaveEnvInfo {
     anima_base?: boolean;
     hoseki?: boolean;
     janima?: boolean;
+    anime_turbo?: boolean;
     noob?: boolean;
     anime_upscaler?: boolean;
     ipadapter?: boolean;
@@ -978,6 +987,7 @@ export function resolveShotPreview(
   quickOpts?: { vibe?: string; isDom?: boolean },
   engine: WaveEngine = "auto",
   animeCheckpoint: AnimeCheckpointPref = "auto",
+  animeSpeedTier: AnimeSpeedTier = "quality",
 ) {
   const dna = previewCharacterDna(c, useBodyDna, tierOverride, quickOpts);
   const isAnime = engine === "anima" || engine === "noob" || (engine === "auto" && c.style === "anime");
@@ -1011,9 +1021,15 @@ export function resolveShotPreview(
     const ckMap: Record<AnimeCheckpointPref, string> = {
       auto: engine === "noob" ? "NoobAI-XL / Unholy Desire" : "Auto (Hoseki → JANIMA 2.9B)",
       hoseki: "Hoseki LustrousMix [Anima v1.0]",
-      janima: "JANIMA 2.9B (FP8 Fast)",
+      janima: "JANIMA 2.9B (BF16 + Kitchen)",
       unholy: engine === "noob" ? "Unholy Desire Mix (SDXL)" : "Unholy Desire DarkSerenity (Anima)",
       base: "Anima Base v1.0",
+    };
+    const tierLbl: Record<AnimeSpeedTier, string> = {
+      quality: "BF16 20+8",
+      fast: "Tier 1 · EasyCache + 5st anime_6B",
+      hybrid_turbo: "Tier 2 · CFG=4 P1 + 3st CFG=1 Turbo P2",
+      full_turbo: "Tier 3 · Full 6+3 CFG=1 Turbo",
     };
     const ratingTag =
       shot.rating === "sfw" || shot.mode === "sfw_keep" || shot.mode === "sfw_swap"
@@ -1024,10 +1040,13 @@ export function resolveShotPreview(
     const charLoras = (c.loras ?? [])
       .filter((l) => !l.off && l.strength !== 0)
       .map((l) => `${l.name.split("/").pop()?.replace(/\.safetensors$/i, "")} @${l.strength}`);
+    if (engine !== "noob" && (animeSpeedTier === "hybrid_turbo" || animeSpeedTier === "full_turbo")) {
+      charLoras.push(`anima_turbo_4step_v3 @1.0 (${animeSpeedTier === "hybrid_turbo" ? "P2 only" : "P1+P2"})`);
+    }
     const head = globalPrefix.trim() || "masterpiece, best quality, very aesthetic, absurdres, score_9, score_8";
     return {
       dna,
-      unet: ckMap[animeCheckpoint] || "Anima 2B",
+      unet: `${ckMap[animeCheckpoint] || "Anima 2B"} · ${tierLbl[animeSpeedTier] || "BF16 20+8"}`,
       refCutout: engine === "noob" ? "Direct Front Ref (IP-Adapter · 0 cutouts)" : "Zero Cutouts (Tag-DNA + LoRA · 0s)",
       loras: charLoras.length ? charLoras : ["Clean Checkpoint Stack (no extra LoRA)"],
       prompt: `${head}, ${ratingTag}, 1girl, mature female, adult woman, ${rep.anime_dna}, ${body}`,

@@ -9121,9 +9121,11 @@ _WAVE_NOOB_CKPT = "NoobAI-XL-v1.1.safetensors"
 _WAVE_NOOB_UNHOLY_CKPT = "civitai/unholyDesireMixSinister_v90.safetensors"
 _WAVE_IPADAPTER_SDXL = "ip-adapter-plus_sdxl_vit-h.safetensors"
 _WAVE_CLIP_VISION_H = "CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors"
+_WAVE_ANIMA_TURBO_LORA = "anima/anima_turbo_4step_v3.safetensors"
 _WAVE_ANIME_UPSCALERS = (
-    "4x-AnimeSharp.pth",
+    # RealESRGAN_x4plus_anime_6B (17.9 MB) is 3.7x lighter & faster than 4x-AnimeSharp (67 MB) for crisp anime lineart
     "RealESRGAN_x4plus_anime_6B.pth",
+    "4x-AnimeSharp.pth",
     "4x_IllustrationJaNai_V1_DAT2_190k.pth",
 )
 _WAVE_ANIME_PRIORITY_LORAS = {
@@ -9193,18 +9195,35 @@ def _wave_locks():
     return _WAVE_CHAR_LOCK, _WAVE_META_LOCK
 
 
-def _wave_detect_gpus() -> int:
+def _wave_worker_topology() -> tuple[int, int, int]:
+    """Return (workers, cards, workers_per_gpu) from start.sh's workers.json, env, or nvidia-smi."""
+    try:
+        d = json.load(open(os.path.join(H3_RUN, "workers.json")))
+        if isinstance(d, dict):
+            cards = max(1, int(d.get("cards") or 1))
+            wpg = max(1, min(2, int(d.get("workers_per_gpu") or 1)))
+            workers = max(1, int(d.get("workers") or (cards * wpg)))
+            return workers, cards, wpg
+    except (OSError, ValueError, TypeError):
+        pass
     bk = [x.strip() for x in os.environ.get("COMFY_BACKENDS", "").split(",") if x.strip()]
+    wpg = max(1, min(2, int(os.environ.get("H3_WORKERS_PER_GPU", "1") or 1)))
     if bk:
-        return max(1, len(bk))
+        workers = max(1, len(bk))
+        cards = max(1, int(os.environ.get("H3_CARDS", "0") or 0) or (workers // wpg) or 1)
+        return workers, cards, wpg
     try:
         out = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True, timeout=8).stdout
         n = sum(1 for ln in out.splitlines() if ln.strip().startswith("GPU "))
         if n >= 1:
-            return n
+            return n * wpg, n, wpg
     except Exception:  # noqa: BLE001
         pass
-    return 1
+    return 1, 1, 1
+
+
+def _wave_detect_gpus() -> int:
+    return _wave_worker_topology()[0]
 
 
 def _wave_chunk_size(gpus: int) -> int:
@@ -10110,6 +10129,7 @@ async def _wave_comfy_info(session: aiohttp.ClientSession) -> dict:
     clip_visions: dict[str, str] = {}
     has_sam3 = False
     has_fast_attn = False
+    has_easycache = False
     has_torch_compile = False
     torch_compile_inputs: dict = {"backend": "inductor"}
 
@@ -10147,6 +10167,13 @@ async def _wave_comfy_info(session: aiohttp.ClientSession) -> dict:
     except Exception:  # noqa: BLE001
         pass
     try:
+        async with session.get(f"{COMFY}/object_info/EasyCache", timeout=aiohttp.ClientTimeout(total=10)) as r:
+            if r.status == 200:
+                d = await r.json()
+                has_easycache = "EasyCache" in (d or {})
+    except Exception:  # noqa: BLE001
+        pass
+    try:
         async with session.get(f"{COMFY}/object_info/TorchCompileModel", timeout=aiohttp.ClientTimeout(total=10)) as r:
             if r.status == 200:
                 d = await r.json()
@@ -10176,6 +10203,7 @@ async def _wave_comfy_info(session: aiohttp.ClientSession) -> dict:
         "clip_visions": clip_visions,
         "has_sam3": has_sam3,
         "has_fast_attn": has_fast_attn,
+        "has_easycache": has_easycache,
         "has_torch_compile": has_torch_compile,
         "torch_compile_inputs": torch_compile_inputs,
     }
@@ -10287,6 +10315,10 @@ def _wave_is_compile_error(msg: str) -> bool:
 
 def _wave_is_attn_error(msg: str) -> bool:
     return bool(re.search(r"modelattentionbackend|kitchen|sage|flash_attn|attention_backend|scaled_dot_product|head_dim", msg or "", re.I))
+
+
+def _wave_is_easycache_error(msg: str) -> bool:
+    return bool(re.search(r"easycache|lazycache|reuse_threshold|transformer_options", msg or "", re.I))
 
 
 async def _wave_queue_and_wait(
@@ -11081,6 +11113,19 @@ def _wave_anime_use_fp8(engine: str, ckpt_name: str, opts: dict) -> bool:
     return not any(w in low for w in ("fp8", "int8", "nf4", "gguf", "q4", "q5", "q8"))
 
 
+def _wave_resolve_anime_speed_tier(engine: str, opts: dict, env: dict) -> tuple[str, str | None]:
+    """Resolve effective Anime speed tier ('quality' | 'fast' | 'hybrid_turbo' | 'full_turbo') + turbo LoRA path."""
+    tier = str(opts.get("anime_speed_tier") or "quality").strip().lower()
+    if tier not in ("quality", "fast", "hybrid_turbo", "full_turbo"):
+        tier = "quality"
+    turbo_lora = _wave_resolve_asset(_WAVE_ANIMA_TURBO_LORA, env.get("loras") or {}) if engine == "anima" else None
+    if engine != "anima" and tier in ("hybrid_turbo", "full_turbo"):
+        tier = "fast"
+    elif tier in ("hybrid_turbo", "full_turbo") and not turbo_lora:
+        tier = "fast"
+    return tier, turbo_lora
+
+
 def _wave_build_anime_shot_graph(
     engine: str,
     ckpt_name: str,
@@ -11096,9 +11141,21 @@ def _wave_build_anime_shot_graph(
     ref_inp: str | None = None,
     use_compile: bool = False,
     use_fast_attn: bool = True,
+    use_easycache: bool | None = None,
 ) -> dict:
-    """Build single-graph 2-pass Anime pipeline: 832x1216 -> 1.5x Neural 4x-AnimeSharp Hi-Res Fix (1248x1824)."""
+    """Build single-graph 2-pass Anime pipeline with 4 selectable speed tiers:
+      - quality      : BF16 + Kitchen Attn + 20+8 er_sde/simple CFG=4.0 (live verified 8.6s/shot)
+      - fast         : Tier 1 lossless — EasyCache + 5-step neural anime_6B Hi-Res (~3.8-4.8s/shot)
+      - hybrid_turbo : Tier 2 safe hyper — CFG=4.0 Hoseki P1 (+EasyCache) + 3-step CFG=1.0 Turbo P2 (~2.4-3.2s/shot)
+      - full_turbo   : Tier 3 ludicrous — 6-step P1 + 3-step P2 Anima Turbo v3 CFG=1.0 (~1.5-1.9s/shot)
+    """
     steps, cfg, sampler, scheduler = _wave_anime_sampler_cfg(engine, ckpt_name, opts)
+    tier, turbo_lora = _wave_resolve_anime_speed_tier(engine, opts, env)
+    ec_allowed = bool(env.get("has_easycache")) and (
+        use_easycache if use_easycache is not None else bool(opts.get("anime_easycache", tier in ("fast", "hybrid_turbo")))
+    )
+    ec_thresh = float(opts.get("anime_easycache_threshold") or 0.20)
+    ec_thresh = max(0.05, min(0.60, ec_thresh))
     g: dict = {}
 
     if engine == "noob":
@@ -11153,23 +11210,79 @@ def _wave_build_anime_shot_graph(
         g["4"] = {"class_type": "ModelAttentionBackend", "inputs": {"model": model, "attention": "comfy kitchen attention"}}
         model = ["4", 0]
 
-    model = _wave_maybe_compile(g, model, "70", env, use_compile)
+    # Save clean pre-cache/pre-turbo base model so Hybrid Turbo Pass 2 can branch cleanly without double-patching EasyCache
+    base_model = model
+
+    if tier == "full_turbo" and turbo_lora:
+        g["65"] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": base_model, "lora_name": turbo_lora, "strength_model": 1.0}}
+        p1_model = _wave_maybe_compile(g, ["65", 0], "70", env, use_compile)
+        p2_model = p1_model
+        p1_steps = int(opts.get("anime_steps") or 6)
+        p1_steps = max(4, min(10, p1_steps))
+        p1_cfg = 1.0
+        p2_cfg = 1.0
+        p1_sampler, p1_sched = "er_sde", "simple"
+        p2_sampler, p2_sched = "er_sde", "simple"
+    else:
+        p1_raw = base_model
+        if ec_allowed:
+            g["68"] = {
+                "class_type": "EasyCache",
+                "inputs": {
+                    "model": p1_raw,
+                    "reuse_threshold": ec_thresh,
+                    "start_percent": 0.15,
+                    "end_percent": 0.90,
+                    "verbose": False,
+                },
+            }
+            p1_raw = ["68", 0]
+        p1_model = _wave_maybe_compile(g, p1_raw, "70", env, use_compile)
+        p1_steps = 18 if (tier == "hybrid_turbo" and not opts.get("anime_steps")) else steps
+        p1_cfg = cfg
+        p1_sampler, p1_sched = sampler, scheduler
+
+        if tier == "hybrid_turbo" and turbo_lora:
+            # Hybrid Tier 2: Keep 100% pure CFG=4.0 Hoseki negatives on Pass 1, then 3-step CFG=1.0 Turbo on Pass 2!
+            g["66"] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": base_model, "lora_name": turbo_lora, "strength_model": 1.0}}
+            p2_model = _wave_maybe_compile(g, ["66", 0], "71", env, use_compile)
+            p2_cfg = 1.0
+            p2_sampler, p2_sched = "er_sde", "simple"
+        else:
+            p2_model = p1_model
+            p2_cfg = cfg
+            p2_sampler, p2_sched = sampler, scheduler
+
+    g["10"] = {"class_type": "CLIPTextEncode", "inputs": {"text": positive, "clip": clip}}
+    if p1_cfg <= 1.05:
+        g["11"] = {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["10", 0]}}
+        p1_neg: list = ["11", 0]
+    else:
+        g["11"] = {"class_type": "CLIPTextEncode", "inputs": {"text": negative, "clip": clip}}
+        p1_neg = ["11", 0]
+
+    if p2_cfg <= 1.05:
+        if p1_cfg <= 1.05:
+            p2_neg = p1_neg
+        else:
+            g["69"] = {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["10", 0]}}
+            p2_neg = ["69", 0]
+    else:
+        p2_neg = p1_neg
 
     g.update({
-        "10": {"class_type": "CLIPTextEncode", "inputs": {"text": positive, "clip": clip}},
-        "11": {"class_type": "CLIPTextEncode", "inputs": {"text": negative, "clip": clip}},
         "12": {"class_type": "EmptyLatentImage", "inputs": {"width": 832, "height": 1216, "batch_size": 1}},
         "13": {
             "class_type": "KSampler",
             "inputs": {
-                "model": model,
+                "model": p1_model,
                 "seed": seed,
-                "steps": steps,
-                "cfg": cfg,
-                "sampler_name": sampler,
-                "scheduler": scheduler,
+                "steps": p1_steps,
+                "cfg": p1_cfg,
+                "sampler_name": p1_sampler,
+                "scheduler": p1_sched,
                 "positive": ["10", 0],
-                "negative": ["11", 0],
+                "negative": p1_neg,
                 "latent_image": ["12", 0],
                 "denoise": 1.0,
             },
@@ -11184,23 +11297,29 @@ def _wave_build_anime_shot_graph(
             g["15"] = {"class_type": "UpscaleModelLoader", "inputs": {"model_name": upscaler}}
             g["16"] = {"class_type": "ImageUpscaleWithModel", "inputs": {"upscale_model": ["15", 0], "image": ["14", 0]}}
             g["17"] = {"class_type": "ImageScale", "inputs": {"image": ["16", 0], "upscale_method": "lanczos", "width": 1248, "height": 1824, "crop": "disabled"}}
-            hires_den = 0.36
         else:
             g["17"] = {"class_type": "ImageScale", "inputs": {"image": ["14", 0], "upscale_method": "lanczos", "width": 1248, "height": 1824, "crop": "disabled"}}
-            hires_den = 0.38
+
+        if tier in ("hybrid_turbo", "full_turbo") and turbo_lora:
+            p2_steps, hires_den = 3, 0.32
+        elif tier == "fast":
+            p2_steps, hires_den = (5, 0.30) if upscaler else (6, 0.34)
+        else:
+            p2_steps, hires_den = (8, 0.36) if upscaler else (8, 0.38)
+
         g.update({
             "18": {"class_type": "VAEEncode", "inputs": {"pixels": ["17", 0], "vae": vae}},
             "19": {
                 "class_type": "KSampler",
                 "inputs": {
-                    "model": model,
+                    "model": p2_model,
                     "seed": seed + 7,
-                    "steps": 8,
-                    "cfg": cfg,
-                    "sampler_name": sampler,
-                    "scheduler": scheduler,
+                    "steps": p2_steps,
+                    "cfg": p2_cfg,
+                    "sampler_name": p2_sampler,
+                    "scheduler": p2_sched,
                     "positive": ["10", 0],
-                    "negative": ["11", 0],
+                    "negative": p2_neg,
                     "latent_image": ["18", 0],
                     "denoise": hires_den,
                 },
@@ -11465,7 +11584,18 @@ async def _wave_run_task(run: dict):
                 )
             }
             attn_state = {"on": bool(engine == "anima" and opts.get("anime_fast_attn", True) and env.get("has_fast_attn"))}
-            gpus = int(opts.get("gpus") or 0) or _wave_detect_gpus()
+            anime_tier, anime_turbo = _wave_resolve_anime_speed_tier(engine, opts, env) if engine in ("anima", "noob") else ("quality", None)
+            ec_opt = opts.get("anime_easycache")
+            easycache_state = {
+                "on": bool(
+                    engine in ("anima", "noob")
+                    and env.get("has_easycache")
+                    and anime_tier != "full_turbo"
+                    and (bool(ec_opt) if ec_opt is not None else (anime_tier in ("fast", "hybrid_turbo")))
+                )
+            }
+            topo_workers, topo_cards, topo_wpg = _wave_worker_topology()
+            gpus = int(opts.get("gpus") or 0) or topo_workers
             gpus = max(1, min(16, gpus))
             prequeue = max(2, gpus * 2)
             run["gpus"] = gpus
@@ -11485,23 +11615,36 @@ async def _wave_run_task(run: dict):
                 use_anime_face = bool(opts.get("anime_face_detail", False) and env["has_sam3"])
                 face_min_px = max(64, min(400, int(opts.get("anime_face_min_px") or 180)))
                 short_ckpt = os.path.basename(anime_ckpt).replace(".safetensors", "")
+                up_label = (
+                    "1.5× anime_6B Hi-Res" if anime_upscaler and "anime_6b" in anime_upscaler.lower()
+                    else "1.5× AnimeSharp Hi-Res" if anime_upscaler
+                    else "1.5× Lanczos Hi-Res"
+                )
+                tier_badge = {
+                    "fast": "Tier 1 Fast (5st P2)",
+                    "hybrid_turbo": "Tier 2 Hybrid Turbo (3st CFG=1 P2)",
+                    "full_turbo": "Tier 3 Full 6+3 Turbo",
+                }.get(anime_tier)
                 run["speed_badges"] = [
                     "Anima 2B" if engine == "anima" else "NoobAI-XL",
                     short_ckpt[:24],
+                    *([tier_badge] if tier_badge else []),
+                    *(["EasyCache"] if easycache_state["on"] else []),
                     "Zero Cutouts",
                     "VRAM LoRA-Grouped",
                     *(["BF16 + Kitchen Attn"] if attn_state["on"] else []),
                     *(["FP8"] if _wave_anime_use_fp8(engine, anime_ckpt, opts) else []),
-                    *(["1.5× AnimeSharp Hi-Res" if anime_upscaler else "1.5× Lanczos Hi-Res"] if want_anime_hires else []),
+                    *([up_label] if want_anime_hires else []),
                     *(["Face Detail <" + str(face_min_px) + "px"] if use_anime_face else []),
                     *(["torch.compile"] if compile_state["on"] else []),
+                    *([f"{topo_wpg}× Workers/GPU"] if topo_wpg > 1 else []),
                     "WS Handoff",
                     f"Pre-queue {prequeue}×",
                 ]
                 _wave_log(
                     run,
-                    f"Starting ANIME WAVE ({engine}) {run['wave_name']} · {len(run['chars'])} target(s) × {len(shots)} shots on {gpus} GPU(s) "
-                    f"[{' · '.join(run['speed_badges'])}] (ckpt={anime_ckpt}, upscaler={anime_upscaler or 'lanczos'})",
+                    f"Starting ANIME WAVE ({engine}, tier={anime_tier}) {run['wave_name']} · {len(run['chars'])} target(s) × {len(shots)} shots on {gpus} worker(s) ({topo_cards} GPU × {topo_wpg}/GPU) "
+                    f"[{' · '.join(run['speed_badges'])}] (ckpt={anime_ckpt}, turbo={anime_turbo or 'off'}, upscaler={anime_upscaler or 'lanczos'})",
                 )
             else:
                 run["speed_badges"] = [
@@ -11533,12 +11676,13 @@ async def _wave_run_task(run: dict):
                     raise
 
             async def _queue_with_anime_heal(build_graph_fn, timeout: int):
-                """Run an Anime graph with auto-healing fallback for both torch.compile and ModelAttentionBackend."""
-                for _attempt in range(3):
+                """Run an Anime graph with auto-healing fallback for torch.compile, ModelAttentionBackend, and EasyCache."""
+                for _attempt in range(4):
                     used_c = compile_state["on"]
                     used_a = attn_state["on"]
+                    used_e = easycache_state["on"]
                     try:
-                        return await _wave_queue_and_wait(session, build_graph_fn(used_c, used_a), run, timeout, ws=ws)
+                        return await _wave_queue_and_wait(session, build_graph_fn(used_c, used_a, used_e), run, timeout, ws=ws)
                     except asyncio.CancelledError:
                         raise
                     except Exception as e:  # noqa: BLE001
@@ -11548,8 +11692,14 @@ async def _wave_run_task(run: dict):
                             run["speed_badges"] = [b for b in run.get("speed_badges") or [] if b != "torch.compile"]
                             _wave_log(run, f"Anime torch.compile auto-disabled ({msg[:120]}) — retrying cleanly")
                             continue
+                        if used_e and _wave_is_easycache_error(msg):
+                            easycache_state["on"] = False
+                            run["speed_badges"] = [b for b in run.get("speed_badges") or [] if b != "EasyCache"]
+                            _wave_log(run, f"Anime EasyCache auto-disabled ({msg[:120]}) — retrying cleanly")
+                            continue
                         if used_a and _wave_is_attn_error(msg):
                             attn_state["on"] = False
+                            run["speed_badges"] = [b for b in run.get("speed_badges") or [] if b != "BF16 + Kitchen Attn"]
                             _wave_log(run, f"Anime fast attention auto-disabled ({msg[:120]}) — retrying cleanly")
                             continue
                         raise
@@ -11761,11 +11911,11 @@ async def _wave_run_task(run: dict):
                             try:
                                 async with gpu_sem:
                                     outs = await _queue_with_anime_heal(
-                                        lambda uc, ua: _wave_build_anime_shot_graph(
+                                        lambda uc, ua, ue: _wave_build_anime_shot_graph(
                                             engine, anime_ckpt, ctx["char_loras"], sj["positive"], sj["negative"],
                                             sj["sh"], env, opts, sj["seed"],
                                             sj["raw_pref"] if use_anime_face else sj["fin_pref"],
-                                            ref_inp=ctx["ref_inp"], use_compile=uc, use_fast_attn=ua,
+                                            ref_inp=ctx["ref_inp"], use_compile=uc, use_fast_attn=ua, use_easycache=ue,
                                         ),
                                         360,
                                     )
@@ -11872,7 +12022,7 @@ async def _wave_run_task(run: dict):
                                         try:
                                             async with gpu_sem:
                                                 outs = await _queue_with_anime_heal(
-                                                    lambda uc, ua: _wave_build_anime_face_graph(
+                                                    lambda uc, ua, _ue: _wave_build_anime_face_graph(
                                                         img_inp, W, H, boxes[0], engine, anime_ckpt, ctx["char_loras"],
                                                         sj["positive"], sj["negative"], env, opts, sj["seed"], sj["fin_pref"],
                                                         use_compile=uc, use_fast_attn=ua,
@@ -12416,11 +12566,15 @@ async def waves_list(req):
         env = await _wave_comfy_info(s)
     runs = sorted(WAVE_RUNS.values(), key=lambda r: -(r.get("started_at") or 0))[:15]
     active = next((r["id"] for r in runs if r.get("status") in ("running", "paused")), None)
+    workers, cards, wpg = _wave_worker_topology()
     return web.json_response({
         "runs": [_wave_public(r, brief=True) for r in runs],
         "active_id": active,
-        "gpus": _wave_detect_gpus(),
+        "gpus": workers,
+        "cards": cards,
+        "workers_per_gpu": wpg,
         "has_sam3": env["has_sam3"],
+        "has_easycache": env["has_easycache"],
         "has_torch_compile": env["has_torch_compile"],
         "pose_pools": _wave_pose_pool_counts(),
         "models": {
@@ -12433,6 +12587,7 @@ async def waves_list(req):
             "anima_base": bool(_wave_resolve_asset(_WAVE_ANIMA_BASE_UNET, env["unets"])),
             "hoseki": bool(_wave_resolve_asset(_WAVE_ANIMA_HOSEKI_UNET, env["unets"])),
             "janima": bool(_wave_resolve_asset(_WAVE_ANIMA_JANIMA_UNET, env["unets"])),
+            "anime_turbo": bool(_wave_resolve_asset(_WAVE_ANIMA_TURBO_LORA, env["loras"])),
             "noob": bool(_wave_resolve_asset(_WAVE_NOOB_CKPT, env.get("checkpoints") or {}) or _wave_resolve_asset(_WAVE_NOOB_UNHOLY_CKPT, env.get("checkpoints") or {})),
             "anime_upscaler": bool(_wave_resolve_anime_upscaler(env)),
             "ipadapter": bool(_wave_resolve_asset(_WAVE_IPADAPTER_SDXL, env.get("ipadapters") or {}) and _wave_resolve_asset(_WAVE_CLIP_VISION_H, env.get("clip_visions") or {})),

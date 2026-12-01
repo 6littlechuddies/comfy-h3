@@ -66,6 +66,8 @@ checkpoints       https://huggingface.co/Laxhar/noobai-XL-1.1/resolve/main/NoobA
 # --- Tiny neural anime upscalers (~85 MB total) for 1.5x Anime Hi-Res Fix (832x1216 -> 1248x1824) ---
 upscale_models    https://huggingface.co/Kim2091/AnimeSharp/resolve/main/4x-AnimeSharp.pth  4x-AnimeSharp.pth  fallback=https://huggingface.co/utnah/esrgan/resolve/main/4x-AnimeSharp.pth
 upscale_models    https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth  RealESRGAN_x4plus_anime_6B.pth
+# --- Anima 4-step DP-DMD Turbo LoRA v3 (200 MB, sorryhyun/anima-turbo-4step; pure turbo, no style soup; CFG=1.0) ---
+loras/anima       https://huggingface.co/sorryhyun/anima-turbo-4step/resolve/main/anima_turbo_4step_v3.safetensors
 
 # @group animeref Anime sheets that copy the picture
 # --- IP-Adapter Plus for SDXL (h94/IP-Adapter, Apache-2.0) + the ViT-H image encoder: Illustrious looks at the character's
