@@ -31,29 +31,37 @@ WINDOW = 15
 KEYS_FILE = os.environ.get("HF_KEYS_FILE") or os.path.expanduser("~/.h3/hf_keys.txt")
 
 
-def _wait_for_key_file():
-    """with Proton Drive set up, give the Studio helper up to 90 s to bring hf_tokens.txt (it writes the file even when
-    there isn't one, so this only waits as long as the login takes)"""
-    cloud = os.environ.get("GDRIVE_TOKEN") or (os.environ.get("PROTON_USER") and os.environ.get("PROTON_PASSWORD"))  # Google Drive or Proton
-    if not cloud or os.environ.get("PROTON_KEYS") == "0": return
-    for _ in range(90):
-        if os.path.exists(KEYS_FILE): return
-        time.sleep(1)
-
-
-# Vast's template caps each environment value (~6 keys), so more keys go in HF_TOKENS_2, HF_TOKENS_3, … (any name that
-# starts with HF_TOKENS or HF_TOKEN), read in order.
-def _keys() -> list[str]:
+def _env_hf_keys() -> list[str]:
     def order(n: str):
         m = re.search(r"(\d+)$", n)
         return (0 if n in ("HF_TOKENS", "HF_TOKEN") else 1, int(m.group(1)) if m else 0, n)
     names = sorted((n for n in os.environ if re.fullmatch(r"HF_TOKENS?(_?\d+)?", n)), key=order)
     raw = ",".join(os.environ.get(n, "") for n in names)
-    try: raw += "," + ",".join(re.findall(r"hf_[A-Za-z0-9]{20,}", open(KEYS_FILE).read()))  # hf_tokens.txt from Proton Drive
-    except OSError: pass
     out: list[str] = []
     for k in re.split(r"[\s,;]+", raw):
         if k.startswith("hf_") and k not in out: out.append(k)
+    return out
+
+
+def _wait_for_key_file():
+    """with Drive set up, wait briefly for hf_tokens.txt ONLY when no HF key is already in env;
+    otherwise start downloading immediately and hot-reload Drive keys as soon as hf_keys.txt lands."""
+    if _env_hf_keys(): return
+    cloud = os.environ.get("GDRIVE_TOKEN") or (os.environ.get("PROTON_USER") and os.environ.get("PROTON_PASSWORD"))  # Google Drive or Proton
+    if not cloud or os.environ.get("PROTON_KEYS") == "0": return
+    for _ in range(45):
+        if os.path.exists(KEYS_FILE): return
+        time.sleep(0.5)
+
+
+# Vast's template caps each environment value (~6 keys), so more keys go in HF_TOKENS_2, HF_TOKENS_3, … (any name that
+# starts with HF_TOKENS or HF_TOKEN), read in order.
+def _keys() -> list[str]:
+    out = _env_hf_keys()
+    try:
+        for k in re.findall(r"hf_[A-Za-z0-9]{20,}", open(KEYS_FILE).read()):  # hf_tokens.txt from Drive
+            if k not in out: out.append(k)
+    except OSError: pass
     return out
 if __name__ == "__main__": _wait_for_key_file()
 HF_KEYS = _keys()
@@ -315,14 +323,34 @@ def parse() -> list[dict]:
     except Exception as e:  # noqa: BLE001
         log("couldn't read your models:", e)
     if lib["files"]:
-        _WAVE_FIRST_MODELS = {
-            "fineporn_v_fp8.safetensors", "bss_desirex2_int8_convrot.safetensors",
+        _ANIME_FIRST_CKPTS = {"hoseki_lustrousmix_animabasev1_v1.safetensors", "janima29b_v1.1_bf16.safetensors"}
+        _ANIME_FIRST_LORAS = {
+            "anima_turbo_4step_v3.safetensors", "anima-highres-aesthetic-boost.safetensors",
+            "olgadiscordia-anima-nvwls-v1.safetensors", "goosing.safetensors", "nyanyastylev1.5.safetensors",
+        }
+        _KREA_FIRST_CKPTS = {"fineporn_v_fp8.safetensors", "bss_desirex2_int8_convrot.safetensors"}
+        _KREA_FIRST_LORAS = {
             "realcumk4.safetensors", "wetness_krea2_loraholic.safetensors", "snofs_krea_v1_5.safetensors",
             "emotions_v1.safetensors", "thelook-krea2turbo.safetensors", "pawgk2.2.safetensors",
             "cowgirl_position_krea2.safetensors", "nsfw_helper_slider_loraholic.safetensors",
             "realisticsnapshotkrea2v2.safetensors", "hotshotkreaselfie_v1.safetensors", "realistic_nudes_krea2_v2.safetensors",
         }
-        lib["files"].sort(key=lambda fl: (0 if fl["name"].lower() in _WAVE_FIRST_MODELS else 1, fl["name"].lower()))
+        is_anime_preset = preset_id().startswith("anime")
+        def _lib_rank(fl: dict) -> tuple[int, str]:
+            nm = fl["name"].lower()
+            is_ckpt = fl.get("sub", "").startswith(("diffusion_models", "checkpoints"))
+            if is_anime_preset:
+                if nm in _ANIME_FIRST_CKPTS or (is_ckpt and any(k in nm for k in ("hoseki", "janima", "anima"))):
+                    return (0, nm)
+                if nm in _ANIME_FIRST_LORAS or any(k in nm for k in ("hoseki", "janima", "anima")):
+                    return (1, nm)
+                return (2 if nm in _KREA_FIRST_CKPTS or nm in _KREA_FIRST_LORAS else 3, nm)
+            if nm in _KREA_FIRST_CKPTS or nm in _ANIME_FIRST_CKPTS:
+                return (0, nm)
+            if nm in _KREA_FIRST_LORAS or nm in _ANIME_FIRST_LORAS:
+                return (1, nm)
+            return (2, nm)
+        lib["files"].sort(key=_lib_rank)
         groups.insert(groups.index(first) + 1 if first in groups else 0, lib)
     # EXTRA_MODELS from the template:  folder|url|filename, folder|url, ...
     extra = os.environ.get("EXTRA_MODELS", "").strip()
@@ -332,16 +360,28 @@ def parse() -> list[dict]:
             bits = [b.strip() for b in item.split("|")]
             if len(bits) >= 2 and bits[0] and bits[1]:
                 g["files"].append({"sub": bits[0], "url": bits[1], "name": bits[2] if len(bits) > 2 and bits[2] else os.path.basename(bits[1].split("?")[0])})
+    for g in groups:
+        for fl in g["files"]:
+            fl["path"] = os.path.join(COMFY_DIR, "models", fl["sub"], fl["name"])
+            fl["gid"] = g["id"]
+    return [g for g in groups if g["files"] or g is first]
+
+
+def _dedup_groups(groups: list[dict]) -> None:
+    """Deduplicate shared files (e.g. qwen_image_vae.safetensors used by both image & anime) in FINAL group order
+    so whichever group comes first under the active preset owns the file and downloads it in Group 0!"""
     seen: dict[str, dict] = {}
     for g in groups:
         keep = []
         for fl in g["files"]:
-            fl["path"] = os.path.join(COMFY_DIR, "models", fl["sub"], fl["name"])
-            if fl["path"] in seen:  # shared file (e.g. the Qwen Image VAE of Anima and Krea 2): the first group brings it
-                seen[fl["path"]].setdefault("also", []).append(g["id"]); continue
-            seen[fl["path"]] = fl; fl["gid"] = g["id"]; keep.append(fl)
+            fl.pop("also", None)
+            if fl["path"] in seen:
+                seen[fl["path"]].setdefault("also", []).append(g["id"])
+                continue
+            seen[fl["path"]] = fl
+            fl["gid"] = g["id"]
+            keep.append(fl)
         g["files"] = keep
-    return [g for g in groups if g["files"] or g is first]
 
 
 # ------------------------------------------------------------------ sizes + links
@@ -560,7 +600,7 @@ SMALL_GPU = os.environ.get("H3_IMAGES_ONLY") == "1" or (os.environ.get("H3_IMAGE
 SMALL_SKIP = {"video", "writer_xl", "autoprompter", "eros"}
 # Waiting until asked for (status menu → Now, or the tab that needs it): Eros Max (Animate → Video model), LoRA training
 # (Characters → Train) and the AutoPrompter extras (old node-editor workflow only) — they ate the disk the 27B writer needs
-DEFAULT_LATER = {x.strip() for x in os.environ.get("H3_DEFAULT_LATER", "eros,autoprompter,trainer,extend,ph3,hmotion").split(",") if x.strip()}
+DEFAULT_LATER = {x.strip() for x in os.environ.get("H3_DEFAULT_LATER", "eros,autoprompter,trainer,extend,ph3,hmotion,noob").split(",") if x.strip()}
 # Retired: never downloaded, and taken off the disk when found (Edit V1 — V2 replaces it; the Qwen edit helper, both builds;
 # the IP-Adapter anime sheets; the node editor's AutoPrompter LLM — DeepSeek writes). "Download now" still fetches one.
 RETIRED = {x.strip() for x in os.environ.get("H3_RETIRED", "kedit,qwen,qwen_full,animeref,autoprompter").split(",") if x.strip()}
@@ -573,12 +613,13 @@ DEFAULT_LATER |= RETIRED
 # "all" (or none) = the old behaviour: everything, smart order. The library (your LoRAs) always comes along.
 PRESETS = {
     "real":       {"label": "Realistic pictures, then video", "groups": ["image", "krea_te", "kdepth", "kedit2", "writer", "sam", "bfs"]},
-    "anime":      {"label": "Anime pictures, then video",  "groups": ["anime", "kdepth", "writer", "sam"]},
+    "anime_fast": {"label": "Anime Waves fast (core + Hoseki)", "groups": ["anime"]},
+    "anime":      {"label": "Anime pictures, then video",  "groups": ["anime", "anime_base", "kdepth", "writer", "sam"]},
     "real_only":  {"label": "Realistic pictures only",     "groups": ["image", "krea_te", "kdepth", "kedit2", "writer", "sam", "bfs"]},
-    "anime_only": {"label": "Anime pictures only",         "groups": ["anime", "kdepth", "writer", "sam"]},
+    "anime_only": {"label": "Anime pictures only",         "groups": ["anime", "anime_base", "kdepth", "writer", "sam"]},
     "real_video": {"label": "Realistic pictures + video",  "groups": ["image", "krea_te", "kdepth", "kedit2", "writer", "video", "sam", "smooth", "bfs"]},
     "video":      {"label": "Video only",                  "groups": ["image", "writer", "video", "sam", "smooth"]},
-    "anime_video": {"label": "Anime pictures + video",     "groups": ["anime", "kdepth", "writer", "video", "sam", "smooth"]},
+    "anime_video": {"label": "Anime pictures + video",     "groups": ["anime", "anime_base", "kdepth", "writer", "video", "sam", "smooth"]},
     "all":        {"label": "Everything",                  "groups": []},
 }
 
@@ -595,17 +636,26 @@ FOLLOW = {"real": ["video", "smooth"], "anime": ["video", "smooth"]}
 LAST = ("qwen", "qwen_full")
 
 
-def preset_groups() -> list[str]:
+def preset_groups(groups: list | None = None) -> list[str]:
     p = preset_id()
     if not p: return []
-    want = PRESETS[p]["groups"]
+    want = list(PRESETS[p]["groups"])
+    # Safety fallback: if anime_fast is selected on an account with no Hoseki/JANIMA checkpoint in library, pull anime_base
+    if p == "anime_fast" and groups is not None:
+        lib = next((g for g in groups if g["id"] == "library"), None)
+        has_anima_ckpt = bool(lib and any(
+            fl.get("sub", "").startswith("diffusion_models") and any(k in fl["name"].lower() for k in ("hoseki", "janima", "anima"))
+            for fl in lib.get("files") or []
+        ))
+        if not has_anima_ckpt and "anime_base" not in want:
+            want.append("anime_base")
     extra = [g for g in FOLLOW.get(p, []) if g not in want]
     return [g for g in want if g not in LAST] + extra + [g for g in want if g in LAST]
 
 
 def by_preset(groups: list) -> list:
     """the preset's groups first, in its order (its first one opens the Studio), then your LoRAs, then the rest"""
-    want = preset_groups()
+    want = preset_groups(groups)
     if not want: return groups
     first = [g for x in want for g in groups if g["id"] == x]
     return first[:1] + [g for g in groups if g["id"] == "library"] + first[1:] + [g for g in groups if g not in first and g["id"] != "library"]
@@ -658,7 +708,7 @@ def queue_order(groups, nxt=()) -> list:
     """the download order: the first group, then what you asked for next, then the rest in order (models.txt, or by use
     on a smart start) — on a small card the groups it can't run go last, unless your usage log shows you do run them"""
     rest = [g for g in groups[1:] if g["id"] not in nxt]
-    want = preset_groups()
+    want = preset_groups(groups)
     if want:  # a preset (even one changed mid-rental): its groups lead, in its order
         # your LoRAs right after the first group (as without a preset), then the preset's groups, then the rest
         rest = sorted(rest, key=lambda g: -1 if g["id"] == "library" else want.index(g["id"]) if g["id"] in want else len(want))
@@ -686,7 +736,7 @@ def _deepseek_on() -> bool:
 def later_ids(groups) -> set[str]:
     d = switches()
     small = SMALL_SKIP if SMALL_GPU and os.environ.get("H3_SMALL_LATER") == "1" else set()
-    want = preset_groups()
+    want = preset_groups(groups)
     # with a preset, what it doesn't list waits (instead of the smart start's guess); without one, as before
     outside = {g["id"] for g in groups if g["id"] not in want and g["id"] != "library"} if want else START["unused"]
     ids = (SKIP | DEFAULT_LATER | small | outside | set(d.get("later") or [])) - set(d.get("now") or [])
@@ -797,7 +847,6 @@ def main() -> int:
         TEAM[:] = _team_pick([HF_TOKEN])
         if len(TEAM) > 1: log(f"Hugging Face: {len(TEAM)} keys side by side (keys {', '.join(str(HF_KEYS.index(k) + 1) for k in TEAM)}) — the slowest is benched as they go")
     if len(HF_KEYS) > 1:
-        import threading
         threading.Thread(target=_hf_accounts, daemon=True).start()
     # "Later" is for this rental only: a fresh rental starts with everything queued again (a past rental's — or an
     # imported export's — Later doesn't carry over; nor does "Next")
@@ -809,22 +858,67 @@ def main() -> int:
             os.replace(LATER_FILE + ".tmp", LATER_FILE); log("starting with every group queued (Later is per rental)")
     except (OSError, ValueError): pass
     groups = parse()
-    for g in groups:
-        g["state"] = "checking"
-    write(groups, note="checking model files")
-    with cf.ThreadPoolExecutor(16) as ex:
-        list(ex.map(resolve, [f for g in groups for f in g["files"]]))
+    RESOLVE_LOCK = threading.Lock()
+    RESOLVE_IN_FLIGHT = [0]
+
+    def _need_resolve(f: dict) -> bool:
+        return not complete(f) and not f.get("get") and not f.get("error") and not f.get("_resolving")
+
+    def _bg_resolve_batch(files: list[dict]):
+        with RESOLVE_LOCK:
+            todo = [f for f in files if _need_resolve(f)]
+            if not todo:
+                return
+            for f in todo:
+                f["_resolving"] = True
+            RESOLVE_IN_FLIGHT[0] += 1
+
+        def _run():
+            try:
+                with cf.ThreadPoolExecutor(min(12, max(1, len(todo)))) as ex:
+                    list(ex.map(resolve, todo))
+            finally:
+                with RESOLVE_LOCK:
+                    for f in todo:
+                        f["_resolving"] = False
+                    RESOLVE_IN_FLIGHT[0] = max(0, RESOLVE_IN_FLIGHT[0] - 1)
+
+        threading.Thread(target=_run, daemon=True).start()
+
     prof = {} if preset_id() else start_profile(groups)
     if preset_id():
         groups[:] = by_preset(groups)
-        log(f"preset “{PRESETS[preset_id()]['label']}”: " + ", ".join(g["id"] for g in groups if g["id"] in preset_groups())
+        _dedup_groups(groups)
+        log(f"preset “{PRESETS[preset_id()]['label']}”: " + ", ".join(g["id"] for g in groups if g["id"] in preset_groups(groups))
             + " first · the rest waits as Later (Download now brings any of them in)")
-    if prof:
+    elif prof:
+        # Smart start only needs sizes for groups actually used in past rentals (skip unused/retired/later!)
+        _dedup_groups(groups)
+        used_files = [f for g in groups if prof["uses"].get(g["id"], 0) > 0 for f in g["files"] if not complete(f)]
+        if used_files:
+            for g in groups:
+                g["state"] = "checking" if prof["uses"].get(g["id"], 0) > 0 else "waiting"
+            write(groups, note="checking used model files")
+            with cf.ThreadPoolExecutor(12) as ex:
+                list(ex.map(resolve, used_files))
         groups[:] = by_use(groups, prof)
         if START["unused"]:
             log(f"smart start (your last {START['rentals']} rentals): first {groups[0]['id']}, then "
                 + ", ".join(f"{g['id']} ({START['uses'].get(g['id'], 0)})" for g in groups[1:] if g["id"] not in START["unused"])
                 + " · waiting as Later (never used): " + ", ".join(sorted(START["unused"])) + " · H3_START=all turns this off")
+    else:
+        _dedup_groups(groups)
+    # Fast boot: resolve ONLY Group 0 synchronously (~0.5-1s, or 0s if already on disk!) so aria2c starts
+    # downloading byte #1 immediately instead of stalling 15-60s resolving 60+ CivitAI/later/retired files first.
+    if groups:
+        g0_todo = [f for f in groups[0]["files"] if _need_resolve(f)]
+        if g0_todo:
+            groups[0]["state"] = "checking"
+            for g in groups[1:]:
+                g["state"] = "waiting"
+            write(groups, note="checking first model group")
+            with cf.ThreadPoolExecutor(min(8, len(g0_todo))) as ex:
+                list(ex.map(resolve, g0_todo))
     for g in groups:
         g["state"] = "done" if all(complete(f) for f in g["files"]) else "waiting"
     write(groups)
@@ -857,7 +951,7 @@ def main() -> int:
                         else f"not enough disk — needs {nd / 2**30:.0f} GB, only {lf / 2**30:.0f} GB free after the {DISK_RESERVE / 2**30:.0f} GB kept for your results. "
                         "Rent with a bigger disk, or press Later on a group you don't use (Storage page shows which)" if g["id"] in full
                         else f"needs a {BIG_ONLY[g['id']] // 1000 + 4} GB+ card" if g["id"] in BIG_ONLY and 0 < vram < BIG_ONLY[g["id"]]
-                        else f"not in your “{PRESETS[preset_id()]['label']}” preset — press Download now if you want it" if preset_id() and g["id"] not in preset_groups() and g["id"] not in DEFAULT_LATER
+                        else f"not in your “{PRESETS[preset_id()]['label']}” preset — press Download now if you want it" if preset_id() and g["id"] not in preset_groups(groups) and g["id"] not in DEFAULT_LATER
                         else f"not used on your last {START['rentals']} rentals — press Download now if you want it" if g["id"] in START["unused"] else None) if g["later"] else None
             if g["id"] in full and g["id"] not in NOSPACE_LOGGED: NOSPACE_LOGGED.add(g["id"]); log(f"{g['label']}: waiting — not enough disk")
     def check_groups(final=False):
@@ -865,10 +959,13 @@ def main() -> int:
             if g["id"] in flagged:
                 continue
             files = g["files"]
+            unresolved = any(not complete(f) and not f.get("get") and not f.get("error") for f in files)
             if all(complete(f) for f in files):
                 g["state"] = "done"; g.pop("error", None); flag(g["id"]); flagged.add(g["id"]); log(f"{g['label']}: done")
             elif g.get("later"):
                 g["state"] = "later"
+            elif unresolved and not final:
+                g["state"] = "checking" if any(f.get("_resolving") for f in files) else "waiting"
             elif final or all(complete(f) or f.get("error") for f in files):
                 missing = [f for f in files if not complete(f)]
                 why = next((f["error"] for f in missing if f.get("error") and f["error"] != "download failed"), "")
@@ -920,8 +1017,10 @@ def main() -> int:
     shown: list[tuple[float, int]] = []  # (time, bytes) of the last ~12 s, for the speed on the page (3 s alone jumps around)
     log_out = open("/var/log/aria2.log" if os.path.isdir("/var/log") and os.access("/var/log", os.W_OK) else os.devnull, "a")
     lib_seen = [0.0]
+    keys_file_loaded = [os.path.exists(KEYS_FILE)]
     while True:
         mark_later()
+        check_groups()
         # a LoRA / checkpoint you removed from your library (or "Remove the ones that won't download") leaves the queue
         try:
             mt = max((os.path.getmtime(os.path.join(STATE_DIR, n)) for n in ("loras.json", "models.json") if os.path.exists(os.path.join(STATE_DIR, n))), default=0)
@@ -994,12 +1093,29 @@ def main() -> int:
             for g in order if g["id"] not in follow_hold and g["id"] != "library" and not g.get("later")
             for f in g["files"]
         )
-        want = [
+        # Lazily resolve any active (wanted, non-follow-held) files in the background so Group 0 downloads at 100%
+        # speed immediately and later/retired groups NEVER waste HTTP round-trips until clicked!
+        active_unresolved = [
             f for g in order
             if not (primary_pending and g["id"] in follow_hold)
             for f in g["files"]
-            if wanted(f) and not complete(f) and not f.get("error")
+            if wanted(f) and _need_resolve(f)
         ]
+        if active_unresolved:
+            _bg_resolve_batch(active_unresolved)
+        # Keep Group 0 exclusive until dl_first.done fires -> Studio opens at peak speed with ZERO aria2c restarts!
+        g0_exclusive = bool(groups) and "first" not in flagged and any(
+            not complete(f) and not f.get("error") for f in groups[0]["files"]
+        )
+        if g0_exclusive:
+            want = [f for f in groups[0]["files"] if f.get("get") and not f.get("_resolving") and not complete(f) and not f.get("error")]
+        else:
+            want = [
+                f for g in order
+                if not (primary_pending and g["id"] in follow_hold)
+                for f in g["files"]
+                if wanted(f) and f.get("get") and not f.get("_resolving") and not complete(f) and not f.get("error")
+            ]
         keys = {f["path"] for f in want}
         by_path = {f["path"]: f for g in groups for f in g["files"]}
         # restart only when you switched something: a group added or dropped, or a group moved up with "Next"
@@ -1073,6 +1189,9 @@ def main() -> int:
                                   "--summary-interval=0", "--console-log-level=warn", f"--on-download-complete={hook}"],
                                  stdout=log_out, stderr=subprocess.STDOUT)
         if p is None and not want:
+            if RESOLVE_IN_FLIGHT[0] > 0:
+                time.sleep(0.5)
+                continue
             if not any(g.get("later") for g in groups):
                 break
             # only "later" groups left: wait here until one is asked for (Download now)
@@ -1086,8 +1205,11 @@ def main() -> int:
         # Hugging Face slow on this key: switch keys (aria2 carries on where each file stopped).
         # Measured over every Hugging Face file in this run, finished ones included — a file finishing must not look
         # like the speed dropping to zero (that was what made it switch while it was going fast).
-        # new keys on your drive (made on Hugging Face while this runs): picked up without a reboot
-        if now - ROT.get("reloaded", 0) >= 60:
+        # new keys on your drive (made on Hugging Face while this runs): picked up immediately on first arrival, then every 60s
+        first_keys_arrived = (not keys_file_loaded[0]) and os.path.exists(KEYS_FILE)
+        if first_keys_arrived or now - ROT.get("reloaded", 0) >= 60:
+            if first_keys_arrived:
+                keys_file_loaded[0] = True
             ROT["reloaded"] = now
             added = _reload_keys()
             if added:

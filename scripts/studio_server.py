@@ -3961,22 +3961,27 @@ async def _proton_keys():
     counts). The file is always written (empty when there's none), so the downloader knows to stop waiting for it."""
     keys: list[str] = []
     civ: list[str] = []
+    meta_task = None
     try:
         if _proton_on() and os.environ.get("PROTON_KEYS", "1") != "0":
             await _proton_setup()
             folder = (os.environ.get("PROTON_FOLDER") or "H3 Studio").strip("/")
-            # any text file whose name mentions hf / hugging / token / key, in "H3 Studio" or at the top of the drive
-            # (hf_tokens.txt, "HF keys (2).txt", tokens.md …) — renamed or re-uploaded copies are still found
+            # Run hf_rest + usage_start fetches concurrently with the key-file listing to shave ~6-12s off boot
+            meta_task = asyncio.gather(_hf_rest_get(), _usage_start_get(), return_exceptions=True)
             names_ok = re.compile(r"(hf|hugging|token|key|civit)", re.I)
             wheres = (folder, "")
             listings = await asyncio.gather(*(_rclone("lsjson", f"proton:{w}", "--files-only", timeout=120) for w in wheres))
+            targets: list[str] = []
             for where, (rc, out) in zip(wheres, listings):
                 try: files = json.loads(out[out.index("["): out.rindex("]") + 1]) if rc == 0 else []
                 except ValueError: files = []
                 for f in files:
                     nm = str(f.get("Name", ""))
                     if not re.search(r"\.(txt|md|text)$", nm, re.I) or not names_ok.search(nm) or (f.get("Size") or 0) > 200_000: continue
-                    rc2, txt = await _rclone("cat", f"proton:{where + '/' if where else ''}{nm}", timeout=120)
+                    targets.append(f"proton:{where + '/' if where else ''}{nm}")
+            if targets:
+                cats = await asyncio.gather(*(_rclone("cat", t, timeout=120) for t in targets))
+                for rc2, txt in cats:
                     if rc2 == 0:
                         keys += [k for k in re.findall(r"hf_[A-Za-z0-9]{20,}", txt) if k not in keys]
                         # CivitAI keys (32 letters/digits, 0-9 a-f): civitai_keys.txt, or in the same file
@@ -3992,7 +3997,10 @@ async def _proton_keys():
             if civ: print(f"CivitAI: {len(civ)} key(s) from {_cloud()}", flush=True)
         except OSError as e:
             print("!! couldn't save the CivitAI keys:", e, flush=True)
-        await asyncio.gather(_hf_rest_get(), _usage_start_get())  # in parallel before writing the keys file so downloads start faster
+        if meta_task is not None:
+            await meta_task
+        else:
+            await asyncio.gather(_hf_rest_get(), _usage_start_get())
         try:
             os.makedirs(os.path.dirname(HF_KEYS_FILE), mode=0o700, exist_ok=True)
             fd = os.open(HF_KEYS_FILE + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -5276,17 +5284,18 @@ async def _proton_restore(force: bool = False):
               "name": "", "source": "proton", "at": time.time()}
         IMPORTS[iid] = it
         await _proton_setup()
-        # your exports can be in "<folder>/exports" (where the rental puts them) or in a folder you made yourself and
-        # uploaded to, e.g. "Exports" at the top of My files — look in all of them and take the newest
+        # your exports live in "<folder>/exports" (where rentals put them); only scan fallback folders when empty
         found, errs = [], []
         for where in (f"{folder}/exports", "Exports", "exports", folder):
-            rc, out = await _rclone("lsjson", f"proton:{where}", timeout=240)
+            rc, out = await _rclone("lsjson", f"proton:{where}", "--files-only", timeout=240)
             try: files = json.loads(out[out.index("["): out.rindex("]") + 1]) if rc == 0 else None
             except ValueError: files = None
             if files is None:
                 if "not found" not in out.lower() and "directory not found" not in out.lower(): _drive_signin_bad(out); errs.append(_redact(out)[-200:])
                 continue
             found += [{**f, "Where": where} for f in files if not f.get("IsDir") and str(f.get("Name", "")).lower().endswith(".zip") and (f.get("Size") or 0) > 0]
+            if found and where == f"{folder}/exports":
+                break
         if not found:
             # a NEW drive with nothing yet: your old "H3 Studio" folder, shared with this account, is copied over first
             it.update(state="finding", error="")
