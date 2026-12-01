@@ -9180,7 +9180,7 @@ _WAVE_SLIM_THICK = {
     "sylke", "elektre", "larissa", "jillian", "kaisa", "camila", "lumi", "lupe", "rin", "raven",
 }
 _WAVE_ATHLETIC_TONED = {
-    "mirka", "brigid", "brigitta", "wren", "natasha", "ito", "shea", "hale",
+    "mirka", "brigid", "wren", "natasha", "ito", "shea", "hale",
     "pola", "sabra", "somra", "gwennie", "rova", "jube", "pura", "dell",
 }
 _WAVE_PETITE_SLENDER = {
@@ -9189,7 +9189,7 @@ _WAVE_PETITE_SLENDER = {
 }
 _WAVE_DOM_ATTITUDE = {
     "alcine", "makime", "makia", "makina", "arle", "eve", "kafra", "satsu",
-    "albado", "nox", "oleane", "flory", "mavi", "camila", "eulia", "cantara",
+    "albado", "nox", "oleane", "flory", "mavi", "camila", "eulia", "cantara", "bonnie",
 }
 
 
@@ -9418,8 +9418,8 @@ _WAVE_ANIME_MOTIFS: dict[str, dict[str, str]] = {
         "room_tags": "gothic stone bedroom chamber, velvet curtains, candlelight, dark sheets, moody lighting",
     },
     "lilith": {
-        "anime_dna": "black shoulder-length hair, bangs, tied back, glowing orange-red eyes, slim, athletic, toned abs, medium breasts",
-        "keep_always": "large red horns, pointy ears, wire-rimmed glasses",
+        "anime_dna": "red skin, colored skin, demon girl, black shoulder-length hair, bangs, tied back, glowing orange-red eyes, slim, athletic, toned abs, medium breasts",
+        "keep_always": "large red horns, pointy ears, wire-rimmed glasses, red skin",
         "outfit_full": "black latex crop top, black latex miniskirt, black thighhighs",
         "costume_kink": "black latex crop top, shirt lift, breasts out, black latex miniskirt, skirt lift, black thighhighs",
         "lingerie_tags": "black strappy latex lingerie, lace bralette, black thong, black thighhighs",
@@ -9505,6 +9505,30 @@ _WAVE_ANIME_MOTIFS: dict[str, dict[str, str]] = {
         "lingerie_tags": "ivory and lavender lace lingerie, white thighhighs, garter straps",
         "room_tags": "high stone tower bedroom, pale marble arches, warm torchlight, rumpled sheets",
     },
+    "bonnie": {
+        "anime_dna": "silver-white short hair, bob cut, bangs, blue eyes, cow girl, curvy, large breasts, cleavage, fair skin",
+        "keep_always": "cow ears, small cow horns, pink choker, heart buckle, gold cowbell",
+        "outfit_full": "cow print bikini, black and white cow print bikini top, cow print bikini bottom, pink choker, gold cowbell",
+        "costume_kink": "cow print bikini, bikini top pulled aside, breasts out, bikini bottom aside, pink choker, gold cowbell",
+        "lingerie_tags": "cow print lace bralette, black and white cow print panties, sheer thighhighs, pink choker, gold cowbell",
+        "room_tags": "neon pink and blue retro diner booth, warm glow, glossy counter, cozy night lighting",
+    },
+    "soraya": {
+        "anime_dna": "long wavy brown hair, pink hair highlights, multicolored hair, bangs, red eyes, slender, curvy, large breasts, fair skin",
+        "keep_always": "pointy elf ears, pink flower hair ornament, gold armlets, gold jewelry",
+        "outfit_full": "white dancer bikini, gold waist chain, pink gem jewelry, sheer white waist sash, gold bracelets",
+        "costume_kink": "white dancer bikini pulled aside, breasts out, gold waist chain, sheer sash, panties aside",
+        "lingerie_tags": "white and gold sheer dancer lace lingerie, gold body chain, sheer white thighhighs",
+        "room_tags": "velvet private lounge bedroom, purple ambient spotlight, sheer silk curtains, plush sheets",
+    },
+    "ellie": {
+        "anime_dna": "long wavy blonde hair, blue eyes, curvy, fit, large breasts, wide hips",
+        "keep_always": "soft blush, purple necktie",
+        "outfit_full": "white halter top, purple necktie, purple shorts, white thighhighs",
+        "costume_kink": "white halter top pulled down, loose purple necktie, breasts out, purple shorts undone, white thighhighs",
+        "lingerie_tags": "ivory and lavender lace lingerie, white thighhighs, garter straps",
+        "room_tags": "high stone tower bedroom, pale marble arches, warm torchlight, rumpled sheets",
+    },
     "amelie": {
         "anime_dna": "long straight blonde hair, bangs, bright blue eyes, petite, slender, fair skin",
         "keep_always": "black hairclips, red necktie",
@@ -9514,6 +9538,10 @@ _WAVE_ANIME_MOTIFS: dict[str, dict[str, str]] = {
         "room_tags": "cozy wood-paneled bedroom, warm desk lamp glow, rain on window, messy sheets",
     },
 }
+
+
+_WAVE_ANIME_MOTIFS["brigitta"] = _WAVE_ANIME_MOTIFS["bonnie"]
+_WAVE_ANIME_MOTIFS["sabina"] = _WAVE_ANIME_MOTIFS["soraya"]
 
 
 def _wave_extract_anime_dna(c: dict, nm: str, room_prose: str, is_dom: bool) -> dict[str, str]:
@@ -9663,7 +9691,7 @@ def _wave_classify_dna(c: dict, use_body_dna: bool = True, tier_override: str = 
         lingerie = "deep plum-violet and charcoal sheer-trimmed opaque lace lingerie with thigh-high stockings"
     elif nm in ("frier", "sabina", "sabra", "albado", "emiliana", "peachie", "asune", "flory", "lumi"):
         lingerie = "delicate ivory-white and pale-gold floral opaque lace lingerie with sheer white thigh-high stockings"
-    elif nm in ("mirka", "brigid", "brigitta", "natasha", "kaisa", "shea", "gwennie", "marla"):
+    elif nm in ("mirka", "brigid", "natasha", "kaisa", "shea", "gwennie", "marla"):
         lingerie = "crisp white-and-gold or charcoal strappy athletic mesh lingerie directly on bare skin"
     elif nm in ("janey", "tiva", "bernie", "elektre", "larissa", "jillian", "satsu"):
         lingerie = "charcoal-black and deep crimson strappy opaque lace lingerie with sheer thigh-high stockings"
