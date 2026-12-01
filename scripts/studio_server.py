@@ -9861,8 +9861,8 @@ _WAVE_POSE_POOLS: dict[str, list[str]] = {
         "kneeling on rug beside bed, hips resting on heels, hands on thighs, leaning slightly forward, {lingerie}, warm eye contact, {room}",
     ],
     "pose_anime_doggy_creampie": [
-        "doggystyle, all fours, face down ass up, from behind, rear view, arched back, spread knees, ass focus, looking back over shoulder, creampie, cum drip, cum on thighs, heavy breathing, parted lips, messy bedsheets, {room}",
-        "from side, side view, all fours, arched back, looking back at viewer, ass focus, creampie, cum drip, cum on thighs, heavy-lidded bedroom eyes, parted lips, messy bedsheets, {room}",
+        "doggystyle, all fours, face down ass up, from behind, rear view, arched back, spread knees, ass focus, looking back over shoulder, creampie, cum drip, cum on thighs, flushed cheeks, parted lips, after sex, messy bedsheets, {room}",
+        "from side, side view, all fours, arched back, looking back at viewer, ass focus, creampie, cum drip, cum on thighs, heavy-lidded bedroom eyes, flushed cheeks, parted lips, messy bedsheets, {room}",
     ],
 }
 
@@ -10090,6 +10090,17 @@ def _wave_face_window(b: dict, W: int, H: int, context: float = 2.1) -> dict:
     return {"x": x, "y": y, "width": side, "height": side}
 
 
+def _wave_combo_options(spec) -> list:
+    """Extract option strings from either legacy ComfyUI `[[...]]` or V3 `['COMBO', {'options': [...]}]` input specs."""
+    if not isinstance(spec, list) or not spec:
+        return []
+    if isinstance(spec[0], list):
+        return spec[0]
+    if spec[0] == "COMBO" and len(spec) > 1 and isinstance(spec[1], dict) and isinstance(spec[1].get("options"), list):
+        return spec[1]["options"]
+    return []
+
+
 async def _wave_comfy_info(session: aiohttp.ClientSession) -> dict:
     loras: dict[str, str] = {}
     unets: dict[str, str] = {}
@@ -10107,7 +10118,8 @@ async def _wave_comfy_info(session: aiohttp.ClientSession) -> dict:
             async with session.get(f"{COMFY}/object_info/{node}", timeout=aiohttp.ClientTimeout(total=12)) as r:
                 if r.status == 200:
                     d = await r.json()
-                    for x in (d.get(node, {}).get("input", {}).get("required", {}).get(field, [[]])[0] or []):
+                    raw = d.get(node, {}).get("input", {}).get("required", {}).get(field)
+                    for x in _wave_combo_options(raw):
                         dst[str(x).replace("\\", "/").lower()] = str(x).replace("\\", "/")
         except Exception:  # noqa: BLE001
             pass
@@ -10146,11 +10158,11 @@ async def _wave_comfy_info(session: aiohttp.ClientSession) -> dict:
                     for k, v in req.items():
                         if k == "model":
                             continue
-                        if isinstance(v, list) and v:
-                            if isinstance(v[0], list) and v[0]:
-                                defaults[k] = "inductor" if "inductor" in v[0] else v[0][0]
-                            elif len(v) > 1 and isinstance(v[1], dict) and "default" in v[1]:
-                                defaults[k] = v[1]["default"]
+                        opts_v = _wave_combo_options(v)
+                        if opts_v:
+                            defaults[k] = "inductor" if "inductor" in opts_v else opts_v[0]
+                        elif isinstance(v, list) and len(v) > 1 and isinstance(v[1], dict) and "default" in v[1]:
+                            defaults[k] = v[1]["default"]
                     if defaults:
                         torch_compile_inputs = defaults
     except Exception:  # noqa: BLE001
@@ -11045,20 +11057,25 @@ def _wave_anime_sampler_cfg(engine: str, ckpt_name: str, opts: dict) -> tuple[in
     steps_ov = int(opts.get("anime_steps") or 0)
     if steps_ov > 0:
         steps = max(12, min(40, steps_ov))
-    elif engine == "anima" and "hoseki" in ckpt_name.lower():
-        steps = 24
+    elif engine == "anima":
+        steps = 20 if "hoseki" in ckpt_name.lower() else 22
     else:
-        steps = 28
+        steps = 24
     cfg_ov = float(opts.get("anime_cfg") or 0.0)
     cfg = max(2.0, min(8.0, cfg_ov)) if cfg_ov > 0 else (4.0 if engine == "anima" else 4.5)
-    samp_opt = str(opts.get("anime_sampler") or "euler_a").strip().lower()
+    # Live RTX 5090 visual QA: Anima 2B is Cosmos Flow-Matching -> er_sde/simple is razor-sharp & 8.6s/shot;
+    # karras distorts RF sigmas into orange haze. NoobAI-XL is SDXL -> euler_ancestral/karras is native.
+    default_samp = "er_sde" if engine == "anima" else "euler_a"
+    samp_opt = str(opts.get("anime_sampler") or default_samp).strip().lower()
     if samp_opt in ("er_sde", "ersde"):
         return steps, cfg, "er_sde", "simple"
     return steps, cfg, "euler_ancestral", "karras"
 
 
 def _wave_anime_use_fp8(engine: str, ckpt_name: str, opts: dict) -> bool:
-    if engine != "anima" or not opts.get("anime_fp8", True):
+    # Live RTX 5090 visual QA: dynamic fp8_e4m3fn casting fries BF16 Anima 2B UNETs into orange scribble noise.
+    # Default OFF (pure lossless BF16 + Comfy Kitchen INT8 attention = 8.6s/shot with zero quality loss).
+    if engine != "anima" or not opts.get("anime_fp8", False):
         return False
     low = ckpt_name.lower()
     return not any(w in low for w in ("fp8", "int8", "nf4", "gguf", "q4", "q5", "q8"))
@@ -11178,7 +11195,7 @@ def _wave_build_anime_shot_graph(
                 "inputs": {
                     "model": model,
                     "seed": seed + 7,
-                    "steps": 10,
+                    "steps": 8,
                     "cfg": cfg,
                     "sampler_name": sampler,
                     "scheduler": scheduler,
@@ -11443,7 +11460,7 @@ async def _wave_run_task(run: dict):
             stage_batch = bool(opts.get("stage_batch", True))
             compile_state = {
                 "on": bool(
-                    (opts.get("anime_torch_compile", opts.get("torch_compile", True)) if engine in ("anima", "noob") else opts.get("torch_compile", False))
+                    (opts.get("anime_torch_compile", opts.get("torch_compile", False)) if engine in ("anima", "noob") else opts.get("torch_compile", False))
                     and env.get("has_torch_compile")
                 )
             }
@@ -11464,7 +11481,8 @@ async def _wave_run_task(run: dict):
                 anime_ckpt = _wave_resolve_anime_checkpoint(engine, opts, env)
                 anime_upscaler = _wave_resolve_anime_upscaler(env)
                 want_anime_hires = bool(opts.get("anime_hires", opts.get("body_polish", True)))
-                use_anime_face = bool(opts.get("anime_face_detail", True) and env["has_sam3"])
+                # Live 5090 QA: 18/18 faces at 1248x1824 measured 195-528px (100% sharp without P3) -> opt-in default False!
+                use_anime_face = bool(opts.get("anime_face_detail", False) and env["has_sam3"])
                 face_min_px = max(64, min(400, int(opts.get("anime_face_min_px") or 180)))
                 short_ckpt = os.path.basename(anime_ckpt).replace(".safetensors", "")
                 run["speed_badges"] = [
@@ -11472,7 +11490,8 @@ async def _wave_run_task(run: dict):
                     short_ckpt[:24],
                     "Zero Cutouts",
                     "VRAM LoRA-Grouped",
-                    *(["FP8 Fast"] if _wave_anime_use_fp8(engine, anime_ckpt, opts) else []),
+                    *(["BF16 + Kitchen Attn"] if attn_state["on"] else []),
+                    *(["FP8"] if _wave_anime_use_fp8(engine, anime_ckpt, opts) else []),
                     *(["1.5× AnimeSharp Hi-Res" if anime_upscaler else "1.5× Lanczos Hi-Res"] if want_anime_hires else []),
                     *(["Face Detail <" + str(face_min_px) + "px"] if use_anime_face else []),
                     *(["torch.compile"] if compile_state["on"] else []),

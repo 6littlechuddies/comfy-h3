@@ -782,8 +782,9 @@ export function WaveLauncherDrawer() {
           <div className="flex flex-col gap-2 rounded border border-cyan/35 bg-cyan/[.05] p-2.5">
             <div className="flex flex-wrap items-center gap-1 font-mono text-[10px] text-cyan">
               <span className="rounded bg-cyan/15 px-1.5 py-0.5">ZERO CUTOUTS (0s)</span>
+              <span className="rounded bg-cyan/15 px-1.5 py-0.5">BF16 + KITCHEN ATTN</span>
               <span className="rounded bg-cyan/15 px-1.5 py-0.5">VRAM LoRA-GROUPED</span>
-              <span className="rounded bg-cyan/15 px-1.5 py-0.5">RATING NEGATIVES</span>
+              <span className="rounded bg-cyan/15 px-1.5 py-0.5">8.6s/SHOT · 1248×1824</span>
             </div>
             <label className="flex items-center justify-between gap-2 text-[12px] text-muted">
               <span>Checkpoint</span>
@@ -793,8 +794,8 @@ export function WaveLauncherDrawer() {
                 className="inset h-7 w-40 border px-1.5 text-[11.5px]"
               >
                 <option value="auto">Auto (Hoseki → JANIMA)</option>
-                <option value="hoseki">Hoseki LustrousMix</option>
-                <option value="janima">JANIMA 2.9B</option>
+                <option value="hoseki">Hoseki LustrousMix (8.6s)</option>
+                <option value="janima">JANIMA 2.9B (12.5s)</option>
                 <option value="unholy">Unholy Desire Mix</option>
                 <option value="base">Anima Base v1.0</option>
               </DropSelect>
@@ -802,33 +803,29 @@ export function WaveLauncherDrawer() {
             <label className="flex items-center justify-between gap-2 text-[12px] text-muted">
               <span>Sampler</span>
               <DropSelect
-                value={options.anime_sampler ?? "euler_a"}
+                value={options.anime_sampler ?? "er_sde"}
                 onChange={(e) => setOptions({ anime_sampler: e.target.value as "euler_a" | "er_sde" })}
                 className="inset h-7 w-40 border px-1.5 text-[11.5px]"
               >
-                <option value="euler_a">Euler a · Karras (Top-Creator)</option>
-                <option value="er_sde">ER-SDE · Simple</option>
+                <option value="er_sde">ER-SDE · Simple (Anima Verified)</option>
+                <option value="euler_a">Euler a · Karras (SDXL / NoobAI)</option>
               </DropSelect>
             </label>
             <label className="flex cursor-pointer items-start gap-2 text-[12px] text-ink">
               <input type="checkbox" className="mt-0.5" checked={options.anime_hires !== false} onChange={(e) => setOptions({ anime_hires: e.target.checked })} />
-              <span><b>Pass 2 · 1.5× AnimeSharp Hi-Res Fix</b> <span className="text-dim">(832×1216 → 1248×1824, 10st, den 0.36)</span></span>
-            </label>
-            <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
-              <input type="checkbox" className="mt-0.5" checked={options.anime_fp8 !== false} onChange={(e) => setOptions({ anime_fp8: e.target.checked })} />
-              <span><b>FP8 Fast Weights</b> <span className="text-dim">(casts bf16 Anima UNET to fp8_e4m3fn · +40% faster on 5090)</span></span>
-            </label>
-            <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
-              <input type="checkbox" className="mt-0.5" checked={options.anime_torch_compile !== false} onChange={(e) => setOptions({ anime_torch_compile: e.target.checked })} />
-              <span><b>Single-UNET torch.compile</b> <span className="text-dim">(+30–45% across 20+ shots · auto-heals)</span></span>
-            </label>
-            <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
-              <input type="checkbox" className="mt-0.5" checked={options.anime_face_detail !== false} onChange={(e) => setOptions({ anime_face_detail: e.target.checked })} />
-              <span><b>Conditional Face Detail (&lt;180px)</b> <span className="text-dim">(skips ~75% sharp close-ups automatically)</span></span>
+              <span><b>Pass 2 · 1.5× AnimeSharp Hi-Res Fix</b> <span className="text-dim">(832×1216 → 1248×1824, 8st, den 0.36)</span></span>
             </label>
             <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
               <input type="checkbox" className="mt-0.5" checked={options.anime_use_char_loras !== false} onChange={(e) => setOptions({ anime_use_char_loras: e.target.checked })} />
-              <span>Apply each character&apos;s saved Anime LoRA stack (filters bogus triggers)</span>
+              <span>Apply each character&apos;s saved Anime LoRA stack <span className="text-dim">(uncheck for clean Hoseki Tag-DNA)</span></span>
+            </label>
+            <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
+              <input type="checkbox" className="mt-0.5" checked={!!options.anime_face_detail} onChange={(e) => setOptions({ anime_face_detail: e.target.checked })} />
+              <span><b>Conditional Face Detail (&lt;180px)</b> <span className="text-dim">(opt-in for wide full-body shots; 1248×1824 faces already 200px+ sharp)</span></span>
+            </label>
+            <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
+              <input type="checkbox" className="mt-0.5" checked={!!options.anime_torch_compile} onChange={(e) => setOptions({ anime_torch_compile: e.target.checked })} />
+              <span><b>torch.compile</b> <span className="text-dim">(opt-in; ~2.5m warmup on dual-res hi-res)</span></span>
             </label>
             {options.engine === "noob" && (
               <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">

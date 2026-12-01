@@ -130,12 +130,12 @@ export const DEFAULT_WAVE_OPTIONS: WaveOptions = {
   skip_existing_sets: false,
   recast_ethnicity: false,
   anime_checkpoint: "auto",
-  anime_sampler: "euler_a",
-  anime_fp8: true,
+  anime_sampler: "er_sde",
+  anime_fp8: false,
   anime_hires: true,
-  anime_face_detail: true,
+  anime_face_detail: false,
   anime_use_char_loras: true,
-  anime_torch_compile: true,
+  anime_torch_compile: false,
   noob_ipadapter: true,
 };
 
