@@ -1,4 +1,5 @@
 config.env
+.fast_hosts.json
 outputs/
 __pycache__/
 studio/node_modules/

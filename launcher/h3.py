@@ -18,18 +18,66 @@ import urllib.error, urllib.parse, urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 LABEL = "h3-kit"
 OUT_ROOT = os.path.join(HERE, "outputs")
+FAST_HOSTS_FILE = os.path.join(HERE, ".fast_hosts.json")
 PRINT_LOCK = threading.Lock()
 PICK_LOCK = threading.Lock()
 
 DEFAULTS = {
     "DOCKER_IMAGE": "", "COMFY_USER": "admin", "COMFY_PASSWORD": "",
-    "GPU": "RTX_5090", "MAX_PRICE": "0.80", "MIN_INET_MBIT": "1000", "MIN_RAM_GB": "64",
-    "DISK_GB": "180", "MAX_BW_COST_PER_TB": "5", "MIN_RELIABILITY": "0.98",
-    "MIN_MBPS": "25", "MAX_ATTEMPTS": "6", "IDLE_MINUTES": "45", "EXTRA_QUERY": "",
+    "GPU": "RTX_5090", "MAX_PRICE": "0.80", "MIN_INET_MBIT": "2000", "MIN_DISK_BW": "1000",
+    "MIN_RAM_GB": "64", "DISK_GB": "180", "MAX_BW_COST_PER_TB": "5", "MIN_RELIABILITY": "0.98",
+    "MIN_MBPS": "25", "MAX_ATTEMPTS": "6", "IDLE_MINUTES": "45", "PREFER_FAST_HOSTS": "1",
+    "EXTRA_QUERY": "",
 }
 PULL_TIMEOUT = 15 * 60      # image download + container start
 BOOT_TIMEOUT = 30 * 60      # model download + ComfyUI start
 UNREACHABLE_LIMIT = 4 * 60  # running but port never answers
+
+
+def load_fast_hosts():
+    try:
+        d = json.load(open(FAST_HOSTS_FILE))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_fast_hosts(data):
+    try:
+        # Keep top 30 most recent/fastest verified machine_ids
+        items = sorted(data.items(), key=lambda kv: (kv[1].get("pull_s", 999), -kv[1].get("last_ok", 0)))[:30]
+        tmp = FAST_HOSTS_FILE + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(dict(items), fh, indent=2)
+        os.replace(tmp, FAST_HOSTS_FILE)
+    except OSError:
+        pass
+
+
+def record_fast_host(machine_id, cfg, pull_s, boot_s, offer):
+    if not machine_id:
+        return
+    with PICK_LOCK:
+        hosts = load_fast_hosts()
+        hosts[str(machine_id)] = {
+            "pull_s": round(pull_s, 1),
+            "boot_s": round(boot_s, 1),
+            "inet_down": round(float(offer.get("inet_down") or 0), 0),
+            "disk_bw": round(float(offer.get("disk_bw") or 0), 0),
+            "gpu": cfg["GPU"],
+            "image": cfg["DOCKER_IMAGE"],
+            "last_ok": int(time.time()),
+        }
+        save_fast_hosts(hosts)
+
+
+def drop_fast_host(machine_id):
+    if not machine_id:
+        return
+    with PICK_LOCK:
+        hosts = load_fast_hosts()
+        if hosts.pop(str(machine_id), None) is not None:
+            save_fast_hosts(hosts)
 
 
 def log(tag, msg):
@@ -127,21 +175,54 @@ def get_json(url, cfg, timeout=15):
 
 
 # ---------------------------------------------------------------- renting
+def offer_rank_key(o, cfg, fast_hosts):
+    """Prefer remembered fast hosts (Docker image already cached -> ~10s start!), then rank by speed-adjusted
+    effective $/hr so 5-10 Gbps NVMe hosts beat sluggish 1 Gbps SATA hosts when only pennies apart."""
+    mid = str(o.get("machine_id") or "")
+    hit = fast_hosts.get(mid) if cfg.get("PREFER_FAST_HOSTS", "1") != "0" else None
+    cached_match = bool(hit and hit.get("image") == cfg["DOCKER_IMAGE"])
+    dph = float(o.get("dph_total") or 99.0)
+    inet = float(o.get("inet_down") or 0.0)
+    disk = float(o.get("disk_bw") or 0.0)
+    # Up to $0.06/hr bonus for 10+ Gbps network + $0.04/hr bonus for 6+ GB/s NVMe (capped at $0.10/hr total)
+    speed_bonus = min(0.06, (inet / 10000.0) * 0.04) + min(0.04, (disk / 6000.0) * 0.03)
+    return (0 if cached_match else 1, hit.get("pull_s", 999) if cached_match else 0, dph - speed_bonus)
+
+
 def search_offers(cfg):
-    q = (f"gpu_name={cfg['GPU']} num_gpus=1 rentable=true verified=true direct_port_count>=1 "
-         f"inet_down>={cfg['MIN_INET_MBIT']} reliability>{cfg['MIN_RELIABILITY']} "
-         f"disk_space>={cfg['DISK_GB']} cpu_ram>={cfg['MIN_RAM_GB']} cuda_vers>=12.8 "
-         f"dph<={cfg['MAX_PRICE']} {cfg['EXTRA_QUERY']}").strip()
-    offers = vast("search", "offers", q, "-o", "dph") or []
+    min_inet = int(float(cfg.get("MIN_INET_MBIT") or 2000))
+    min_disk = int(float(cfg.get("MIN_DISK_BW") or 1000))
     max_bw = float(cfg["MAX_BW_COST_PER_TB"]) / 1000.0  # $/GB
-    return [o for o in offers if (o.get("inet_down_cost") or 0) <= max_bw]
+    fast_hosts = load_fast_hosts()
+
+    # Try strict fast-boot criteria first (CUDA >= 13.0 for cu130 PyTorch + fast NVMe + fast network),
+    # then relax disk_bw / inet_down smoothly if market supply is tight.
+    tiers = [(min_inet, min_disk)]
+    if min_disk > 0:
+        tiers.append((min_inet, 0))
+    if min_inet > 1000:
+        tiers.append((1000, 0))
+
+    for inet_req, disk_req in tiers:
+        disk_clause = f"disk_bw>={disk_req}" if disk_req > 0 else ""
+        q = (f"gpu_name={cfg['GPU']} num_gpus=1 rentable=true verified=true direct_port_count>=1 "
+             f"inet_down>={inet_req} {disk_clause} reliability>{cfg['MIN_RELIABILITY']} "
+             f"disk_space>={cfg['DISK_GB']} cpu_ram>={cfg['MIN_RAM_GB']} cuda_vers>=13.0 "
+             f"dph<={cfg['MAX_PRICE']} {cfg['EXTRA_QUERY']}").strip()
+        offers = vast("search", "offers", q, "-o", "dph") or []
+        offers = [o for o in offers if (o.get("inet_down_cost") or 0) <= max_bw]
+        if offers:
+            offers.sort(key=lambda o: offer_rank_key(o, cfg, fast_hosts))
+            return offers
+    return []
 
 
 def create(cfg, offer_id):
     env = ["-p 8188:8188", "-e OPEN_BUTTON_PORT=8188",
            f"-e COMFY_USER={cfg['COMFY_USER']}", f"-e COMFY_PASSWORD={cfg['COMFY_PASSWORD']}",
            f"-e MIN_MBPS={cfg['MIN_MBPS']}", f"-e IDLE_MINUTES={cfg['IDLE_MINUTES']}"]
-    for k in [*sorted(x for x in cfg if re.fullmatch(r"HF_TOKENS?(_?\d+)?", x)), "EXTRA_NODES", "CIVITAI_TOKEN", "EXTRA_MODELS"]:
+    for k in [*sorted(x for x in cfg if re.fullmatch(r"HF_TOKENS?(_?\d+)?", x)),
+              "EXTRA_NODES", "CIVITAI_TOKEN", "EXTRA_MODELS", "H3_PRESET", "WORKERS_PER_GPU", "H3_START", "SKIP_MODELS"]:
         if cfg.get(k):
             env.append(f"-e {k}={cfg[k]}")
     env += [f"-e {k}={v}" for k, v in cfg.items() if k.startswith("RCLONE_") and v]
@@ -160,59 +241,60 @@ class Fleet:
 
 
 def wait_ready(cfg, iid, tag):
-    """returns (url, None) on success or (None, reason) on failure"""
+    """returns (url, None, pull_s, boot_s) on success or (None, reason, pull_s, boot_s) on failure"""
     t0 = time.time(); last_msg = ""
-    # phase 1: container pull + start
+    # phase 1: container pull + start (3s polling instead of 15s for snappy handoff)
     while True:
         inst = show_instance(iid)
         if inst is None:
-            return None, "instance disappeared"
+            return None, "instance disappeared", time.time() - t0, 0.0
         st = inst.get("actual_status") or inst.get("status") or "?"
         if st == "running" and endpoint(inst):
             break
         if st in ("exited", "offline", "unknown") and time.time() - t0 > 90:
-            return None, f"stuck in '{st}'"
+            return None, f"stuck in '{st}'", time.time() - t0, 0.0
         if time.time() - t0 > PULL_TIMEOUT:
-            return None, f"image pull too slow (still '{st}' after {PULL_TIMEOUT//60} min)"
+            return None, f"image pull too slow (still '{st}' after {PULL_TIMEOUT//60} min)", time.time() - t0, 0.0
         msg = f"container: {st}"
         if msg != last_msg:
             log(tag, msg); last_msg = msg
-        time.sleep(15)
+        time.sleep(3)
 
+    pull_s = time.time() - t0
     url = endpoint(inst)
-    log(tag, f"container running — waiting for models ({url})")
+    log(tag, f"container running in {pull_s:.0f}s — waiting for models ({url})")
     t1 = time.time(); last_ok = time.time(); last_print = 0
     while True:
-        time.sleep(10)
+        time.sleep(3)
         try:
             s = get_json(url + "/h3-status", cfg, timeout=10)
             last_ok = time.time()
         except urllib.error.HTTPError as e:
             if e.code == 401:
-                return None, "password rejected (check COMFY_USER/COMFY_PASSWORD have no odd characters)"
+                return None, "password rejected (check COMFY_USER/COMFY_PASSWORD have no odd characters)", pull_s, time.time() - t1
             s = None
         except Exception:
             s = None
         if s is None:
             if show_instance(iid) is None:
-                return None, "instance gone (self-destroyed: likely failed the speed check)"
+                return None, "instance gone (self-destroyed: likely failed the speed check)", pull_s, time.time() - t1
             if time.time() - last_ok > UNREACHABLE_LIMIT:
-                return None, "port 8188 never became reachable"
+                return None, "port 8188 never became reachable", pull_s, time.time() - t1
             continue
         phase = s.get("phase")
         if phase in ("slow", "error"):
-            return None, s.get("message", phase)
+            return None, s.get("message", phase), pull_s, time.time() - t1
         # (the instance judges its own speed — best stretch of its first 2 minutes — and reports phase "slow")
         if phase == "ready":
             try:
                 get_json(url + "/system_stats", cfg)
-                return url, None
+                return url, None, pull_s, time.time() - t1
             except Exception:
                 pass
-        if time.time() - last_print > 30 or phase == "ready":
+        if time.time() - last_print > 20 or phase == "ready":
             log(tag, s.get("message", phase)); last_print = time.time()
         if time.time() - t1 > BOOT_TIMEOUT:
-            return None, "boot took too long"
+            return None, "boot took too long", pull_s, time.time() - t1
 
 
 def provision(cfg, fleet, n, results):
@@ -222,28 +304,32 @@ def provision(cfg, fleet, n, results):
             try:
                 offers = search_offers(cfg)
             except RuntimeError as e:
-                log(tag, f"search failed: {e}"); time.sleep(20); continue
+                log(tag, f"search failed: {e}"); time.sleep(15); continue
             offers = [o for o in offers if o["id"] not in fleet.taken_offers
                       and o.get("machine_id") not in fleet.bad_machines]
             if not offers:
-                log(tag, "no matching offers right now — raise MAX_PRICE or lower MIN_INET_MBIT. Retrying in 60s")
-                time.sleep(60); continue
+                log(tag, "no matching offers right now — raise MAX_PRICE or lower MIN_INET_MBIT. Retrying in 45s")
+                time.sleep(45); continue
             o = offers[0]
             fleet.taken_offers.add(o["id"])
+            cached = str(o.get("machine_id") or "") in load_fast_hosts()
         log(tag, f"try {attempt}: renting offer {o['id']} ${o.get('dph_total', 0):.3f}/hr, "
-                 f"{o.get('inet_down', 0):.0f} Mbit advertised, {o.get('geolocation', '?')}")
+                 f"{o.get('inet_down', 0):.0f} Mbit, {o.get('disk_bw', 0):.0f} MB/s disk, "
+                 f"{o.get('geolocation', '?')}{' [CACHED HOST]' if cached else ''}")
         try:
             iid = create(cfg, o["id"])
         except RuntimeError as e:
             log(tag, f"{e} — trying another"); continue
         tag_i = f"{tag}#{iid}"
-        url, why = wait_ready(cfg, iid, tag_i)
+        url, why, pull_s, boot_s = wait_ready(cfg, iid, tag_i)
         if url:
-            log(tag_i, f"READY  ->  {url}   (user: {cfg['COMFY_USER']})")
+            record_fast_host(o.get("machine_id"), cfg, pull_s, boot_s, o)
+            log(tag_i, f"READY in {pull_s + boot_s:.0f}s (pull {pull_s:.0f}s + boot {boot_s:.0f}s) -> {url} (user: {cfg['COMFY_USER']})")
             results[n] = {"id": iid, "url": url}
             return
         log(tag_i, f"DUD: {why} — replacing")
         fleet.bad_machines.add(o.get("machine_id"))
+        drop_fast_host(o.get("machine_id"))
         if show_instance(iid) is not None:
             destroy(iid, "(dud)")
     log(tag, f"gave up after {cfg['MAX_ATTEMPTS']} hosts")

@@ -115,7 +115,7 @@ export function kreaEditGroup(): GroupId {
   let v1 = false; try { v1 = localStorage.getItem(KREA_EDIT_KEY) === "v1"; } catch { /* private mode */ }
   return v1 ? "kedit" : "kedit2";
 }
-const ENGINE_GROUPS: Record<string, string[]> = { get krea() { return ["image", kreaEditGroup()]; }, anima: ["anime"], noob: ["anime"] } as Record<string, string[]>;
+const ENGINE_GROUPS: Record<string, string[]> = { get krea() { return ["image", kreaEditGroup()]; }, anima: ["anime"], noob: ["noob"] } as Record<string, string[]>;
 /** the first of an Edit engine's groups that isn't in yet (for the "still downloading" notice), else its main group */
 export function editGroup(engine: string): GroupId {
   const need = ENGINE_GROUPS[engine] ?? ENGINE_GROUPS.krea;

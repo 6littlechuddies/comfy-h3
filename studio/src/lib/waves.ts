@@ -1166,7 +1166,7 @@ export function fixBullWordsInText(text: string): string {
 // ------------------------------------------------------------------ Client-side 5-Tier Body DNA preview (mirrors studio_server.py 1:1)
 const DOMMY_NAMES = new Set(["alcine", "tsuna", "rangi", "cantara", "eve", "kafra", "flory", "nox", "oleane", "albado", "arle", "makia", "makime", "makina", "satsu", "mavi", "nicolette", "namiko", "eulia", "felicity", "marla"]);
 const SLIM_THICK_NAMES = new Set(["janey", "tiva", "bernie", "mika", "harleen", "ahry", "bulme", "ori", "sylke", "elektre", "larissa", "jillian", "kaisa", "camila", "lumi", "lupe", "rin", "raven"]);
-const ATHLETIC_NAMES = new Set(["mirka", "brigid", "brigitta", "wren", "natasha", "ito", "shea", "hale", "pola", "sabra", "somra", "gwennie", "rova", "jube", "pura", "dell"]);
+const ATHLETIC_NAMES = new Set(["mirka", "brigid", "wren", "natasha", "ito", "shea", "hale", "pola", "sabra", "somra", "gwennie", "rova", "jube", "pura", "dell"]);
 const PETITE_NAMES = new Set(["frier", "huta", "hatsu", "ruki", "amelie", "furine", "kobie", "momoko", "pau", "bubbles", "shizu", "tohsake", "kasene", "fiona", "elin", "gwena"]);
 const DOM_ATTITUDE = new Set(["alcine", "makime", "makia", "makina", "arle", "eve", "kafra", "satsu", "albado", "nox", "oleane", "flory", "mavi", "camila", "eulia", "cantara"]);
 
@@ -1225,7 +1225,7 @@ export function previewCharacterDna(
   if (["alcine", "ade", "arle", "makime", "makia", "makina", "mavi", "wren", "harleen"].includes(nm)) lingerie = "deep wine-red velvet and black-gold opaque lace lingerie with sheer black thigh-high stockings";
   else if (["cantara", "eve", "kafra", "somra", "sylke", "nox", "shizu"].includes(nm)) lingerie = "deep plum-violet and charcoal sheer-trimmed opaque lace lingerie with thigh-high stockings";
   else if (["frier", "sabina", "sabra", "albado", "emiliana", "peachie", "asune", "flory", "lumi"].includes(nm)) lingerie = "delicate ivory-white and pale-gold floral opaque lace lingerie with sheer white thigh-high stockings";
-  else if (["mirka", "brigid", "brigitta", "natasha", "kaisa", "shea", "gwennie", "marla"].includes(nm)) lingerie = "crisp white-and-gold or charcoal strappy athletic mesh lingerie directly on bare skin";
+  else if (["mirka", "brigid", "natasha", "kaisa", "shea", "gwennie", "marla"].includes(nm)) lingerie = "crisp white-and-gold or charcoal strappy athletic mesh lingerie directly on bare skin";
   else if (["janey", "tiva", "bernie", "elektre", "larissa", "jillian", "satsu"].includes(nm)) lingerie = "charcoal-black and deep crimson strappy opaque lace lingerie with sheer thigh-high stockings";
 
   const blob = `${s.facts?.home || s.setting || ""} ${tagsS} ${src} ${vibeRaw}`.toLowerCase();

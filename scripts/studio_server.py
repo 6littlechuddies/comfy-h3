@@ -3961,22 +3961,27 @@ async def _proton_keys():
     counts). The file is always written (empty when there's none), so the downloader knows to stop waiting for it."""
     keys: list[str] = []
     civ: list[str] = []
+    meta_task = None
     try:
         if _proton_on() and os.environ.get("PROTON_KEYS", "1") != "0":
             await _proton_setup()
             folder = (os.environ.get("PROTON_FOLDER") or "H3 Studio").strip("/")
-            # any text file whose name mentions hf / hugging / token / key, in "H3 Studio" or at the top of the drive
-            # (hf_tokens.txt, "HF keys (2).txt", tokens.md …) — renamed or re-uploaded copies are still found
+            # Run hf_rest + usage_start fetches concurrently with the key-file listing to shave ~6-12s off boot
+            meta_task = asyncio.gather(_hf_rest_get(), _usage_start_get(), return_exceptions=True)
             names_ok = re.compile(r"(hf|hugging|token|key|civit)", re.I)
             wheres = (folder, "")
             listings = await asyncio.gather(*(_rclone("lsjson", f"proton:{w}", "--files-only", timeout=120) for w in wheres))
+            targets: list[str] = []
             for where, (rc, out) in zip(wheres, listings):
                 try: files = json.loads(out[out.index("["): out.rindex("]") + 1]) if rc == 0 else []
                 except ValueError: files = []
                 for f in files:
                     nm = str(f.get("Name", ""))
                     if not re.search(r"\.(txt|md|text)$", nm, re.I) or not names_ok.search(nm) or (f.get("Size") or 0) > 200_000: continue
-                    rc2, txt = await _rclone("cat", f"proton:{where + '/' if where else ''}{nm}", timeout=120)
+                    targets.append(f"proton:{where + '/' if where else ''}{nm}")
+            if targets:
+                cats = await asyncio.gather(*(_rclone("cat", t, timeout=120) for t in targets))
+                for rc2, txt in cats:
                     if rc2 == 0:
                         keys += [k for k in re.findall(r"hf_[A-Za-z0-9]{20,}", txt) if k not in keys]
                         # CivitAI keys (32 letters/digits, 0-9 a-f): civitai_keys.txt, or in the same file
@@ -3992,7 +3997,10 @@ async def _proton_keys():
             if civ: print(f"CivitAI: {len(civ)} key(s) from {_cloud()}", flush=True)
         except OSError as e:
             print("!! couldn't save the CivitAI keys:", e, flush=True)
-        await asyncio.gather(_hf_rest_get(), _usage_start_get())  # in parallel before writing the keys file so downloads start faster
+        if meta_task is not None:
+            await meta_task
+        else:
+            await asyncio.gather(_hf_rest_get(), _usage_start_get())
         try:
             os.makedirs(os.path.dirname(HF_KEYS_FILE), mode=0o700, exist_ok=True)
             fd = os.open(HF_KEYS_FILE + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -5276,17 +5284,18 @@ async def _proton_restore(force: bool = False):
               "name": "", "source": "proton", "at": time.time()}
         IMPORTS[iid] = it
         await _proton_setup()
-        # your exports can be in "<folder>/exports" (where the rental puts them) or in a folder you made yourself and
-        # uploaded to, e.g. "Exports" at the top of My files — look in all of them and take the newest
+        # your exports live in "<folder>/exports" (where rentals put them); only scan fallback folders when empty
         found, errs = [], []
         for where in (f"{folder}/exports", "Exports", "exports", folder):
-            rc, out = await _rclone("lsjson", f"proton:{where}", timeout=240)
+            rc, out = await _rclone("lsjson", f"proton:{where}", "--files-only", timeout=240)
             try: files = json.loads(out[out.index("["): out.rindex("]") + 1]) if rc == 0 else None
             except ValueError: files = None
             if files is None:
                 if "not found" not in out.lower() and "directory not found" not in out.lower(): _drive_signin_bad(out); errs.append(_redact(out)[-200:])
                 continue
             found += [{**f, "Where": where} for f in files if not f.get("IsDir") and str(f.get("Name", "")).lower().endswith(".zip") and (f.get("Size") or 0) > 0]
+            if found and where == f"{folder}/exports":
+                break
         if not found:
             # a NEW drive with nothing yet: your old "H3 Studio" folder, shared with this account, is copied over first
             it.update(state="finding", error="")
@@ -5429,7 +5438,7 @@ async def save_end(req):
         d = await req.json() if req.can_read_body else {}
         _spawn(_save_and_end(bool(d.get("end"))))
         return web.json_response({"ok": True})
-    return web.json_response({**END, "sync": {k: PROTON.get(k) for k in ("state", "error", "running", "last_ok")}})
+    return web.json_response({**END, "can_end": bool(os.environ.get("CONTAINER_ID")), "sync": {k: PROTON.get(k) for k in ("state", "error", "running", "last_ok")}})
 
 
 async def proton_status(req):
@@ -9171,7 +9180,7 @@ _WAVE_SLIM_THICK = {
     "sylke", "elektre", "larissa", "jillian", "kaisa", "camila", "lumi", "lupe", "rin", "raven",
 }
 _WAVE_ATHLETIC_TONED = {
-    "mirka", "brigid", "brigitta", "wren", "natasha", "ito", "shea", "hale",
+    "mirka", "brigid", "wren", "natasha", "ito", "shea", "hale",
     "pola", "sabra", "somra", "gwennie", "rova", "jube", "pura", "dell",
 }
 _WAVE_PETITE_SLENDER = {
@@ -9180,7 +9189,7 @@ _WAVE_PETITE_SLENDER = {
 }
 _WAVE_DOM_ATTITUDE = {
     "alcine", "makime", "makia", "makina", "arle", "eve", "kafra", "satsu",
-    "albado", "nox", "oleane", "flory", "mavi", "camila", "eulia", "cantara",
+    "albado", "nox", "oleane", "flory", "mavi", "camila", "eulia", "cantara", "bonnie",
 }
 
 
@@ -9409,8 +9418,8 @@ _WAVE_ANIME_MOTIFS: dict[str, dict[str, str]] = {
         "room_tags": "gothic stone bedroom chamber, velvet curtains, candlelight, dark sheets, moody lighting",
     },
     "lilith": {
-        "anime_dna": "black shoulder-length hair, bangs, tied back, glowing orange-red eyes, slim, athletic, toned abs, medium breasts",
-        "keep_always": "large red horns, pointy ears, wire-rimmed glasses",
+        "anime_dna": "red skin, colored skin, demon girl, black shoulder-length hair, bangs, tied back, glowing orange-red eyes, slim, athletic, toned abs, medium breasts",
+        "keep_always": "large red horns, pointy ears, wire-rimmed glasses, red skin",
         "outfit_full": "black latex crop top, black latex miniskirt, black thighhighs",
         "costume_kink": "black latex crop top, shirt lift, breasts out, black latex miniskirt, skirt lift, black thighhighs",
         "lingerie_tags": "black strappy latex lingerie, lace bralette, black thong, black thighhighs",
@@ -9496,6 +9505,30 @@ _WAVE_ANIME_MOTIFS: dict[str, dict[str, str]] = {
         "lingerie_tags": "ivory and lavender lace lingerie, white thighhighs, garter straps",
         "room_tags": "high stone tower bedroom, pale marble arches, warm torchlight, rumpled sheets",
     },
+    "bonnie": {
+        "anime_dna": "silver-white short hair, bob cut, bangs, blue eyes, cow girl, curvy, large breasts, cleavage, fair skin",
+        "keep_always": "cow ears, small cow horns, pink choker, heart buckle, gold cowbell",
+        "outfit_full": "cow print bikini, black and white cow print bikini top, cow print bikini bottom, pink choker, gold cowbell",
+        "costume_kink": "cow print bikini, bikini top pulled aside, breasts out, bikini bottom aside, pink choker, gold cowbell",
+        "lingerie_tags": "cow print lace bralette, black and white cow print panties, sheer thighhighs, pink choker, gold cowbell",
+        "room_tags": "neon pink and blue retro diner booth, warm glow, glossy counter, cozy night lighting",
+    },
+    "soraya": {
+        "anime_dna": "long wavy brown hair, pink hair highlights, multicolored hair, bangs, red eyes, slender, curvy, large breasts, fair skin",
+        "keep_always": "pointy elf ears, pink flower hair ornament, gold armlets, gold jewelry",
+        "outfit_full": "white dancer bikini, gold waist chain, pink gem jewelry, sheer white waist sash, gold bracelets",
+        "costume_kink": "white dancer bikini pulled aside, breasts out, gold waist chain, sheer sash, panties aside",
+        "lingerie_tags": "white and gold sheer dancer lace lingerie, gold body chain, sheer white thighhighs",
+        "room_tags": "velvet private lounge bedroom, purple ambient spotlight, sheer silk curtains, plush sheets",
+    },
+    "ellie": {
+        "anime_dna": "long wavy blonde hair, blue eyes, curvy, fit, large breasts, wide hips",
+        "keep_always": "soft blush, purple necktie",
+        "outfit_full": "white halter top, purple necktie, purple shorts, white thighhighs",
+        "costume_kink": "white halter top pulled down, loose purple necktie, breasts out, purple shorts undone, white thighhighs",
+        "lingerie_tags": "ivory and lavender lace lingerie, white thighhighs, garter straps",
+        "room_tags": "high stone tower bedroom, pale marble arches, warm torchlight, rumpled sheets",
+    },
     "amelie": {
         "anime_dna": "long straight blonde hair, bangs, bright blue eyes, petite, slender, fair skin",
         "keep_always": "black hairclips, red necktie",
@@ -9505,6 +9538,10 @@ _WAVE_ANIME_MOTIFS: dict[str, dict[str, str]] = {
         "room_tags": "cozy wood-paneled bedroom, warm desk lamp glow, rain on window, messy sheets",
     },
 }
+
+
+_WAVE_ANIME_MOTIFS["brigitta"] = _WAVE_ANIME_MOTIFS["bonnie"]
+_WAVE_ANIME_MOTIFS["sabina"] = _WAVE_ANIME_MOTIFS["soraya"]
 
 
 def _wave_extract_anime_dna(c: dict, nm: str, room_prose: str, is_dom: bool) -> dict[str, str]:
@@ -9654,7 +9691,7 @@ def _wave_classify_dna(c: dict, use_body_dna: bool = True, tier_override: str = 
         lingerie = "deep plum-violet and charcoal sheer-trimmed opaque lace lingerie with thigh-high stockings"
     elif nm in ("frier", "sabina", "sabra", "albado", "emiliana", "peachie", "asune", "flory", "lumi"):
         lingerie = "delicate ivory-white and pale-gold floral opaque lace lingerie with sheer white thigh-high stockings"
-    elif nm in ("mirka", "brigid", "brigitta", "natasha", "kaisa", "shea", "gwennie", "marla"):
+    elif nm in ("mirka", "brigid", "natasha", "kaisa", "shea", "gwennie", "marla"):
         lingerie = "crisp white-and-gold or charcoal strappy athletic mesh lingerie directly on bare skin"
     elif nm in ("janey", "tiva", "bernie", "elektre", "larissa", "jillian", "satsu"):
         lingerie = "charcoal-black and deep crimson strappy opaque lace lingerie with sheer thigh-high stockings"

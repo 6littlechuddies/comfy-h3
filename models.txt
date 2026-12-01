@@ -56,16 +56,21 @@ loras             https://huggingface.co/lightx2v/Qwen-Image-Edit-2511-Lightning
 # Prompt: "<sks> back view eye-level shot wide shot". Makes a character's back / side / three-quarter sheet views.
 loras             https://huggingface.co/fal/Qwen-Image-Edit-2511-Multiple-Angles-LoRA/resolve/main/qwen-image-edit-2511-multiple-angles-lora.safetensors
 
-# @group anime Anime pictures
-# --- Anima base v1.0 (2B, CircleStone Labs + Comfy Org; ComfyUI template "Text to Image (Anima Base 1.0)") ---
-diffusion_models  https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/diffusion_models/anima-base-v1.0.safetensors
+# @group anime Anime pictures (Anima core)
+# --- Lean Anima 2B core (~1.55 GB): CLIP + VAE + tiny neural upscalers so Anime Waves & Hoseki unlock in seconds ---
 text_encoders     https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/text_encoders/qwen_3_06b_base.safetensors
 vae               https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/vae/qwen_image_vae.safetensors
-# --- NoobAI-XL v1.1 (Illustrious-based; for Illustrious/NoobAI LoRAs) ---
-checkpoints       https://huggingface.co/Laxhar/noobai-XL-1.1/resolve/main/NoobAI-XL-v1.1.safetensors
 # --- Tiny neural anime upscalers (~85 MB total) for 1.5x Anime Hi-Res Fix (832x1216 -> 1248x1824) ---
-upscale_models    https://huggingface.co/Kim2091/AnimeSharp/resolve/main/4x-AnimeSharp.pth  4x-AnimeSharp.pth  fallback=https://huggingface.co/utnah/esrgan/resolve/main/4x-AnimeSharp.pth
 upscale_models    https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth  RealESRGAN_x4plus_anime_6B.pth
+upscale_models    https://huggingface.co/Kim2091/AnimeSharp/resolve/main/4x-AnimeSharp.pth  4x-AnimeSharp.pth  fallback=https://huggingface.co/utnah/esrgan/resolve/main/4x-AnimeSharp.pth
+
+# @group anime_base Anime base checkpoint (Anima v1.0)
+# --- Anima base v1.0 (2B, 4.2 GB; skipped on H3_PRESET=anime_fast when Hoseki/JANIMA is in your CivitAI library) ---
+diffusion_models  https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/diffusion_models/anima-base-v1.0.safetensors
+
+# @group noob Anime (NoobAI-XL / Illustrious)
+# --- NoobAI-XL v1.1 (6.9 GB, Illustrious-based; waits as Later until picked so Anime boots skip 7 GB of unused weights) ---
+checkpoints       https://huggingface.co/Laxhar/noobai-XL-1.1/resolve/main/NoobAI-XL-v1.1.safetensors
 
 # @group animeref Anime sheets that copy the picture
 # --- IP-Adapter Plus for SDXL (h94/IP-Adapter, Apache-2.0) + the ViT-H image encoder: Illustrious looks at the character's
