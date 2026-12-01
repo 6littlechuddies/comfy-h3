@@ -323,10 +323,21 @@ def parse() -> list[dict]:
     except Exception as e:  # noqa: BLE001
         log("couldn't read your models:", e)
     if lib["files"]:
+        _BANNER_FIRST_CKPTS = {
+            "bss_desirex2_int8_convrot.safetensors",
+            "hoseki_lustrousmix_animabasev1_v1.safetensors",
+            "janima29b_v1.1_bf16.safetensors",
+        }
+        _BANNER_FIRST_LORAS = {
+            "realisticsnapshotkrea2v2.safetensors",
+            "lenovo_krea2.safetensors",
+            "s1_dramatic_lighting_anima_v1.safetensors",
+        }
         _ANIME_FIRST_CKPTS = {"hoseki_lustrousmix_animabasev1_v1.safetensors", "janima29b_v1.1_bf16.safetensors"}
         _ANIME_FIRST_LORAS = {
             "anima_turbo_4step_v3.safetensors", "anima-highres-aesthetic-boost.safetensors",
             "olgadiscordia-anima-nvwls-v1.safetensors", "goosing.safetensors", "nyanyastylev1.5.safetensors",
+            "s1_dramatic_lighting_anima_v1.safetensors",
         }
         _KREA_FIRST_CKPTS = {"fineporn_v_fp8.safetensors", "bss_desirex2_int8_convrot.safetensors"}
         _KREA_FIRST_LORAS = {
@@ -334,11 +345,20 @@ def parse() -> list[dict]:
             "emotions_v1.safetensors", "thelook-krea2turbo.safetensors", "pawgk2.2.safetensors",
             "cowgirl_position_krea2.safetensors", "nsfw_helper_slider_loraholic.safetensors",
             "realisticsnapshotkrea2v2.safetensors", "hotshotkreaselfie_v1.safetensors", "realistic_nudes_krea2_v2.safetensors",
+            "lenovo_krea2.safetensors",
         }
-        is_anime_preset = preset_id().startswith("anime")
+        cur_preset = preset_id()
+        is_anime_preset = cur_preset.startswith("anime")
+        is_banner_preset = cur_preset == "banners_fast"
         def _lib_rank(fl: dict) -> tuple[int, str]:
             nm = fl["name"].lower()
             is_ckpt = fl.get("sub", "").startswith(("diffusion_models", "checkpoints"))
+            if is_banner_preset:
+                if nm in _BANNER_FIRST_CKPTS:
+                    return (0, nm)
+                if nm in _BANNER_FIRST_LORAS:
+                    return (1, nm)
+                return (2 if nm in _KREA_FIRST_CKPTS or nm in _KREA_FIRST_LORAS else 3, nm)
             if is_anime_preset:
                 if nm in _ANIME_FIRST_CKPTS or (is_ckpt and any(k in nm for k in ("hoseki", "janima", "anima"))):
                     return (0, nm)
@@ -612,15 +632,16 @@ DEFAULT_LATER |= RETIRED
 # screen or the Models list — kept for your next rentals) or with H3_PRESET in the template; the Studio's choice wins.
 # "all" (or none) = the old behaviour: everything, smart order. The library (your LoRAs) always comes along.
 PRESETS = {
-    "real":       {"label": "Realistic pictures, then video", "groups": ["image", "krea_te", "kdepth", "kedit2", "writer", "sam", "bfs"]},
-    "anime_fast": {"label": "Anime Waves fast (core + Hoseki)", "groups": ["anime"]},
-    "anime":      {"label": "Anime pictures, then video",  "groups": ["anime", "anime_base", "kdepth", "writer", "sam"]},
-    "real_only":  {"label": "Realistic pictures only",     "groups": ["image", "krea_te", "kdepth", "kedit2", "writer", "sam", "bfs"]},
-    "anime_only": {"label": "Anime pictures only",         "groups": ["anime", "anime_base", "kdepth", "writer", "sam"]},
-    "real_video": {"label": "Realistic pictures + video",  "groups": ["image", "krea_te", "kdepth", "kedit2", "writer", "video", "sam", "smooth", "bfs"]},
-    "video":      {"label": "Video only",                  "groups": ["image", "writer", "video", "sam", "smooth"]},
-    "anime_video": {"label": "Anime pictures + video",     "groups": ["anime", "anime_base", "kdepth", "writer", "video", "sam", "smooth"]},
-    "all":        {"label": "Everything",                  "groups": []},
+    "real":         {"label": "Realistic pictures, then video", "groups": ["image", "krea_te", "kdepth", "kedit2", "writer", "sam", "bfs"]},
+    "banners_fast": {"label": "Hero Banners fast (Krea 2 + Anime, no video)", "groups": ["image", "krea_te", "kedit2", "anime"]},
+    "anime_fast":   {"label": "Anime Waves fast (core + Hoseki)", "groups": ["anime"]},
+    "anime":        {"label": "Anime pictures, then video",  "groups": ["anime", "anime_base", "kdepth", "writer", "sam"]},
+    "real_only":    {"label": "Realistic pictures only",     "groups": ["image", "krea_te", "kdepth", "kedit2", "writer", "sam", "bfs"]},
+    "anime_only":   {"label": "Anime pictures only",         "groups": ["anime", "anime_base", "kdepth", "writer", "sam"]},
+    "real_video":   {"label": "Realistic pictures + video",  "groups": ["image", "krea_te", "kdepth", "kedit2", "writer", "video", "sam", "smooth", "bfs"]},
+    "video":        {"label": "Video only",                  "groups": ["image", "writer", "video", "sam", "smooth"]},
+    "anime_video":  {"label": "Anime pictures + video",     "groups": ["anime", "anime_base", "kdepth", "writer", "video", "sam", "smooth"]},
+    "all":          {"label": "Everything",                  "groups": []},
 }
 
 

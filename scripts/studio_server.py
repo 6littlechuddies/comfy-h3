@@ -8,7 +8,7 @@
   GET     /studio-api/finish/<id>    job progress + result
   GET     /studio-api/cost           what this rental has cost so far (via the Vast API)
 """
-import asyncio, hashlib, html, json, os, random, re, shutil, subprocess, tarfile, time, uuid
+import asyncio, hashlib, html, json, os, random, re, shutil, subprocess, tarfile, threading, time, urllib.request, uuid
 import aiohttp
 from urllib.parse import urlparse, quote, unquote
 from aiohttp import web
@@ -10580,10 +10580,143 @@ async def _wave_wait_if_paused(run: dict) -> None:
             await asyncio.sleep(0.5)
 
 
-def _wave_find_cached_cutouts(slug: str, want_neutral: bool, needs_nude: bool) -> tuple[dict | None, dict | None]:
+_KEPT_CUTOUT_FILES = {
+    "cutout": "cutout.png",
+    "neutral": "cutout_neutral.png",
+    "nude": "cutout_nude.png",
+}
+
+
+def _kept_cutout_char_dir(char_id: str) -> str | None:
+    cid = str(char_id or "").strip()
+    if not cid or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", cid):
+        return None
+    return safe_join(KEPT, "characters", cid)
+
+
+def _kept_cutout_is_fresh(cut_path: str, char_dir: str) -> bool:
+    """True when cached cutout exists, is non-empty, and is at least as recent as front.png."""
+    try:
+        st = os.stat(cut_path)
+    except OSError:
+        return False
+    if st.st_size < 1024:
+        return False
+    front_p = os.path.join(char_dir, "front.png")
+    try:
+        front_mt = os.path.getmtime(front_p)
+        if st.st_mtime < front_mt - 1.0:
+            return False
+    except OSError:
+        pass
+    return True
+
+
+def _cutout_fg_ratio(img_path: str) -> float:
+    """Gate 1 guard: foreground ratio vs flat #808080 backdrop (must be >= 12%)."""
+    from PIL import Image  # noqa: PLC0415
+    with Image.open(img_path) as im:
+        rgb = im.convert("RGB")
+        pixels = rgb.get_flattened_data() if hasattr(rgb, "get_flattened_data") else rgb.getdata()
+        total = max(1, rgb.width * rgb.height)
+        fg = sum(1 for r, g, b in pixels if abs(r - 128) > 6 or abs(g - 128) > 6 or abs(b - 128) > 6)
+        return fg / total
+
+
+def _warm_violet_hair_cutout(src_path: str, dst_path: str | None = None, auto_only: bool = False) -> tuple[str, int]:
+    """Warm purple/violet LED cast on dark hair (full pigtail y=5%..94%) to natural warm chestnut brown
+    without touching #808080 background, bright skin, light-blue accessories, or vivid pink clothing."""
+    from PIL import Image  # noqa: PLC0415
+    with Image.open(src_path) as raw_im:
+        im = raw_im.convert("RGB")
+    px = im.load()
+    W, H = im.size
+    y0, y1 = int(H * 0.05), int(H * 0.94)
+    hits: list[tuple[int, int, int, int, int]] = []
+    for y in range(y0, y1):
+        for x in range(W):
+            r, g, b = px[x, y]
+            if abs(r - 128) <= 6 and abs(g - 128) <= 6 and abs(b - 128) <= 6:
+                continue
+            lum = 0.299 * r + 0.587 * g + 0.114 * b
+            if lum > 158:
+                continue
+            if y < int(H * 0.14) and b > 140 and g > r + 10:
+                continue
+            if r > 155 and r - g > 45:
+                continue
+            if b > g + 4 and b >= r - 18 and lum < 148:
+                hits.append((x, y, r, g, b))
+    if auto_only and len(hits) < max(3500, int(W * H * 0.015)):
+        return src_path, 0
+    for x, y, r, g, b in hits:
+        vs = min(1.0, max(0.0, (b - g) / 45.0))
+        nr = min(255, int(round(r + 16 * vs + 6)))
+        ng = min(255, int(round(g + 9 * vs + 3)))
+        nb = max(0, int(round(b - 28 * vs - 8)))
+        if nb > ng:
+            nb = max(0, ng - 6)
+        if ng > nr:
+            ng = max(0, nr - 5)
+        px[x, y] = (nr, ng, nb)
+    out_path = dst_path or src_path
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    tmp = out_path + ".tmp.png"
+    im.save(tmp, format="PNG")
+    os.replace(tmp, out_path)
+    return out_path, len(hits)
+
+
+def _kept_cutout_save(char_id: str, src_ref_or_path, kind: str = "cutout") -> dict | None:
+    """Persist cutout.png / cutout_neutral.png / cutout_nude.png into Drive-synced kept/characters/<id>/."""
+    fname = _KEPT_CUTOUT_FILES.get(kind)
+    char_dir = _kept_cutout_char_dir(char_id)
+    if not fname or not char_dir:
+        return None
+    if isinstance(src_ref_or_path, dict):
+        src_path = safe_join(folder(src_ref_or_path.get("type", "output")), src_ref_or_path.get("subfolder", ""), src_ref_or_path["filename"])
+    else:
+        src_path = str(src_ref_or_path or "")
+    if not src_path or not os.path.isfile(src_path):
+        return None
+    os.makedirs(char_dir, exist_ok=True)
+    dst_path = os.path.join(char_dir, fname)
+    if os.path.abspath(src_path) != os.path.abspath(dst_path):
+        tmp = dst_path + ".tmp"
+        shutil.copy2(src_path, tmp)
+        os.replace(tmp, dst_path)
+    set_last_change()
+    return {"filename": fname, "subfolder": f"characters/{char_id}", "type": "kept"}
+
+
+def _kept_cutout_find(char_id: str, want_neutral: bool = False, needs_nude: bool = False) -> tuple[dict | None, dict | None]:
+    """Find fresh persistent cutouts in kept/characters/<id>/ (survives rentals via Drive sync)."""
+    char_dir = _kept_cutout_char_dir(char_id)
+    if not char_dir or not os.path.isdir(char_dir):
+        return None, None
+    cut_ref = None
+    for fn in (("cutout_neutral.png", "cutout.png") if want_neutral else ("cutout.png",)):
+        p = os.path.join(char_dir, fn)
+        if _kept_cutout_is_fresh(p, char_dir):
+            cut_ref = {"filename": fn, "subfolder": f"characters/{char_id}", "type": "kept"}
+            break
+    nude_ref = None
+    if needs_nude:
+        p = os.path.join(char_dir, "cutout_nude.png")
+        if _kept_cutout_is_fresh(p, char_dir):
+            nude_ref = {"filename": "cutout_nude.png", "subfolder": f"characters/{char_id}", "type": "kept"}
+    return cut_ref, nude_ref
+
+
+def _wave_find_cached_cutouts(slug: str, want_neutral: bool, needs_nude: bool, char_id: str = "") -> tuple[dict | None, dict | None]:
+    # 1. Persistent Drive-synced cache in kept/characters/<char_id>/ (0.0s across rentals!)
+    cut_ref, nude_ref = _kept_cutout_find(char_id, want_neutral=want_neutral, needs_nude=needs_nude) if char_id else (None, None)
+    if cut_ref and (not needs_nude or nude_ref):
+        return cut_ref, nude_ref
+    # 2. Fallback to same-rental studio/_work cache
     work_dir = os.path.join(OUTPUT, "studio", "_work")
     if not os.path.isdir(work_dir):
-        return None, None
+        return cut_ref, nude_ref
     def _newest_work(prefixes):
         for pref in prefixes:
             head = f"{pref}_{slug}_"
@@ -10592,11 +10725,12 @@ def _wave_find_cached_cutouts(slug: str, want_neutral: bool, needs_nude: bool) -
                 hits.sort(key=lambda fn: os.path.getmtime(os.path.join(work_dir, fn)), reverse=True)
                 return hits[0]
         return None
-    cut_prefixes = ("wave_neutral", "cosA_neutral", "wave_cut", "cosA_cut", "cosB_cut", "cosC_cut") if want_neutral else ("wave_cut", "cosA_cut", "cosB_cut", "cosC_cut")
-    hit_cut = _newest_work(cut_prefixes)
-    cut_ref = {"filename": hit_cut, "subfolder": "studio/_work", "type": "output"} if hit_cut else None
-    nude_ref = None
-    if needs_nude:
+    if not cut_ref:
+        cut_prefixes = ("wave_neutral", "cosA_neutral", "wave_cut", "cosA_cut", "cosB_cut", "cosC_cut") if want_neutral else ("wave_cut", "cosA_cut", "cosB_cut", "cosC_cut")
+        hit_cut = _newest_work(cut_prefixes)
+        if hit_cut:
+            cut_ref = {"filename": hit_cut, "subfolder": "studio/_work", "type": "output"}
+    if needs_nude and not nude_ref:
         hit_nude = _newest_work(("wave_nude", "cosA_nude", "cosB_nude", "cosC_nude"))
         if hit_nude:
             nude_ref = {"filename": hit_nude, "subfolder": "studio/_work", "type": "output"}
@@ -10718,7 +10852,7 @@ def _wave_nude_cutout_graph(cut_inp: str, slug: str, dna: dict, env: dict, use_c
 async def _wave_build_cutouts(
     session: aiohttp.ClientSession, gpu_sem: asyncio.Semaphore, run: dict,
     base_inp: str, slug: str, dna: dict, env: dict, opts: dict, needs_nude: bool,
-    ws: _WaveComfyWS | None = None
+    ws: _WaveComfyWS | None = None, char_id: str = ""
 ) -> tuple[str, str, dict | None, dict | None]:
     reuse = opts.get("reuse_cutouts", True) and not (opts.get("recast_ethnicity") and dna.get("recast_ethnicity"))
     want_neutral = opts.get("neutral_cutout", True)
@@ -10736,7 +10870,7 @@ async def _wave_build_cutouts(
             _wave_log(run, f"ETHNIC RE-CAST [REF] {dna['name']} -> {dna['ethnicity']}")
 
     if reuse:
-        hit_cut, hit_nude = _wave_find_cached_cutouts(slug, want_neutral, needs_nude)
+        hit_cut, hit_nude = _wave_find_cached_cutouts(slug, want_neutral, needs_nude, char_id=char_id)
         if hit_cut:
             cut_out_ref = hit_cut
             cut_inp = await asyncio.to_thread(_wave_to_input_local, cut_out_ref)
@@ -10750,6 +10884,8 @@ async def _wave_build_cutouts(
             cut_ref = _wave_first_image(await _wave_queue_and_wait(session, _wave_birefnet_graph(base_inp, slug), run, 180, ws=ws))
         if not cut_ref:
             raise RuntimeError("BiRefNet cutout returned no image")
+        if char_id and not (opts.get("recast_ethnicity") and dna.get("recast_ethnicity")):
+            await asyncio.to_thread(_kept_cutout_save, char_id, cut_ref, "cutout")
         orig_cut_inp = await asyncio.to_thread(_wave_to_input_local, cut_ref)
         cut_out_ref = {"filename": cut_ref["filename"], "subfolder": cut_ref.get("subfolder", ""), "type": cut_ref.get("type", "output")}
 
@@ -10758,6 +10894,8 @@ async def _wave_build_cutouts(
             async with gpu_sem:
                 neut_ref = _wave_first_image(await _wave_queue_and_wait(session, _wave_neutral_cutout_graph(orig_cut_inp, slug, dna, env), run, 200, ws=ws))
             if neut_ref:
+                if char_id and not (opts.get("recast_ethnicity") and dna.get("recast_ethnicity")):
+                    await asyncio.to_thread(_kept_cutout_save, char_id, neut_ref, "neutral")
                 cut_inp = await asyncio.to_thread(_wave_to_input_local, neut_ref)
                 cut_out_ref = {"filename": neut_ref["filename"], "subfolder": neut_ref.get("subfolder", ""), "type": neut_ref.get("type", "output")}
             else:
@@ -10771,6 +10909,8 @@ async def _wave_build_cutouts(
             nude_ref = _wave_first_image(await _wave_queue_and_wait(session, _wave_nude_cutout_graph(cut_inp, slug, dna, env), run, 200, ws=ws))
         if not nude_ref:
             raise RuntimeError("Nude cutout returned no image")
+        if char_id and not (opts.get("recast_ethnicity") and dna.get("recast_ethnicity")):
+            await asyncio.to_thread(_kept_cutout_save, char_id, nude_ref, "nude")
         nude_inp = await asyncio.to_thread(_wave_to_input_local, nude_ref)
         nude_out_ref = {"filename": nude_ref["filename"], "subfolder": nude_ref.get("subfolder", ""), "type": nude_ref.get("type", "output")}
 
@@ -11520,11 +11660,161 @@ def _wave_build_anime_face_graph(
     return g
 
 
+_YUNET_FILE = "face_detection_yunet_2023mar.onnx"
+_YUNET_URLS = (
+    "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx",
+    "https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx",
+)
+_YUNET_LOCK = threading.Lock()
+_YUNET_DET: list = [None]  # cached cv2.FaceDetectorYN instance
+
+
+def _yunet_model_path() -> str | None:
+    """Return local path to OpenCV YuNet ONNX (~230 KB), auto-downloading once if missing."""
+    dst = os.path.join(MODELS, "facedetect", _YUNET_FILE)
+    if os.path.isfile(dst) and os.path.getsize(dst) > 50_000:
+        return dst
+    with _YUNET_LOCK:
+        if os.path.isfile(dst) and os.path.getsize(dst) > 50_000:
+            return dst
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        tmp = dst + ".tmp"
+        for url in _YUNET_URLS:
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "h3-studio"})
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    raw = resp.read()
+                if len(raw) > 50_000:
+                    with open(tmp, "wb") as fh:
+                        fh.write(raw)
+                    os.replace(tmp, dst)
+                    return dst
+            except Exception:  # noqa: BLE001
+                try:
+                    if os.path.exists(tmp):
+                        os.remove(tmp)
+                except OSError:
+                    pass
+    return None
+
+
+def _detect_faces_cpu(
+    img_path: str,
+    min_score: float = 0.50,
+    scale_to: tuple[int, int] | None = None,
+    max_side: int = 704,
+) -> tuple[int, int, list[dict], str]:
+    """Fast CPU face-box detection (~10ms via OpenCV YuNet) with ZERO GPU VRAM eviction.
+    Returns (W, H, boxes, backend) where boxes match SAM 3's {x, y, width, height, score} schema."""
+    from PIL import Image  # noqa: PLC0415
+    with Image.open(img_path) as im:
+        rgb = im.convert("RGB")
+        W, H = rgb.size
+        target_w, target_h = scale_to if scale_to else (W, H)
+        try:
+            import cv2  # noqa: PLC0415
+            import numpy as np  # noqa: PLC0415
+        except Exception:  # noqa: BLE001
+            return target_w, target_h, [], "no_cv2"
+        if not hasattr(cv2, "FaceDetectorYN"):
+            return target_w, target_h, [], "no_yunet_api"
+        model_p = _yunet_model_path()
+        if not model_p:
+            return target_w, target_h, [], "no_yunet_model"
+        scale = min(1.0, float(max_side) / max(1, max(W, H)))
+        dw = max(32, int(round(W * scale)))
+        dh = max(32, int(round(H * scale)))
+        bgr = cv2.cvtColor(np.asarray(rgb), cv2.COLOR_RGB2BGR)
+        small = cv2.resize(bgr, (dw, dh), interpolation=cv2.INTER_AREA) if scale < 1.0 else bgr
+        with _YUNET_LOCK:
+            if _YUNET_DET[0] is None:
+                _YUNET_DET[0] = cv2.FaceDetectorYN.create(model_p, "", (dw, dh), score_threshold=0.35, nms_threshold=0.3, top_k=5000)
+            det = _YUNET_DET[0]
+            det.setInputSize((dw, dh))
+            _, faces = det.detect(small)
+        boxes: list[dict] = []
+        if faces is not None and len(faces) > 0:
+            sx = float(target_w) / float(dw)
+            sy = float(target_h) / float(dh)
+            for row in faces:
+                sc = float(row[-1])
+                if sc < min_score:
+                    continue
+                bx = max(0.0, float(row[0]) * sx)
+                by = max(0.0, float(row[1]) * sy)
+                bw = min(float(target_w) - bx, float(row[2]) * sx)
+                bh = min(float(target_h) - by, float(row[3]) * sy)
+                if bw > 8.0 and bh > 8.0:
+                    boxes.append({"x": round(bx, 2), "y": round(by, 2), "width": round(bw, 2), "height": round(bh, 2), "score": round(sc, 4)})
+            boxes.sort(key=lambda b: b["width"] * b["height"] * b["score"], reverse=True)
+        return target_w, target_h, boxes, "yunet_cpu"
+
+
+async def detect_face_route(req):
+    """POST /studio-api/detect-face — fast CPU YuNet face box detection (~10ms, 0 VRAM eviction)."""
+    d = await req.json()
+    src_path = safe_join(folder(d.get("type", "output")), d.get("subfolder", ""), d["filename"])
+    if not os.path.isfile(src_path):
+        raise web.HTTPNotFound(text="image not found")
+    min_score = float(d.get("min_score", 0.50))
+    scale_to = None
+    if d.get("target_width") and d.get("target_height"):
+        scale_to = (int(d["target_width"]), int(d["target_height"]))
+    t0 = time.perf_counter()
+    W, H, boxes, backend = await asyncio.to_thread(_detect_faces_cpu, src_path, min_score=min_score, scale_to=scale_to)
+    ms = round((time.perf_counter() - t0) * 1000.0, 1)
+    return web.json_response({"width": W, "height": H, "boxes": boxes, "backend": backend, "ms": ms})
+
+
+async def char_cutout_get(req):
+    """GET /studio-api/characters/{id}/cutout — inspect cached persistent cutouts in kept/characters/<id>/."""
+    cid = req.match_info["id"]
+    char_dir = _kept_cutout_char_dir(cid)
+    if not char_dir:
+        return web.json_response({"error": "invalid character id"}, status=400)
+    out = {}
+    for kind, fn in _KEPT_CUTOUT_FILES.items():
+        p = os.path.join(char_dir, fn)
+        fresh = _kept_cutout_is_fresh(p, char_dir)
+        out[kind] = {"filename": fn, "subfolder": f"characters/{cid}", "type": "kept", "fresh": True} if fresh else None
+    return web.json_response({"id": cid, "cutouts": out})
+
+
+async def char_cutout_post(req):
+    """POST /studio-api/characters/{id}/cutout — persist cutout/neutral/nude into kept/characters/<id>/."""
+    cid = req.match_info["id"]
+    if not _kept_cutout_char_dir(cid):
+        return web.json_response({"error": "invalid character id"}, status=400)
+    d = await req.json()
+    kind = str(d.get("kind") or "cutout").strip().lower()
+    if kind not in _KEPT_CUTOUT_FILES:
+        return web.json_response({"error": f"invalid kind '{kind}'"}, status=400)
+    src_ref = d.get("from")
+    if not isinstance(src_ref, dict) or not src_ref.get("filename"):
+        return web.json_response({"error": "provide 'from' image ref"}, status=400)
+    src_path = safe_join(folder(src_ref.get("type", "output")), src_ref.get("subfolder", ""), src_ref["filename"])
+    if not os.path.isfile(src_path):
+        raise web.HTTPNotFound(text="source cutout not found")
+    warmed_px = 0
+    if d.get("warm_violet_hair"):
+        auto_only = str(d.get("warm_violet_hair")).lower() == "auto"
+        _, warmed_px = await asyncio.to_thread(_warm_violet_hair_cutout, src_path, src_path, auto_only=auto_only)
+    saved = await asyncio.to_thread(_kept_cutout_save, cid, src_path, kind)
+    if not saved:
+        return web.json_response({"error": "failed to save cutout"}, status=500)
+    return web.json_response({"ok": True, "cutout": saved, "warmed_px": warmed_px})
+
+
 async def _wave_sam3_detect_one(
-    session: aiohttp.ClientSession, run: dict, shot_ref: dict, ws: _WaveComfyWS | None = None, query: str = "woman face"
+    session: aiohttp.ClientSession, run: dict, shot_ref: dict, ws: _WaveComfyWS | None = None,
+    query: str = "woman face", allow_cpu: bool = True
 ) -> tuple[str, int, int, list[dict]]:
     img_inp = await asyncio.to_thread(_wave_to_input_local, shot_ref)
     src_path = safe_join(folder(shot_ref.get("type", "output")), shot_ref.get("subfolder", ""), shot_ref["filename"])
+    if allow_cpu and query == "woman face":
+        W, H, cpu_boxes, _bk = await asyncio.to_thread(_detect_faces_cpu, src_path, 0.50)
+        if cpu_boxes:
+            return img_inp, W, H, cpu_boxes
     def _dim():
         from PIL import Image  # noqa: PLC0415
         with Image.open(src_path) as im:
@@ -12161,7 +12451,7 @@ async def _wave_run_task(run: dict):
                             cut_out_ref = nude_out_ref = None
                             want_recast = bool(opts.get("recast_ethnicity")) and bool(dna.get("recast_ethnicity"))
                             if reuse_cutouts and not want_recast:
-                                hit_cut, hit_nude = _wave_find_cached_cutouts(slug, want_neutral, needs_nude)
+                                hit_cut, hit_nude = _wave_find_cached_cutouts(slug, want_neutral, needs_nude, char_id="" if entry.get("is_quick") else entry["id"])
                                 if hit_cut:
                                     cut_out_ref = hit_cut
                                     cut_inp = await asyncio.to_thread(_wave_to_input_local, hit_cut)
@@ -12226,6 +12516,8 @@ async def _wave_run_task(run: dict):
                                     cut_ref = _wave_first_image(await _wave_queue_and_wait(session, _wave_birefnet_graph(ctx["base_inp"], ctx["slug"]), run, 180, ws=ws))
                                 if not cut_ref:
                                     raise RuntimeError("BiRefNet cutout returned no image")
+                                if not ctx["is_quick"] and not ctx.get("want_recast"):
+                                    await asyncio.to_thread(_kept_cutout_save, ctx["cid"], cut_ref, "cutout")
                                 ctx["orig_cut_inp"] = await asyncio.to_thread(_wave_to_input_local, cut_ref)
                                 ctx["cut_out_ref"] = {"filename": cut_ref["filename"], "subfolder": cut_ref.get("subfolder", ""), "type": cut_ref.get("type", "output")}
                                 if not want_neutral:
@@ -12253,6 +12545,8 @@ async def _wave_run_task(run: dict):
                                         lambda uc: _wave_neutral_cutout_graph(ctx["orig_cut_inp"], ctx["slug"], ctx["dna"], env, use_compile=uc), 200
                                     ))
                                 if neut_ref:
+                                    if not ctx["is_quick"] and not ctx.get("want_recast"):
+                                        await asyncio.to_thread(_kept_cutout_save, ctx["cid"], neut_ref, "neutral")
                                     ctx["cut_inp"] = await asyncio.to_thread(_wave_to_input_local, neut_ref)
                                     ctx["cut_out_ref"] = {"filename": neut_ref["filename"], "subfolder": neut_ref.get("subfolder", ""), "type": neut_ref.get("type", "output")}
                                 else:
@@ -12281,6 +12575,8 @@ async def _wave_run_task(run: dict):
                                     ))
                                 if not nude_ref:
                                     raise RuntimeError("Nude cutout returned no image")
+                                if not ctx["is_quick"] and not ctx.get("want_recast"):
+                                    await asyncio.to_thread(_kept_cutout_save, ctx["cid"], nude_ref, "nude")
                                 ctx["nude_inp"] = await asyncio.to_thread(_wave_to_input_local, nude_ref)
                                 ctx["nude_out_ref"] = {"filename": nude_ref["filename"], "subfolder": nude_ref.get("subfolder", ""), "type": nude_ref.get("type", "output")}
                                 done_0c[0] += 1
@@ -12405,32 +12701,59 @@ async def _wave_run_task(run: dict):
                         await asyncio.gather(*(_do_p1(sj) for sj in u_jobs))
 
                     if use_sam3:
-                        # Stage 2: Batch ALL SAM 3 face detections across the chunk (SAM 3 loaded ONCE!)
+                        # Stage 2: Fast CPU YuNet face scan (~10ms/img, ZERO GPU VRAM eviction!),
+                        # falling back to SAM 3 on GPU ONLY for the rare 0-box misses!
                         det_jobs = [sj for sj in shot_jobs if sj["raw_ref"] and not sj["ctx"]["error"]]
                         if det_jobs:
                             run["stage"] = "sam3_detect"
                             done_2 = [0]
-                            run["stage_detail"] = f"{chunk_tag}Stage 2/3 · SAM 3 face scan (0/{len(det_jobs)})"
+                            run["stage_detail"] = f"{chunk_tag}Stage 2/3 · CPU face scan (0/{len(det_jobs)})"
                             for ctx in active_ctxs:
                                 if not ctx["error"]:
-                                    ctx["entry"]["step"] = "sam3 scan"
+                                    ctx["entry"]["step"] = "face scan"
 
-                            async def _do_det(sj: dict):
-                                ctx = sj["ctx"]
-                                if ctx["error"]:
-                                    return
+                            missed_cpu: list[dict] = []
+                            for sj in det_jobs:
+                                if sj["ctx"]["error"]:
+                                    continue
                                 await _wave_wait_if_paused(run)
                                 try:
-                                    async with gpu_sem:
-                                        sj["detect"] = await _wave_sam3_detect_one(session, run, sj["raw_ref"], ws=ws)
+                                    raw_ref = sj["raw_ref"]
+                                    img_inp = await asyncio.to_thread(_wave_to_input_local, raw_ref)
+                                    src_path = safe_join(folder(raw_ref.get("type", "output")), raw_ref.get("subfolder", ""), raw_ref["filename"])
+                                    W, H, cpu_boxes, _bk = await asyncio.to_thread(_detect_faces_cpu, src_path, 0.50)
+                                    if cpu_boxes:
+                                        sj["detect"] = (img_inp, W, H, cpu_boxes)
+                                        done_2[0] += 1
+                                        run["stage_detail"] = f"{chunk_tag}Stage 2/3 · CPU face scan ({done_2[0]}/{len(det_jobs)})"
+                                    else:
+                                        missed_cpu.append(sj)
                                 except asyncio.CancelledError:
                                     raise
                                 except Exception:  # noqa: BLE001
-                                    sj["detect"] = None
-                                done_2[0] += 1
-                                run["stage_detail"] = f"{chunk_tag}Stage 2/3 · SAM 3 face scan ({done_2[0]}/{len(det_jobs)})"
+                                    missed_cpu.append(sj)
 
-                            await asyncio.gather(*(_do_det(sj) for sj in det_jobs))
+                            if missed_cpu:
+                                _wave_log(run, f"{chunk_tag}CPU face scan matched {done_2[0]}/{len(det_jobs)}; falling back to SAM 3 for {len(missed_cpu)} shot(s)")
+
+                                async def _do_det_sam3(sj: dict):
+                                    ctx = sj["ctx"]
+                                    if ctx["error"]:
+                                        return
+                                    await _wave_wait_if_paused(run)
+                                    try:
+                                        async with gpu_sem:
+                                            sj["detect"] = await _wave_sam3_detect_one(session, run, sj["raw_ref"], ws=ws, allow_cpu=False)
+                                    except asyncio.CancelledError:
+                                        raise
+                                    except Exception:  # noqa: BLE001
+                                        sj["detect"] = None
+                                    done_2[0] += 1
+                                    run["stage_detail"] = f"{chunk_tag}Stage 2/3 · SAM 3 fallback ({done_2[0]}/{len(det_jobs)})"
+
+                                await asyncio.gather(*(_do_det_sam3(sj) for sj in missed_cpu))
+                            else:
+                                _wave_log(run, f"{chunk_tag}CPU face scan matched {done_2[0]}/{len(det_jobs)} (0 GPU VRAM evictions)")
 
                         # Stage 3: Batch ALL SAM 3 face-lock edits across the chunk (krea2_turbo loaded ONCE!)
                         lock_jobs = [sj for sj in det_jobs if not sj["ctx"]["error"]]
@@ -12498,7 +12821,7 @@ async def _wave_run_task(run: dict):
                     try:
                         await _cloud_ensure_ref(ref)
                         base_inp = await asyncio.to_thread(_wave_to_input_local, ref)
-                        cut_inp, nude_inp, cut_out_ref, nude_out_ref = await _wave_build_cutouts(session, gpu_sem, run, base_inp, slug, dna, env, opts, needs_nude, ws=ws)
+                        cut_inp, nude_inp, cut_out_ref, nude_out_ref = await _wave_build_cutouts(session, gpu_sem, run, base_inp, slug, dna, env, opts, needs_nude, ws=ws, char_id="" if is_quick else cid)
                         entry["cutout_clothed"] = cut_out_ref
                         entry["cutout_nude"] = nude_out_ref
                         entry["step"] = "shots"
@@ -13156,20 +13479,29 @@ def _qa_merge_items(data: dict, incoming: list[dict]) -> tuple[int, int]:
     return added, merged
 
 
-def _qa_purge_cached_cutouts(slug: str) -> int:
-    """Remove cached clothed/neutral/nude cutouts in studio/_work so a fresh bare-hands cutout is built."""
-    work_dir = os.path.join(OUTPUT, "studio", "_work")
-    if not os.path.isdir(work_dir):
-        return 0
-    prefixes = ("wave_nude", "cosA_nude", "cosB_nude", "cosC_nude", "wave_neutral", "cosA_neutral", "wave_cut", "cosA_cut", "cosB_cut", "cosC_cut")
+def _qa_purge_cached_cutouts(slug: str, char_id: str = "") -> int:
+    """Remove cached clothed/neutral/nude cutouts in studio/_work and kept/characters/<id>/ so a fresh cutout is built."""
     removed = 0
-    for fn in list(os.listdir(work_dir)):
-        if any(fn.startswith(f"{p}_{slug}_") for p in prefixes):
-            try:
-                os.remove(os.path.join(work_dir, fn))
-                removed += 1
-            except OSError:
-                pass
+    work_dir = os.path.join(OUTPUT, "studio", "_work")
+    if os.path.isdir(work_dir):
+        prefixes = ("wave_nude", "cosA_nude", "cosB_nude", "cosC_nude", "wave_neutral", "cosA_neutral", "wave_cut", "cosA_cut", "cosB_cut", "cosC_cut")
+        for fn in list(os.listdir(work_dir)):
+            if any(fn.startswith(f"{p}_{slug}_") for p in prefixes):
+                try:
+                    os.remove(os.path.join(work_dir, fn))
+                    removed += 1
+                except OSError:
+                    pass
+    char_dir = _kept_cutout_char_dir(char_id)
+    if char_dir and os.path.isdir(char_dir):
+        for fn in _KEPT_CUTOUT_FILES.values():
+            p = os.path.join(char_dir, fn)
+            if os.path.isfile(p):
+                try:
+                    os.remove(p)
+                    removed += 1
+                except OSError:
+                    pass
     return removed
 
 
@@ -13400,12 +13732,13 @@ async def _qa_queue_drain_task(
                         ref_local = safe_join(folder(ref.get("type", "output")), ref.get("subfolder", ""), ref["filename"])
                         dna = _wave_classify_dna(c, True, "")
                         needs_nude = any(str(s.get("mode") or "nude") != "sfw_keep" for s in shots)
+                        char_id_str = str(c.get("id") or "")
                         if it.get("rebuild_cutout"):
-                            purged = _qa_purge_cached_cutouts(slug)
+                            purged = _qa_purge_cached_cutouts(slug, char_id=char_id_str)
                             _wave_log(run, f"Purged {purged} stale cutout(s) for {disp} -> rebuilding bare-hands cutout")
                             hit_cut, hit_nude = None, None
                         else:
-                            hit_cut, hit_nude = _wave_find_cached_cutouts(slug, True, needs_nude)
+                            hit_cut, hit_nude = _wave_find_cached_cutouts(slug, True, needs_nude, char_id=char_id_str)
                         if hit_cut:
                             cut_inp = await asyncio.to_thread(_wave_to_input_local, hit_cut)
                         else:
@@ -13771,6 +14104,559 @@ async def qa_queue_run(req):
     return web.json_response({"ok": True, "run": _wave_public(run), "queued_items": run["total_chars"]})
 
 
+# ------------------------------------------------------------------ zero-thrash Hero Banner Wave Engine
+BANNER_RUNS: dict[str, dict] = {}
+_BANNER_DEFAULT_ANIME_NEG = (
+    "worst quality, low quality, score_1, score_2, score_3, blurry, dark, underexposed, muddy shadows, gloomy, "
+    "bad anatomy, bad hands, extra digits, missing fingers, deformed face, watermark, signature, text, logo, speech bubble, "
+    "split screen, multiple views, 2girls, duplicate, nude, naked, nipples, areola, pussy, explicit, nsfw, topless, see-through, loli, child, underage, 3d"
+)
+
+
+def _banner_face_window(box: dict, W: int, H: int, mult: float = 2.15) -> tuple[int, int, int, int]:
+    """Square crop window (rx, ry, side, feather) matching Wave 1/2 1024px face-lock geometry."""
+    side = int(round(min(min(W, H), max(256, max(float(box["width"]), float(box["height"])) * mult))))
+    side = max(256, (side // 16) * 16)
+    rx = int(round(min(max(0.0, float(box["x"]) + float(box["width"]) / 2.0 - side / 2.0), float(W - side))))
+    ry = int(round(min(max(0.0, float(box["y"]) + float(box["height"]) / 2.0 - side / 2.0), float(H - side))))
+    feather = max(12, int(round(side * 0.14)))
+    return rx, ry, side, feather
+
+
+def _banner_desirex_p1_graph(
+    cut_inp: str, prompt: str, seed: int, prefix: str, env: dict,
+    width: int = 1408, height: int = 704, ref_boost: float = 1.34,
+) -> dict:
+    """Pure BSS_DesireX2 Pass 1 graph (ZERO Stock Krea node -> zero per-image UNET swapping!)."""
+    desirex = _wave_resolve_asset(_WAVE_DESIREX_UNET, env["unets"]) or _wave_resolve_asset(_WAVE_KREA_UNET, env["unets"]) or _WAVE_DESIREX_UNET
+    id_v2 = _wave_resolve_asset(_WAVE_ID_V2, env["loras"]) or _WAVE_ID_V2
+    snap_v2 = _wave_resolve_asset("civitai/RealisticSnapshotKrea2V2.safetensors", env["loras"])
+    g = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": desirex, "weight_dtype": "default"}},
+        "2": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": id_v2, "strength_model": 1.0}},
+    }
+    m_prev = ["2", 0]
+    if snap_v2:
+        g["30"] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": m_prev, "lora_name": snap_v2, "strength_model": 0.35}}
+        m_prev = ["30", 0]
+    g.update({
+        "3": {"class_type": "ModelAttentionBackend", "inputs": {"model": m_prev, "attention": "comfy kitchen attention"}},
+        "4": {"class_type": "CLIPLoader", "inputs": {"clip_name": _WAVE_KREA_CLIP, "type": "krea2", "device": "default"}},
+        "5": {"class_type": "VAELoader", "inputs": {"vae_name": _WAVE_KREA_VAE}},
+        "6": {"class_type": "LoadImage", "inputs": {"image": cut_inp}},
+        "7": {"class_type": "EmptyImage", "inputs": {"width": width, "height": height, "batch_size": 1, "color": 16777215}},
+        "8": {"class_type": "VAEEncode", "inputs": {"pixels": ["7", 0], "vae": ["5", 0]}},
+        "9": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["6", 0], "upscale_method": "lanczos", "megapixels": 0.75, "resolution_steps": 16}},
+        "10": {"class_type": "VAEEncode", "inputs": {"pixels": ["9", 0], "vae": ["5", 0]}},
+        "11": {"class_type": "Krea2EditModelPatch", "inputs": {"model": ["3", 0], "source_latent": ["8", 0], "ref_boost": ref_boost, "ref_boost_a": 1.0, "fit_mode": "fit", "vae": ["5", 0], "source_image": ["7", 0], "target_latent": ["8", 0], "source_latent_b": ["10", 0], "source_image_b": ["9", 0], "ref_position": "beside (right of target)", "ref_position_a": "aligned (trained)"}},
+        "12": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": prompt, "grounding_px": 768, "system_prompt": "", "image": ["7", 0], "image_b": ["9", 0]}},
+        "13": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": "", "grounding_px": 768, "system_prompt": "", "image": ["7", 0], "image_b": ["9", 0]}},
+        "14": {"class_type": "KSampler", "inputs": {"model": ["11", 0], "seed": seed, "steps": 8, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["12", 0], "negative": ["13", 0], "latent_image": ["8", 0], "denoise": 1.0}},
+        "15": {"class_type": "VAEDecode", "inputs": {"samples": ["14", 0], "vae": ["5", 0]}},
+        "16": {"class_type": "SaveImage", "inputs": {"images": ["15", 0], "filename_prefix": prefix}},
+    })
+    return g
+
+
+def _banner_stock_p2_facelock_graph(
+    p1_inp: str, cut_inp: str, p2_prompt: str, face_box: dict | None,
+    seed: int, prefix: str, env: dict, scale: float = 1.5, out_w: int = 2112, out_h: int = 1056,
+) -> dict:
+    """Fused Stock-Krea-ONLY Pass 2 (1.5x Lanczos -> 2112x1056, 4st denoise 0.18) + 1024px Feathered Gen-0 Face Lock.
+    Loads krea2_turbo_fp8_scaled ONCE for both branches: zero UNET swap, zero intermediate disk/HTTP transfer, 100% identical recipe."""
+    krea_unet = _wave_resolve_asset(_WAVE_KREA_UNET, env["unets"]) or _WAVE_KREA_UNET
+    id_v2 = _wave_resolve_asset(_WAVE_ID_V2, env["loras"]) or _WAVE_ID_V2
+    p2_lora = (
+        _wave_resolve_asset("civitai/lenovo_krea2.safetensors", env["loras"])
+        or _wave_resolve_asset("civitai/RealisticSnapshotKrea2V2.safetensors", env["loras"])
+    )
+    g = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": krea_unet, "weight_dtype": "default"}},
+        "4": {"class_type": "CLIPLoader", "inputs": {"clip_name": _WAVE_KREA_CLIP, "type": "krea2", "device": "default"}},
+        "5": {"class_type": "VAELoader", "inputs": {"vae_name": _WAVE_KREA_VAE}},
+        "6": {"class_type": "LoadImage", "inputs": {"image": p1_inp}},
+        "16": {"class_type": "ImageScaleBy", "inputs": {"image": ["6", 0], "upscale_method": "lanczos", "scale_by": scale}},
+        "17": {"class_type": "VAEEncode", "inputs": {"pixels": ["16", 0], "vae": ["5", 0]}},
+    }
+    p2_mod = ["1", 0]
+    if p2_lora:
+        g["50"] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": p2_mod, "lora_name": p2_lora, "strength_model": 0.35}}
+        p2_mod = ["50", 0]
+    g.update({
+        "19": {"class_type": "ModelAttentionBackend", "inputs": {"model": p2_mod, "attention": "comfy kitchen attention"}},
+        "20": {"class_type": "CLIPTextEncode", "inputs": {"text": p2_prompt, "clip": ["4", 0]}},
+        "21": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["20", 0]}},
+        "22": {"class_type": "KSampler", "inputs": {"model": ["19", 0], "seed": seed + 7, "steps": 4, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["20", 0], "negative": ["21", 0], "latent_image": ["17", 0], "denoise": 0.18}},
+        "23": {"class_type": "VAEDecode", "inputs": {"samples": ["22", 0], "vae": ["5", 0]}},
+    })
+    if not face_box:
+        g["42"] = {"class_type": "SaveImage", "inputs": {"images": ["23", 0], "filename_prefix": prefix}}
+        return g
+
+    rx, ry, side, f = _banner_face_window(face_box, out_w, out_h, mult=2.15)
+    g.update({
+        "24": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": id_v2, "strength_model": 1.0}},
+        "25": {"class_type": "ModelAttentionBackend", "inputs": {"model": ["24", 0], "attention": "comfy kitchen attention"}},
+        "26": {"class_type": "LoadImage", "inputs": {"image": cut_inp}},
+        "27": {"class_type": "ImageCrop", "inputs": {"image": ["23", 0], "width": side, "height": side, "x": rx, "y": ry}},
+        "28": {"class_type": "ImageScale", "inputs": {"image": ["27", 0], "upscale_method": "lanczos", "width": 1024, "height": 1024, "crop": "disabled"}},
+        "29": {"class_type": "VAEEncode", "inputs": {"pixels": ["28", 0], "vae": ["5", 0]}},
+        "30": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["26", 0], "upscale_method": "lanczos", "megapixels": 0.75, "resolution_steps": 16}},
+        "31": {"class_type": "VAEEncode", "inputs": {"pixels": ["30", 0], "vae": ["5", 0]}},
+        "32": {"class_type": "Krea2EditModelPatch", "inputs": {"model": ["25", 0], "source_latent": ["29", 0], "ref_boost": 1.55, "ref_boost_a": 1.0, "fit_mode": "fit", "vae": ["5", 0], "source_image": ["28", 0], "target_latent": ["29", 0], "source_latent_b": ["31", 0], "source_image_b": ["30", 0], "ref_position": "beside (right of target)", "ref_position_a": "aligned (trained)"}},
+        "33": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": "Preserve the exact bright luminous lighting, specular highlights, camera angle, framing, hair flow, and expression of the cropped portrait while locking the exact facial identity, eyes, eyebrows, nose, lips, makeup, freckles, and natural skin texture directly from the reference image.", "grounding_px": 768, "system_prompt": "", "image": ["28", 0], "image_b": ["30", 0]}},
+        "34": {"class_type": "Krea2EditGroundedEncode", "inputs": {"clip": ["4", 0], "prompt": "", "grounding_px": 768, "system_prompt": "", "image": ["28", 0], "image_b": ["30", 0]}},
+        "35": {"class_type": "KSampler", "inputs": {"model": ["32", 0], "seed": seed + 31, "steps": 8, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["33", 0], "negative": ["34", 0], "latent_image": ["29", 0], "denoise": 0.42}},
+        "36": {"class_type": "VAEDecode", "inputs": {"samples": ["35", 0], "vae": ["5", 0]}},
+        "37": {"class_type": "ImageScale", "inputs": {"image": ["36", 0], "upscale_method": "lanczos", "width": side, "height": side, "crop": "disabled"}},
+        "38": {"class_type": "SolidMask", "inputs": {"value": 1.0, "width": side, "height": side}},
+        "39": {"class_type": "FeatherMask", "inputs": {"mask": ["38", 0], "left": f, "top": f, "right": f, "bottom": f}},
+        "40": {"class_type": "ImageCompositeMasked", "inputs": {"destination": ["23", 0], "source": ["37", 0], "x": rx, "y": ry, "resize_source": False, "mask": ["39", 0]}},
+        "42": {"class_type": "SaveImage", "inputs": {"images": ["40", 0], "filename_prefix": prefix}},
+    })
+    return g
+
+
+def _banner_anime_graph(
+    unet_want: str, loras: list, pos: str, neg: str, seed: int, prefix: str, env: dict,
+    steps: int = 24, w: int = 1408, h: int = 704, hw: int = 2112, hh: int = 1056,
+) -> dict:
+    unet = _wave_resolve_asset(unet_want, env["unets"]) or unet_want
+    ups = _wave_resolve_asset("4x-AnimeSharp.pth", env["upscalers"]) or _wave_resolve_asset("RealESRGAN_x4plus_anime_6B.pth", env["upscalers"])
+    g = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": unet, "weight_dtype": "default"}},
+        "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen_3_06b_base.safetensors", "type": "stable_diffusion", "device": "default"}},
+        "3": {"class_type": "VAELoader", "inputs": {"vae_name": _WAVE_KREA_VAE}},
+    }
+    model, clip = ["1", 0], ["2", 0]
+    nid = 30
+    for item in loras or []:
+        ln_want, ls = item[0], float(item[1])
+        ln = _wave_resolve_asset(ln_want, env["loras"]) or ln_want
+        g[str(nid)] = {"class_type": "LoraLoader", "inputs": {"model": model, "clip": clip, "lora_name": ln, "strength_model": ls, "strength_clip": ls}}
+        model, clip = [str(nid), 0], [str(nid), 1]
+        nid += 1
+    g["4"] = {"class_type": "ModelAttentionBackend", "inputs": {"model": model, "attention": "comfy kitchen attention"}}
+    model = ["4", 0]
+    g.update({
+        "10": {"class_type": "CLIPTextEncode", "inputs": {"text": pos, "clip": clip}},
+        "11": {"class_type": "CLIPTextEncode", "inputs": {"text": neg or _BANNER_DEFAULT_ANIME_NEG, "clip": clip}},
+        "12": {"class_type": "EmptyLatentImage", "inputs": {"width": w, "height": h, "batch_size": 1}},
+        "13": {"class_type": "KSampler", "inputs": {"model": model, "seed": seed, "steps": steps, "cfg": 4.0, "sampler_name": "er_sde", "scheduler": "simple", "positive": ["10", 0], "negative": ["11", 0], "latent_image": ["12", 0], "denoise": 1.0}},
+        "14": {"class_type": "VAEDecode", "inputs": {"samples": ["13", 0], "vae": ["3", 0]}},
+    })
+    if ups:
+        g["15"] = {"class_type": "UpscaleModelLoader", "inputs": {"model_name": ups}}
+        g["16"] = {"class_type": "ImageUpscaleWithModel", "inputs": {"upscale_model": ["15", 0], "image": ["14", 0]}}
+        g["17"] = {"class_type": "ImageScale", "inputs": {"image": ["16", 0], "upscale_method": "lanczos", "width": hw, "height": hh, "crop": "disabled"}}
+    else:
+        g["17"] = {"class_type": "ImageScale", "inputs": {"image": ["14", 0], "upscale_method": "lanczos", "width": hw, "height": hh, "crop": "disabled"}}
+    g.update({
+        "18": {"class_type": "VAEEncode", "inputs": {"pixels": ["17", 0], "vae": ["3", 0]}},
+        "19": {"class_type": "KSampler", "inputs": {"model": model, "seed": seed + 7, "steps": 10, "cfg": 4.0, "sampler_name": "er_sde", "scheduler": "simple", "positive": ["10", 0], "negative": ["11", 0], "latent_image": ["18", 0], "denoise": 0.36}},
+        "20": {"class_type": "VAEDecode", "inputs": {"samples": ["19", 0], "vae": ["3", 0]}},
+        "24": {"class_type": "SaveImage", "inputs": {"images": ["20", 0], "filename_prefix": prefix}},
+    })
+    return g
+
+
+def _banner_render_sheets(tiles: list[tuple[str, str]], out_sub: str, stem: str, title: str) -> dict:
+    """Build clean + CSS-scrim/crop-guided QA contact sheets in OUTPUT/<out_sub>/sheets/."""
+    from PIL import Image, ImageDraw  # noqa: PLC0415
+    if not tiles:
+        return {}
+    sheet_sub = f"{out_sub.rstrip('/')}/sheets"
+    sheet_dir = safe_join(OUTPUT, sheet_sub)
+    os.makedirs(sheet_dir, exist_ok=True)
+    loaded = []
+    for lbl, p in tiles:
+        if os.path.isfile(p):
+            with Image.open(p) as im:
+                loaded.append((lbl, im.convert("RGB")))
+    if not loaded:
+        return {}
+
+    def _guides(im: Image.Image) -> Image.Image:
+        out = im.copy().convert("RGBA")
+        W, H = out.size
+        ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        d = ImageDraw.Draw(ov)
+        for x in range(int(W * 0.42)):
+            alpha = int(180 * max(0.0, 1.0 - x / (W * 0.42)) ** 1.4)
+            d.line([(x, 0), (x, H)], fill=(8, 9, 14, alpha))
+        d.line([(int(W * 0.36), 0), (int(W * 0.36), H)], fill=(255, 110, 180, 210), width=2)
+        d.text((10, 8), "CSS SCRIM + TEXT 36%", fill=(255, 175, 220, 245))
+        strip_h = int(round(W / 2.4))
+        if strip_h < H:
+            top_y = int(round((H - strip_h) * 0.30))
+            d.rectangle([2, top_y, W - 3, top_y + strip_h], outline=(0, 235, 255, 240), width=3)
+            d.text((W - 120, top_y + 5), "DESKTOP 2.4:1", fill=(0, 245, 255, 255))
+        mob_w = int(round(H * 0.80))
+        mx1 = max(0, min(W - mob_w, int(round(W * 0.72 - mob_w / 2))))
+        d.rectangle([mx1, 3, mx1 + mob_w, H - 4], outline=(255, 205, 55, 225), width=3)
+        d.text((mx1 + 6, H - 20), "MOBILE 4:5", fill=(255, 220, 80, 255))
+        return Image.alpha_composite(out, ov).convert("RGB")
+
+    def _save(fn: str, hdr_title: str, guides: bool) -> dict:
+        cols = 2
+        rows = (len(loaded) + cols - 1) // cols
+        tw, th, pad, hdr = 760, 380, 10, 32
+        canvas = Image.new("RGB", (cols * (tw + pad) + pad, rows * (th + hdr + pad) + pad + 36), (14, 16, 22))
+        d = ImageDraw.Draw(canvas)
+        d.text((pad, 10), hdr_title, fill=(242, 246, 255))
+        for i, (lbl, im) in enumerate(loaded):
+            r, c = divmod(i, cols)
+            x, y = pad + c * (tw + pad), 36 + pad + r * (th + hdr + pad)
+            d.rectangle([x, y, x + tw, y + hdr - 3], fill=(28, 32, 44))
+            d.text((x + 8, y + 8), lbl, fill=(245, 248, 255))
+            im_r = im.resize((tw, th), Image.Resampling.LANCZOS)
+            if guides:
+                im_r = _guides(im_r)
+            canvas.paste(im_r, (x, y + hdr))
+        out_p = os.path.join(sheet_dir, fn)
+        canvas.save(out_p, "JPEG", quality=92)
+        return {"filename": fn, "subfolder": sheet_sub, "type": "output"}
+
+    return {
+        "clean": _save(f"{stem}.jpg", f"{title} · Clean 2112x1056", False),
+        "guides": _save(f"{stem}_guides.jpg", f"{title} · CSS Scrim + Desktop 2.4:1 + Mobile 4:5", True),
+    }
+
+
+def _banner_public(run: dict) -> dict:
+    return {k: v for k, v in run.items() if not k.startswith("_")}
+
+
+async def _banner_wave_execute(run: dict):
+    t0 = time.time()
+    out_sub = run["output_subfolder"]
+    items = run["items"]
+    allow_sam3 = bool(run.get("allow_sam3_fallback", True))
+    ws: _WaveComfyWS | None = None
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=90)) as session:
+            env = await _wave_comfy_info(session)
+            ws = _WaveComfyWS(session, f"banner_{run['id']}")
+            ws.start()
+            gpus = max(1, _wave_detect_gpus())
+            # Keep 1 job pre-queued ahead per GPU so ComfyUI's queue never drops to 0 between items!
+            prequeue_sem = asyncio.Semaphore(gpus + 1)
+            run["gpus"] = gpus
+
+            krea_items = [it for it in items if str(it.get("bucket") or "realistic").lower() != "anime"]
+            anime_items = [it for it in items if str(it.get("bucket") or "").lower() == "anime"]
+
+            # --- STAGE 0: PERSISTENT CUTOUTS (0.0s when cached in kept/characters/<id>!) ---
+            if krea_items:
+                run["stage"] = "cutouts"
+                need_biref = []
+                for it in krea_items:
+                    cid = str(it.get("char_id") or "").strip()
+                    want_neut = bool(it.get("neutral_pose"))
+                    hit_cut, _ = _kept_cutout_find(cid, want_neutral=want_neut, needs_nude=False) if cid else (None, None)
+                    if hit_cut and (not want_neut or hit_cut["filename"] == "cutout_neutral.png"):
+                        it["_cut_inp"] = await asyncio.to_thread(_wave_to_input_local, hit_cut)
+                        it["cutout_cached"] = True
+                    else:
+                        it["cutout_cached"] = False
+                        need_biref.append(it)
+
+                if need_biref:
+                    run["stage_detail"] = f"Stage 0 · BiRefNet cutouts (0/{len(need_biref)}, {len(krea_items) - len(need_biref)} cached)"
+                    done_c = [0]
+
+                    async def _do_cut(it: dict):
+                        cid = str(it.get("char_id") or "").strip()
+                        slug = it["slug"]
+                        ref = it.get("ref") or ({"filename": "front.png", "subfolder": f"characters/{cid}", "type": "kept"} if cid else None)
+                        if not ref:
+                            raise RuntimeError(f"{slug}: no ref or char_id")
+                        await _cloud_ensure_ref(ref)
+                        base_inp = await asyncio.to_thread(_wave_to_input_local, ref)
+                        async with prequeue_sem:
+                            cut_ref = _wave_first_image(await _wave_queue_and_wait(session, _wave_birefnet_graph(base_inp, f"b_{slug}"), run, 180, ws=ws))
+                        if not cut_ref:
+                            raise RuntimeError(f"{slug}: BiRefNet returned no image")
+                        src_p = safe_join(OUTPUT, cut_ref.get("subfolder", ""), cut_ref["filename"])
+                        fg = await asyncio.to_thread(_cutout_fg_ratio, src_p)
+                        if fg < 0.12:
+                            raise RuntimeError(f"{slug}: Gate 1 failed (fg_ratio={fg:.3f} < 0.12)")
+                        warm = it.get("warm_violet_hair")
+                        if warm:
+                            _, nchg = await asyncio.to_thread(_warm_violet_hair_cutout, src_p, src_p, auto_only=(str(warm).lower() == "auto"))
+                            it["warmed_px"] = nchg
+                        if cid:
+                            saved = await asyncio.to_thread(_kept_cutout_save, cid, src_p, "cutout")
+                            it["_orig_cut_inp"] = await asyncio.to_thread(_wave_to_input_local, saved or cut_ref)
+                        else:
+                            it["_orig_cut_inp"] = await asyncio.to_thread(_wave_to_input_local, cut_ref)
+                        if not it.get("neutral_pose"):
+                            it["_cut_inp"] = it["_orig_cut_inp"]
+                        done_c[0] += 1
+                        run["stage_detail"] = f"Stage 0 · BiRefNet cutouts ({done_c[0]}/{len(need_biref)})"
+
+                    await asyncio.gather(*(_do_cut(it) for it in need_biref))
+
+                need_neut = [it for it in krea_items if it.get("neutral_pose") and not it.get("_cut_inp") and it.get("_orig_cut_inp")]
+                if need_neut:
+                    run["stage_detail"] = f"Stage 0b · Neutral hands-down cutouts (0/{len(need_neut)})"
+                    for idx_n, it in enumerate(need_neut, 1):
+                        dna_stub = {"body_desc_front": str(it.get("body_desc") or "natural proportional silhouette")}
+                        async with prequeue_sem:
+                            neut_ref = _wave_first_image(await _wave_queue_and_wait(session, _wave_neutral_cutout_graph(it["_orig_cut_inp"], f"b_{it['slug']}", dna_stub, env), run, 200, ws=ws))
+                        if neut_ref:
+                            cid = str(it.get("char_id") or "").strip()
+                            if cid:
+                                saved = await asyncio.to_thread(_kept_cutout_save, cid, neut_ref, "neutral")
+                                it["_cut_inp"] = await asyncio.to_thread(_wave_to_input_local, saved or neut_ref)
+                            else:
+                                it["_cut_inp"] = await asyncio.to_thread(_wave_to_input_local, neut_ref)
+                        else:
+                            it["_cut_inp"] = it["_orig_cut_inp"]
+                        run["stage_detail"] = f"Stage 0b · Neutral cutouts ({idx_n}/{len(need_neut)})"
+
+                # --- STAGE 1: ALL DESIREX2 PASS 1 (1408x704) BACK-TO-BACK (ZERO UNET SWAPS!) ---
+                t_s1 = time.time()
+                run["stage"] = "desirex_p1"
+                done_s1 = [0]
+                run["stage_detail"] = f"Stage 1 · DesireX2 Pass 1 (0/{len(krea_items)})"
+
+                async def _do_p1(it: dict):
+                    try:
+                        seed = int(it.get("seed") or random.randint(1, 2**31 - 1))
+                        it["seed"] = seed
+                        pref = f"studio/_work/banner_p1_{run['id']}_{it['slug']}"
+                        g = _banner_desirex_p1_graph(it["_cut_inp"], it["prompt"], seed, pref, env, ref_boost=float(it.get("ref_boost") or 1.34))
+                        async with prequeue_sem:
+                            p1_ref = _wave_first_image(await _wave_queue_and_wait(session, g, run, 240, ws=ws))
+                        if not p1_ref:
+                            raise RuntimeError(f"{it['slug']}: DesireX2 Pass 1 returned no image")
+                        it["_p1_ref"] = p1_ref
+                        it["_p1_inp"] = await asyncio.to_thread(_wave_to_input_local, p1_ref)
+                    except Exception as e:  # noqa: BLE001
+                        it["error"] = str(e)[:260]
+                        run["failed"] += 1
+                    done_s1[0] += 1
+                    run["stage_detail"] = f"Stage 1 · DesireX2 Pass 1 ({done_s1[0]}/{len(krea_items)})"
+
+                await asyncio.gather(*(_do_p1(it) for it in krea_items))
+                run["timings"]["stage1_desirex_p1_s"] = round(time.time() - t_s1, 2)
+
+                # --- STAGE 2: CPU YUNET FACE SCAN ON PASS-1 IMAGES (~10ms/img, 0 VRAM EVICTION!) ---
+                t_s2 = time.time()
+                run["stage"] = "cpu_face_detect"
+                p1_ok = [it for it in krea_items if it.get("_p1_ref") and not it.get("error")]
+                missed_cpu = []
+                for it in p1_ok:
+                    src_p = safe_join(OUTPUT, it["_p1_ref"].get("subfolder", ""), it["_p1_ref"]["filename"])
+                    _, _, boxes, bk = await asyncio.to_thread(_detect_faces_cpu, src_p, 0.50, (2112, 1056))
+                    if boxes:
+                        it["face_box"] = boxes[0]
+                        it["face_backend"] = bk
+                    else:
+                        missed_cpu.append(it)
+
+                if missed_cpu and allow_sam3:
+                    run["stage_detail"] = f"Stage 2 · SAM 3 fallback for {len(missed_cpu)} miss(es)"
+                    for it in missed_cpu:
+                        try:
+                            _, w1, h1, sboxes = await _wave_sam3_detect_one(session, run, it["_p1_ref"], ws=ws, allow_cpu=False)
+                            if sboxes:
+                                sx, sy = 2112.0 / max(1, w1), 1056.0 / max(1, h1)
+                                b = sboxes[0]
+                                it["face_box"] = {
+                                    "x": round(b["x"] * sx, 2), "y": round(b["y"] * sy, 2),
+                                    "width": round(b["width"] * sx, 2), "height": round(b["height"] * sy, 2),
+                                    "score": b["score"],
+                                }
+                                it["face_backend"] = "sam3_fallback"
+                        except Exception:  # noqa: BLE001
+                            it["face_box"] = None
+                run["timings"]["stage2_face_detect_s"] = round(time.time() - t_s2, 2)
+                run["cpu_face_hits"] = len(p1_ok) - len(missed_cpu)
+                run["sam3_fallbacks"] = len(missed_cpu)
+
+                # --- STAGE 3: FUSED STOCK KREA PASS 2 (2112x1056) + 1024px FACE LOCK (ZERO UNET SWAPS!) ---
+                t_s3 = time.time()
+                run["stage"] = "stock_p2_facelock"
+                done_s3 = [0]
+                run["stage_detail"] = f"Stage 3 · Fused Pass 2 + Face Lock (0/{len(p1_ok)})"
+
+                async def _do_p2_lock(it: dict):
+                    try:
+                        fname = re.sub(r"[^A-Za-z0-9._-]+", "_", str(it.get("filename") or f"{it['slug']}_banner")).strip("_")
+                        out_pref = f"{out_sub.rstrip('/')}/{fname}"
+                        g = _banner_stock_p2_facelock_graph(
+                            it["_p1_inp"], it["_cut_inp"], it.get("p2_prompt") or it["prompt"],
+                            it.get("face_box"), int(it["seed"]), out_pref, env,
+                        )
+                        async with prequeue_sem:
+                            fin_ref = _wave_first_image(await _wave_queue_and_wait(session, g, run, 240, ws=ws))
+                        if not fin_ref:
+                            raise RuntimeError(f"{it['slug']}: Fused Pass 2 + Face Lock returned no image")
+                        clean_ref = {"filename": fin_ref["filename"], "subfolder": fin_ref.get("subfolder", ""), "type": fin_ref.get("type", "output")}
+                        it["output"] = clean_ref
+                        it["status"] = "done"
+                        run["done"] += 1
+                        await _wave_tag_catalog(str(it.get("char_id") or ""), it.get("label") or it["slug"], clean_ref, f"Hero Banner · {it.get('label') or it['slug']}", it["prompt"])
+                        # Cleanup temp Pass-1 PNG
+                        if it.get("_p1_ref", {}).get("subfolder") == "studio/_work":
+                            try:
+                                os.remove(safe_join(OUTPUT, it["_p1_ref"]["subfolder"], it["_p1_ref"]["filename"]))
+                            except (OSError, web.HTTPException):
+                                pass
+                    except Exception as e:  # noqa: BLE001
+                        it["error"] = str(e)[:260]
+                        it["status"] = "error"
+                        run["failed"] += 1
+                    done_s3[0] += 1
+                    run["stage_detail"] = f"Stage 3 · Fused Pass 2 + Face Lock ({done_s3[0]}/{len(p1_ok)})"
+
+                await asyncio.gather(*(_do_p2_lock(it) for it in p1_ok))
+                run["timings"]["stage3_p2_facelock_s"] = round(time.time() - t_s3, 2)
+
+            # --- STAGE 4: ANIME BANNERS GROUPED BY UNET (JANIMA TOGETHER, HOSEKI TOGETHER) ---
+            if anime_items:
+                t_s4 = time.time()
+                run["stage"] = "anime_banners"
+                by_unet: dict[str, list[dict]] = {}
+                for it in anime_items:
+                    u = str(it.get("unet") or "civitai/JANIMA29b_V1.1_bf16.safetensors")
+                    by_unet.setdefault(u, []).append(it)
+                done_a = [0]
+                run["stage_detail"] = f"Stage 4 · Anime banners (0/{len(anime_items)})"
+                for u_name, grp in by_unet.items():
+                    async def _do_anime(it: dict, _u=u_name):
+                        try:
+                            seed = int(it.get("seed") or random.randint(1, 2**31 - 1))
+                            it["seed"] = seed
+                            fname = re.sub(r"[^A-Za-z0-9._-]+", "_", str(it.get("filename") or f"{it['slug']}_anime")).strip("_")
+                            out_pref = f"{out_sub.rstrip('/')}/{fname}"
+                            g = _banner_anime_graph(
+                                _u, it.get("loras") or [], it.get("positive") or it.get("prompt") or "",
+                                it.get("negative") or _BANNER_DEFAULT_ANIME_NEG, seed, out_pref, env,
+                                steps=int(it.get("steps") or (28 if "janima" in _u.lower() else 24)),
+                            )
+                            async with prequeue_sem:
+                                fin_ref = _wave_first_image(await _wave_queue_and_wait(session, g, run, 300, ws=ws))
+                            if not fin_ref:
+                                raise RuntimeError(f"{it['slug']}: Anime banner returned no image")
+                            clean_ref = {"filename": fin_ref["filename"], "subfolder": fin_ref.get("subfolder", ""), "type": fin_ref.get("type", "output")}
+                            it["output"] = clean_ref
+                            it["status"] = "done"
+                            run["done"] += 1
+                            await _wave_tag_catalog(str(it.get("char_id") or ""), it.get("label") or it["slug"], clean_ref, f"Hero Banner · {it.get('label') or it['slug']}", it.get("positive") or it.get("prompt") or "")
+                        except Exception as e:  # noqa: BLE001
+                            it["error"] = str(e)[:260]
+                            it["status"] = "error"
+                            run["failed"] += 1
+                        done_a[0] += 1
+                        run["stage_detail"] = f"Stage 4 · Anime banners ({done_a[0]}/{len(anime_items)})"
+
+                    await asyncio.gather(*(_do_anime(it) for it in grp))
+                run["timings"]["stage4_anime_s"] = round(time.time() - t_s4, 2)
+
+            # --- STAGE 5: AUTO QA SHEETS ---
+            if run.get("build_sheets", True):
+                run["stage"] = "sheets"
+                sheets = {}
+                for bkt in ("realistic", "cosplay", "anime"):
+                    b_tiles = []
+                    for it in items:
+                        if str(it.get("bucket") or "realistic").lower() == bkt and it.get("output"):
+                            out_r = it["output"]
+                            p = safe_join(OUTPUT, out_r.get("subfolder", ""), out_r["filename"])
+                            b_tiles.append((it.get("label") or it["slug"], p))
+                    if b_tiles:
+                        sheets[bkt] = await asyncio.to_thread(
+                            _banner_render_sheets, b_tiles, out_sub, f"qa_{run['wave_name']}_{bkt}", f"{run['wave_name']} · {bkt.title()}"
+                        )
+                run["sheets"] = sheets
+
+            run["status"] = "cancelled" if run.get("cancelled") else "done"
+            run["stage"] = run["status"]
+            run["timings"]["total_s"] = round(time.time() - t0, 2)
+            run["stage_detail"] = f"Done {run['done']}/{run['total']} in {run['timings']['total_s']}s"
+    except asyncio.CancelledError:
+        run["status"] = "cancelled"
+        run["stage"] = "cancelled"
+    except Exception as exc:  # noqa: BLE001
+        run["status"] = "error"
+        run["stage"] = "error"
+        run["error"] = str(exc)[:300]
+    finally:
+        if ws is not None:
+            await ws.close()
+        run["ended_at"] = time.time()
+        for it in items:
+            for k in [k for k in list(it.keys()) if k.startswith("_")]:
+                it.pop(k, None)
+
+
+async def banners_waves_list(_req):
+    runs = sorted(BANNER_RUNS.values(), key=lambda r: r.get("started_at", 0), reverse=True)
+    return web.json_response({"runs": [_banner_public(r) for r in runs[:25]]})
+
+
+async def banners_wave_start(req):
+    d = await req.json()
+    raw_items = d.get("items") or []
+    if not isinstance(raw_items, list) or not raw_items:
+        return web.json_response({"error": "Provide a non-empty 'items' list"}, status=400)
+    wave_name = re.sub(r"[^A-Za-z0-9_-]+", "_", str(d.get("wave_name") or f"wave_{int(time.time())}")).strip("_")[:48] or "banner_wave"
+    out_sub = str(d.get("output_subfolder") or f"studio/hero_banners/{wave_name}").strip().strip("/")
+    if ".." in out_sub:
+        return web.json_response({"error": "Invalid output_subfolder"}, status=400)
+    rid = uuid.uuid4().hex[:10]
+    norm_items = []
+    for i, it in enumerate(raw_items):
+        if not isinstance(it, dict):
+            continue
+        slug = re.sub(r"[^a-z0-9_-]+", "_", str(it.get("slug") or f"item_{i+1}").lower()).strip("_") or f"item_{i+1}"
+        norm_items.append({**it, "slug": slug, "status": "queued"})
+    run = {
+        "id": rid,
+        "wave_name": wave_name,
+        "output_subfolder": out_sub,
+        "status": "running",
+        "stage": "starting",
+        "stage_detail": f"Starting {len(norm_items)} banner(s)…",
+        "total": len(norm_items),
+        "done": 0,
+        "failed": 0,
+        "items": norm_items,
+        "sheets": {},
+        "timings": {},
+        "build_sheets": bool(d.get("build_sheets", True)),
+        "allow_sam3_fallback": bool(d.get("allow_sam3_fallback", True)),
+        "cancelled": False,
+        "started_at": time.time(),
+        "ended_at": None,
+        "error": None,
+    }
+    BANNER_RUNS[rid] = run
+    run["_task"] = _spawn(_banner_wave_execute(run))
+    return web.json_response({"ok": True, "id": rid, "run": _banner_public(run)})
+
+
+async def banners_wave_status(req):
+    run = BANNER_RUNS.get(req.match_info["id"])
+    if not run:
+        return web.json_response({"error": "banner wave not found"}, status=404)
+    return web.json_response(_banner_public(run))
+
+
+async def banners_wave_cancel(req):
+    run = BANNER_RUNS.get(req.match_info["id"])
+    if not run:
+        return web.json_response({"error": "banner wave not found"}, status=404)
+    run["cancelled"] = True
+    t = run.get("_task")
+    if t and not t.done():
+        t.cancel()
+    return web.json_response({"ok": True, "id": run["id"]})
+
+
 def main():
     app = web.Application(client_max_size=2 * 1024 ** 3, middlewares=[show_errors])
     app.on_startup.append(on_start)
@@ -13789,6 +14675,10 @@ def main():
         web.post("/studio-api/train", train_start), web.get("/studio-api/train/{id}", train_status), web.post("/studio-api/train/{id}/cancel", train_cancel),
         web.get("/studio-api/waves", waves_list), web.post("/studio-api/waves/start", waves_start), web.post("/studio-api/waves/sync-krea-poses", waves_sync_krea_poses), web.get("/studio-api/waves/{id}", waves_status),
         web.post("/studio-api/waves/{id}/pause", waves_pause), web.post("/studio-api/waves/{id}/resume", waves_resume), web.post("/studio-api/waves/{id}/cancel", waves_cancel),
+        web.post("/studio-api/detect-face", detect_face_route),
+        web.get("/studio-api/characters/{id}/cutout", char_cutout_get), web.post("/studio-api/characters/{id}/cutout", char_cutout_post),
+        web.get("/studio-api/banners/waves", banners_waves_list), web.post("/studio-api/banners/wave", banners_wave_start),
+        web.get("/studio-api/banners/wave/{id}", banners_wave_status), web.post("/studio-api/banners/wave/{id}/cancel", banners_wave_cancel),
         web.get("/studio-api/qa-queue", qa_queue_get), web.post("/studio-api/qa-queue/add", qa_queue_add), web.post("/studio-api/qa-queue/sync-urgf", qa_queue_sync_urgf),
         web.patch("/studio-api/qa-queue", qa_queue_patch), web.delete("/studio-api/qa-queue/{id}", qa_queue_delete), web.post("/studio-api/qa-queue/clear-done", qa_queue_clear_done),
         web.post("/studio-api/qa-queue/run", qa_queue_run), web.post("/studio-api/qa-queue/approve", qa_queue_approve),

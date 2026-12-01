@@ -8,6 +8,8 @@
 diffusion_models  https://huggingface.co/Comfy-Org/Krea-2/resolve/main/diffusion_models/krea2_turbo_fp8_scaled.safetensors
 text_encoders     https://huggingface.co/Comfy-Org/Krea-2/resolve/main/text_encoders/qwen3vl_4b_fp8_scaled.safetensors
 vae               https://huggingface.co/Comfy-Org/Krea-2/resolve/main/vae/qwen_image_vae.safetensors
+# --- OpenCV YuNet CPU face detector (~230 KB, MIT): finds face boxes in ~10ms on CPU with zero GPU VRAM eviction ---
+facedetect        https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx  face_detection_yunet_2023mar.onnx  fallback=https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx
 # (your LoRA library from the Studio downloads as its own group right after this one, so the Studio opens without waiting for it)
 
 # @group krea_te Uncensored text encoder (Krea 2)
