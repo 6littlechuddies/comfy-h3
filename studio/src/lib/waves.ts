@@ -6,8 +6,13 @@ import type { Character } from "./characters";
 
 export type WaveMode = "nude" | "lingerie" | "sfw_swap" | "sfw_keep" | "cosplay_kink";
 export type WaveRefMode = "auto" | "nude" | "clothed";
+export type WaveEngine = "auto" | "krea2" | "anima" | "noob";
+export type AnimeCheckpointPref = "auto" | "hoseki" | "janima" | "unholy" | "base";
 export const COSPLAY_BENCHMARK_NAMES = [
   "Albado", "Janey", "Eve", "Lupe", "Mirka", "Cantara", "Wren", "Ade", "Tiva",
+] as const;
+export const ANIME_BENCHMARK_NAMES = [
+  "Bellatrix", "Mei", "Vespera",
 ] as const;
 export type WaveBodyTier =
   | "image_faithful"
@@ -74,13 +79,15 @@ export interface WavePreset {
   badge: string;
   summary: string;
   builtin?: boolean;
-  defaultTarget: "cosplay" | "realistic" | "all";
+  defaultTarget: "cosplay" | "realistic" | "anime" | "all";
+  defaultEngine?: WaveEngine;
   globalPrefix: string;
   globalSuffix: string;
   shots: WaveShotSpec[];
 }
 
 export interface WaveOptions {
+  engine: WaveEngine; // auto | krea2 | anima | noob
   gpus: number; // 0 = auto-detect
   ref_mode: WaveRefMode; // auto (per-shot clothed/nude switch) | nude (force nude cutout) | clothed (force clothed cutout)
   use_body_dna: boolean;
@@ -95,9 +102,19 @@ export interface WaveOptions {
   drive_backup: boolean;
   skip_existing_sets: boolean;
   recast_ethnicity?: boolean; // optional non-destructive 8-step ethnic [REF] re-cast (e.g. Ade/Tiva benchmark)
+  // Anime Wave Engine options (Anima 2B / NoobAI-XL + 5-layer zero-loss efficiency stack)
+  anime_checkpoint?: AnimeCheckpointPref;
+  anime_sampler?: "euler_a" | "er_sde";
+  anime_fp8?: boolean;
+  anime_hires?: boolean;
+  anime_face_detail?: boolean;
+  anime_use_char_loras?: boolean;
+  anime_torch_compile?: boolean;
+  noob_ipadapter?: boolean;
 }
 
 export const DEFAULT_WAVE_OPTIONS: WaveOptions = {
+  engine: "auto",
   gpus: 0,
   ref_mode: "auto",
   use_body_dna: true,
@@ -112,6 +129,14 @@ export const DEFAULT_WAVE_OPTIONS: WaveOptions = {
   drive_backup: true,
   skip_existing_sets: false,
   recast_ethnicity: false,
+  anime_checkpoint: "auto",
+  anime_sampler: "euler_a",
+  anime_fp8: true,
+  anime_hires: true,
+  anime_face_detail: true,
+  anime_use_char_loras: true,
+  anime_torch_compile: true,
+  noob_ipadapter: true,
 };
 
 export interface WaveCharProgress {
@@ -144,6 +169,7 @@ export interface WaveRunStatus {
   id: string;
   wave_id: string;
   wave_name: string;
+  engine?: string;
   status: "running" | "paused" | "done" | "error" | "cancelled";
   stage?: string;
   stage_detail?: string;
@@ -178,24 +204,36 @@ export interface WaveEnvInfo {
     cowgirl: boolean;
     cum: boolean;
     snofs: boolean;
+    anima_base?: boolean;
+    hoseki?: boolean;
+    janima?: boolean;
+    noob?: boolean;
+    anime_upscaler?: boolean;
+    ipadapter?: boolean;
   };
 }
 
 export const WAVE_PLACEHOLDERS: { token: string; label: string; hint: string }[] = [
-  { token: "{room}", label: "{room}", hint: "Character's world bedroom (castle, dojo, loft, or personal room)" },
+  { token: "{room}", label: "{room}", hint: "Character's world bedroom (castle, dojo, loft, or personal room; Danbooru tags in Anime mode)" },
   { token: "{bath}", label: "{bath}", hint: "Character's world bathroom" },
   { token: "{lingerie}", label: "{lingerie}", hint: "Character-matched lingerie palette & stockings" },
   { token: "{body}", label: "{body}", hint: "5-tier Body DNA description (rear-safe on rear shots)" },
   { token: "{hair}", label: "{hair}", hint: "Character's exact hair color & style lock" },
   { token: "{attitude}", label: "{attitude}", hint: "Dommy smirk for dom characters, sultry gaze for others" },
-  { token: "{motifs}", label: "{motifs}", hint: "3-Layer Leitmotif keep_always anchors (horns, wings, ears, hairpins, pushed-up glasses, choker)" },
+  { token: "{motifs}", label: "{motifs}", hint: "3-Layer Leitmotif keep_always anchors (horns, wings, ears, hairpins, glasses, choker)" },
   { token: "{costume_kink}", label: "{costume_kink}", hint: "Cosplay-On Kink description (dress hiked up / unzipped while keeping signature accessories)" },
+  { token: "{anime_dna}", label: "{anime_dna}", hint: "Anime Layer 1 Danbooru DNA (hair, eyes, body, skin) for Anima / NoobAI waves" },
+  { token: "{outfit_full}", label: "{outfit_full}", hint: "Anime Layer 3 full signature outfit Danbooru tags (for SFW selfies & Strip Stage 1)" },
   { token: "{ethnicity}", label: "{ethnicity}", hint: "Character's canonical ethnicity / complexion anchor" },
   { token: "{pose_cosplay_selfie}", label: "{pose_cosplay_selfie}", hint: "Rotates per-char across curated krea ref cosplay mirror/front/bed selfies (zero repeats)" },
   { token: "{pose_selfie_mirror}", label: "{pose_selfie_mirror}", hint: "Rotates per-char across curated krea ref SFW mirror selfie poses" },
   { token: "{pose_selfie_front}", label: "{pose_selfie_front}", hint: "Rotates per-char across curated krea ref SFW front-cam & bed selfie poses" },
   { token: "{pose_lingerie}", label: "{pose_lingerie}", hint: "Rotates per-char across 14+ curated krea ref lingerie & stockings poses (zero repeats)" },
   { token: "{pose_doggy_creampie}", label: "{pose_doggy_creampie}", hint: "Rotates Option A (Direct Rear-Back) & Option B (Side 3/4) owl-twist-free doggy creampie" },
+  { token: "{pose_anime_selfie_front}", label: "{pose_anime_selfie_front}", hint: "Rotates across 10 SFW Danbooru anime front-cam & bed selfies" },
+  { token: "{pose_anime_selfie_mirror}", label: "{pose_anime_selfie_mirror}", hint: "Rotates across 8 SFW Danbooru anime mirror selfies" },
+  { token: "{pose_anime_lingerie}", label: "{pose_anime_lingerie}", hint: "Rotates across 12 top-creator Danbooru anime lingerie / skindentation poses" },
+  { token: "{pose_anime_doggy_creampie}", label: "{pose_anime_doggy_creampie}", hint: "Rotates Danbooru rear-back & side 3/4 anime doggy creampie poses" },
   { token: "{name}", label: "{name}", hint: "Character's site display name" },
 ];
 
@@ -424,6 +462,180 @@ export const BUILTIN_WAVES: WavePreset[] = [
     ],
   },
   {
+    id: "anime_motif_bench",
+    name: "Anime Motif & Checkpoint Bench (6-Shot A/B)",
+    badge: "Anime Bench",
+    summary: "6 Danbooru shots/char (SFW selfie, lingerie, costume_kink, explicit solo, rear doggy creampie, BBC POV) — ideal for Hoseki vs JANIMA vs NoobAI A/B on Bellatrix/Mei/Vespera",
+    builtin: true,
+    defaultTarget: "anime",
+    defaultEngine: "anima",
+    globalPrefix: "",
+    globalSuffix: "",
+    shots: [
+      mk("v9-selfies", "Anime Selfies (SFW)", "free", "sfw", "sfw", "anime_bench_1_sfw_selfie", "selfie_casual", ["selfie", "clothed", "anime"], "sfw_keep", "auto",
+        "{outfit_full}, {pose_anime_selfie_front}"),
+      mk("v9-lingerie_thighs", "Lingerie & Thighs Focus", "premium", "suggestive", "suggestive", "anime_bench_2_lingerie", "countdown_lace", ["lingerie", "thighs", "anime"], "lingerie", "auto",
+        "{pose_anime_lingerie}"),
+      mk("v9-cosplay_strip", "Cosplay Motif & Half-On Kink", "premium", "explicit", "explicit", "anime_bench_3_costume_kink", "cosplay_explicit_finale", ["solo", "cosplay", "breasts_bare", "pussy", "anime"], "cosplay_kink", "auto",
+        "{costume_kink}, on bed, spread legs, spread pussy, pussy juice, looking at viewer, seductive smile, blush, {room}"),
+      mk("v9-explicit_solo", "Explicit Solo", "premium", "explicit", "explicit", "anime_bench_4_solo_spread", "explicit_solo_peak", ["spread", "solo", "anime"], "nude", "auto",
+        "completely nude, on bed, lying on back, spread legs, knees up, spread pussy, pussy juice, fingers on inner thighs, heavy-lidded eyes, parted lips, soft blush, {room}"),
+      mk("v9-cum_finishes", "Climax Finishes", "premium", "explicit", "explicit", "anime_bench_5_doggy_creampie", "explicit_solo_peak", ["doggy", "creampie", "cum_finish", "anime"], "nude", "auto",
+        "completely nude, {pose_anime_doggy_creampie}", true),
+      mk("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "anime_bench_6_bbc_doggy_pov", "partner_pov_sex", ["pov", "doggy", "bbc", "anime"], "nude", "auto",
+        "1boy, hetero, pov, vaginal, doggystyle, all fours, from behind, arched back, dark-skinned male, bbc, large penis, size difference, hands on hips, completely nude, looking back over shoulder, blush, parted lips, messy bedsheets, {room}", true),
+    ],
+  },
+  {
+    id: "anime_wave_a",
+    name: "Anime Wave A · Solo, Lingerie, Selfies & 4-Stage Strip",
+    badge: "Anime A",
+    summary: "5 sets × 4 = 20 Danbooru shots/char (Anima 2B / NoobAI · 1.5× AnimeSharp Hi-Res · Rating-aware negatives · Zero cutouts)",
+    builtin: true,
+    defaultTarget: "anime",
+    defaultEngine: "anima",
+    globalPrefix: "",
+    globalSuffix: "",
+    shots: [
+      // 1. v9-explicit_solo (4)
+      mk("v9-explicit_solo", "Explicit Solo (Spread · Fingering · Vibrator · Dildo)", "premium", "explicit", "explicit", "solo_1_spread_pussy", "explicit_solo_peak", ["spread", "solo", "anime"], "nude", "auto",
+        "completely nude, lying on back, on bed, spread legs, spread pussy, pussy juice, biting lower lip, bedroom eyes, blush, warm indoor lighting, {room}"),
+      mk("v9-explicit_solo", "Explicit Solo (Spread · Fingering · Vibrator · Dildo)", "premium", "explicit", "explicit", "solo_2_fingering_wet", "explicit_solo_peak", ["fingering", "solo", "anime"], "nude", "auto",
+        "completely nude, lying on bed, spread thighs, masturbation, fingering, pussy juice, hand on chest, head back, closed eyes, parted lips, moaning, soft blush, {room}"),
+      mk("v9-explicit_solo", "Explicit Solo (Spread · Fingering · Vibrator · Dildo)", "premium", "explicit", "explicit", "solo_3_vibrator_spread", "explicit_solo_peak", ["vibrator", "toy", "spread", "anime"], "nude", "auto",
+        "completely nude, lying on back, knees up, spread legs, sex toy, pink vibrator on pussy, pussy juice, closed eyes, parted lips, heavy breathing, blush, messy bedsheets, {room}"),
+      mk("v9-explicit_solo", "Explicit Solo (Spread · Fingering · Vibrator · Dildo)", "premium", "explicit", "explicit", "solo_4_dildo_tease", "explicit_solo_peak", ["dildo", "solo", "anime"], "nude", "auto",
+        "completely nude, kneeling on bed, holding dildo, licking, saliva trail, tongue out, looking up at viewer, bedroom eyes, blush, {room}"),
+      // 2. v9-boobs_ass_doggy (4)
+      mk("v9-boobs_ass_doggy", "Bare Boobs & Solo Doggy", "premium", "explicit", "explicit", "boobs_1_topless_lift", "public_hem_lift", ["topless", "boobs", "anime"], "nude", "auto",
+        "shirt lift, cropped t-shirt pulled up, breasts out, nipples, bare stomach, biting lip, teasing smile, looking at viewer, selfie angle, {room}"),
+      mk("v9-boobs_ass_doggy", "Bare Boobs & Solo Doggy", "premium", "explicit", "explicit", "boobs_2_naked_rear", "boobs_ass_tease", ["rear", "ass", "anime"], "nude", "auto",
+        "completely nude, standing, from behind, rear view, arched back, ass focus, narrow waist, looking back over shoulder, smug smirk, {room}", true),
+      mk("v9-boobs_ass_doggy", "Bare Boobs & Solo Doggy", "premium", "explicit", "explicit", "boobs_3_solo_doggy", "boobs_ass_tease", ["doggy", "ass", "anime"], "nude", "auto",
+        "completely nude, on bed, all fours, face down ass up, presenting, from behind, arched back, spread knees, looking back over shoulder, inviting gaze, {room}", true),
+      mk("v9-boobs_ass_doggy", "Bare Boobs & Solo Doggy", "premium", "explicit", "explicit", "boobs_4_kneeling_boobs", "joi_wait_gaze", ["boobs", "kneeling", "anime"], "nude", "auto",
+        "completely nude, kneeling on bed, holding own breasts, breast lift, {attitude}, warm bedside lamp, {room}"),
+      // 3. v9-lingerie_thighs (4 — rotating Danbooru pose pool)
+      mk("v9-lingerie_thighs", "Lingerie & Thighs Focus", "premium", "suggestive", "suggestive", "lingerie_1_stomach_elbows", "countdown_lace", ["lingerie", "bedroom", "anime"], "lingerie", "auto",
+        "{pose_anime_lingerie}"),
+      mk("v9-lingerie_thighs", "Lingerie & Thighs Focus", "premium", "suggestive", "suggestive", "lingerie_2_knees_up_lace", "countdown_lace", ["lingerie", "thighs", "anime"], "lingerie", "auto",
+        "{pose_anime_lingerie}"),
+      mk("v9-lingerie_thighs", "Lingerie & Thighs Focus", "premium", "suggestive", "suggestive", "lingerie_3_cleavage_lace", "countdown_lace", ["lingerie", "cleavage", "anime"], "lingerie", "auto",
+        "{pose_anime_lingerie}"),
+      mk("v9-lingerie_thighs", "Lingerie & Thighs Focus", "premium", "suggestive", "suggestive", "lingerie_4_rear_thong", "countdown_lace", ["lingerie", "thong", "stockings", "anime"], "lingerie", "auto",
+        "{pose_anime_lingerie}", true),
+      // 4. v9-selfies (4 — strict SFW negative locks 0% nipple slips)
+      mk("v9-selfies", "Casual Selfies & Towel / Morning", "free", "sfw", "sfw", "selfie_1_kissy_pov", "selfie_casual", ["selfie", "kiss", "anime"], "sfw_swap", "auto",
+        "fitted cream knit sweater, fully clothed, {pose_anime_selfie_front}"),
+      mk("v9-selfies", "Casual Selfies & Towel / Morning", "free", "sfw", "sfw", "selfie_2_damp_towel_kiss", "flushed_mirror_debrief", ["selfie", "towel", "shower", "anime"], "sfw_swap", "auto",
+        "white bath towel wrapped securely around chest, wet hair, steam, mirror selfie, holding phone, playful kiss expression, blush, {bath}"),
+      mk("v9-selfies", "Casual Selfies & Towel / Morning", "free", "sfw", "sfw", "selfie_3_morning_shirt", "gfe_morning_shirt", ["selfie", "morning_light", "gfe", "anime"], "sfw_swap", "auto",
+        "oversized white collared button-up shirt, buttoned shirt, sitting cross-legged on messy bed, morning sunlight through window, warm sleepy smile, looking at viewer, {room}"),
+      mk("v9-selfies", "Casual Selfies & Towel / Morning", "free", "sfw", "sfw", "selfie_4_silk_slip_stretch", "selfie_casual", ["selfie", "silk_slip", "anime"], "sfw_swap", "auto",
+        "champagne satin slip dress, fully dressed, {pose_anime_selfie_mirror}"),
+      // 5. v9-strip_game (4 progressive stages in same room)
+      mk("v9-strip_game", "4-Stage Strip Game", "premium", "explicit", "sfw", "strip_1_outfit_tease", "cosplay_unzipped", ["strip_stage_1", "clothed", "anime"], "sfw_keep", "auto",
+        "{outfit_full}, standing beside bed, fingers hooked on hem, teasing smirk, looking at viewer, cowboy shot, {room}"),
+      mk("v9-strip_game", "4-Stage Strip Game", "premium", "explicit", "suggestive", "strip_2_bra_panties", "countdown_lace", ["strip_stage_2", "lingerie", "anime"], "lingerie", "auto",
+        "{lingerie}, standing beside bed, skindentation, playful inviting gaze, cowboy shot, {room}"),
+      mk("v9-strip_game", "4-Stage Strip Game", "premium", "explicit", "explicit", "strip_3_topless_pull", "public_hem_lift", ["strip_stage_3", "topless", "anime"], "nude", "auto",
+        "topless, bare breasts, sitting on bed edge, panties pull, pulling panties down, biting lower lip, looking at viewer, blush, {room}"),
+      mk("v9-strip_game", "4-Stage Strip Game", "premium", "explicit", "explicit", "strip_4_fully_naked", "explicit_solo_peak", ["strip_stage_4", "naked", "anime"], "nude", "auto",
+        "completely nude, lying back on bed, knees parted, hand near collarbone, seductive direct eye contact, blush, {room}"),
+    ],
+  },
+  {
+    id: "anime_wave_b",
+    name: "Anime Wave B · Partner POV, Oral & Cuckold (White & BBC)",
+    badge: "Anime B",
+    summary: "3 paired sets = 20 Danbooru shots/char (White & BBC pairs · Native Anima/Illustrious sex positions · Zero pose LoRA clutter)",
+    builtin: true,
+    defaultTarget: "anime",
+    defaultEngine: "anima",
+    globalPrefix: "",
+    globalSuffix: "",
+    shots: [
+      // 1. v9-partner_pov (8 — White & BBC pairs)
+      mk("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_1_rev_cowgirl_white", "partner_pov_sex", ["pov", "cowgirl_pov", "ass", "white_partner", "anime"], "nude", "auto",
+        "1boy, hetero, pov, vaginal, reverse cowgirl position, completely nude, straddling, fair-skinned male, pale penis, male hands on hips, arched back, ass focus, looking back over shoulder, blush, parted lips, {room}", true),
+      mk("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_2_rev_cowgirl_bbc", "partner_pov_sex", ["pov", "cowgirl_pov", "ass", "bbc", "anime"], "nude", "auto",
+        "1boy, hetero, pov, vaginal, reverse cowgirl position, completely nude, straddling, dark-skinned male, bbc, large penis, size difference, dark-skinned male hands on hips, arched back, ass focus, looking back over shoulder, blush, parted lips, {room}", true),
+      mk("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_3_cowgirl_white", "partner_pov_sex", ["pov", "cowgirl_pov", "white_partner", "anime"], "nude", "auto",
+        "1boy, hetero, pov, vaginal, cowgirl position, completely nude, straddling, spread knees, fair-skinned male, pale penis, deep penetration, hands on chest, looking down at viewer, {attitude}, blush, {room}"),
+      mk("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_4_cowgirl_bbc", "partner_pov_sex", ["pov", "cowgirl_pov", "bbc", "anime"], "nude", "auto",
+        "1boy, hetero, pov, vaginal, cowgirl position, completely nude, straddling, spread knees, dark-skinned male, bbc, large penis, size difference, deep penetration, hands on chest, looking down at viewer, {attitude}, blush, {room}"),
+      mk("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_5_missionary_white", "partner_pov_sex", ["pov", "missionary_pov", "white_partner", "anime"], "nude", "auto",
+        "1boy, hetero, pov, vaginal, missionary, lying on back, completely nude, legs wrapped around waist, fair-skinned male, pale penis, gripping bedsheets, closed eyes, parted lips, moaning, blush, {room}"),
+      mk("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_6_missionary_bbc", "partner_pov_sex", ["pov", "missionary_pov", "bbc", "anime"], "nude", "auto",
+        "1boy, hetero, pov, vaginal, missionary, lying on back, completely nude, legs wrapped around waist, dark-skinned male, bbc, large penis, size difference, gripping bedsheets, closed eyes, parted lips, moaning, blush, {room}"),
+      mk("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_7_doggy_white", "partner_pov_sex", ["pov", "doggy", "white_partner", "anime"], "nude", "auto",
+        "1boy, hetero, pov, vaginal, doggystyle, all fours, from behind, arched back, completely nude, fair-skinned male, pale penis, fair-skinned hands gripping hips, looking back over shoulder, biting lip, bedroom eyes, blush, {room}", true),
+      mk("v9-partner_pov", "Partner POV Sex (White & BBC)", "premium", "explicit", "explicit", "pov_8_doggy_bbc", "partner_pov_sex", ["pov", "doggy", "bbc", "anime"], "nude", "auto",
+        "1boy, hetero, pov, vaginal, doggystyle, all fours, from behind, arched back, completely nude, dark-skinned male, bbc, large penis, size difference, dark-skinned hands gripping hips, looking back over shoulder, biting lip, bedroom eyes, blush, {room}", true),
+      // 2. v9-pov_oral_finish (6 — White & BBC pairs)
+      mk("v9-pov_oral_finish", "POV Oral, Titjob & Finish (White & BBC)", "premium", "explicit", "explicit", "oral_1_deepthroat_white", "pov_oral_finish", ["pov", "oral_pov", "white_partner", "anime"], "nude", "auto",
+        "1boy, hetero, pov, fellatio, deepthroat, kneeling, completely nude, fair-skinned male, pale penis, hand on shaft, saliva trail, looking up at viewer, watery eyes, blush, {room}"),
+      mk("v9-pov_oral_finish", "POV Oral, Titjob & Finish (White & BBC)", "premium", "explicit", "explicit", "oral_2_deepthroat_bbc", "pov_oral_finish", ["pov", "oral_pov", "bbc", "anime"], "nude", "auto",
+        "1boy, hetero, pov, fellatio, deepthroat, kneeling, completely nude, dark-skinned male, bbc, large penis, size difference, hand on shaft, saliva trail, looking up at viewer, watery eyes, blush, {room}"),
+      mk("v9-pov_oral_finish", "POV Oral, Titjob & Finish (White & BBC)", "premium", "explicit", "explicit", "oral_3_titjob_white", "pov_oral_finish", ["pov", "titjob_pov", "white_partner", "anime"], "nude", "auto",
+        "1boy, hetero, pov, paizuri, breasts press, kneeling, completely nude, fair-skinned male, pale penis between breasts, tongue out licking tip, looking up at viewer, seductive eyes, blush, {room}"),
+      mk("v9-pov_oral_finish", "POV Oral, Titjob & Finish (White & BBC)", "premium", "explicit", "explicit", "oral_4_titjob_bbc", "pov_oral_finish", ["pov", "titjob_pov", "bbc", "anime"], "nude", "auto",
+        "1boy, hetero, pov, paizuri, breasts press, kneeling, completely nude, dark-skinned male, bbc, large penis, size difference, penis between breasts, tongue out licking tip, looking up at viewer, seductive eyes, blush, {room}"),
+      mk("v9-pov_oral_finish", "POV Oral, Titjob & Finish (White & BBC)", "premium", "explicit", "explicit", "oral_5_finish_white", "pov_oral_finish", ["pov", "oral_pov", "cum_finish", "white_partner", "anime"], "nude", "auto",
+        "1boy, hetero, pov, facial, cum on face, cum on breasts, kneeling, completely nude, fair-skinned male, pale penis near mouth, tongue out, looking up at viewer, heavy-lidded eyes, blush, {room}"),
+      mk("v9-pov_oral_finish", "POV Oral, Titjob & Finish (White & BBC)", "premium", "explicit", "explicit", "oral_6_finish_bbc", "pov_oral_finish", ["pov", "oral_pov", "cum_finish", "bbc", "anime"], "nude", "auto",
+        "1boy, hetero, pov, facial, cum on face, cum on breasts, kneeling, completely nude, dark-skinned male, bbc, large penis near mouth, tongue out, looking up at viewer, heavy-lidded eyes, blush, {room}"),
+      // 3. v9-cuckold (6 — White & BBC pairs)
+      mk("v9-cuckold", "Cuckold POV (White & BBC)", "premium", "explicit", "explicit", "cuck_1_doggy_white", "cuckold_pov_glance", ["cuckold_pov", "doggy", "white_partner", "anime"], "nude", "auto",
+        "1boy, hetero, ntr, viewer pov, from side, doggystyle, all fours, completely nude, fair-skinned male, pale penis, vaginal penetration, looking at viewer, smug, teasing smirk, bedroom eyes, blush, {room}", true),
+      mk("v9-cuckold", "Cuckold POV (White & BBC)", "premium", "explicit", "explicit", "cuck_2_doggy_bbc", "cuckold_pov_glance", ["cuckold_pov", "doggy", "bbc", "anime"], "nude", "auto",
+        "1boy, hetero, ntr, viewer pov, from side, doggystyle, all fours, completely nude, dark-skinned male, bbc, large penis, size difference, vaginal penetration, looking at viewer, smug, teasing smirk, bedroom eyes, blush, {room}", true),
+      mk("v9-cuckold", "Cuckold POV (White & BBC)", "premium", "explicit", "explicit", "cuck_3_cowgirl_white", "cuckold_pov_glance", ["cuckold_pov", "cowgirl_pov", "white_partner", "anime"], "nude", "auto",
+        "1boy, hetero, ntr, viewer pov, three-quarter view, cowgirl position, completely nude, fair-skinned male lying on bed, vaginal penetration, looking sideways at viewer, smug, teasing smirk, blush, {room}"),
+      mk("v9-cuckold", "Cuckold POV (White & BBC)", "premium", "explicit", "explicit", "cuck_4_cowgirl_bbc", "cuckold_pov_glance", ["cuckold_pov", "cowgirl_pov", "bbc", "anime"], "nude", "auto",
+        "1boy, hetero, ntr, viewer pov, three-quarter view, cowgirl position, completely nude, dark-skinned male lying on bed, bbc, large penis, vaginal penetration, looking sideways at viewer, smug, teasing smirk, blush, {room}"),
+      mk("v9-cuckold", "Cuckold POV (White & BBC)", "premium", "explicit", "explicit", "cuck_5_missionary_white", "cuckold_pov_glance", ["cuckold_pov", "missionary_pov", "white_partner", "anime"], "nude", "auto",
+        "1boy, hetero, ntr, viewer pov, from side, wide shot, missionary, lying on back, completely nude, fair-skinned male thrusting, vaginal penetration, closed eyes, parted lips, moaning, blush, {room}"),
+      mk("v9-cuckold", "Cuckold POV (White & BBC)", "premium", "explicit", "explicit", "cuck_6_missionary_bbc", "cuckold_pov_glance", ["cuckold_pov", "missionary_pov", "bbc", "anime"], "nude", "auto",
+        "1boy, hetero, ntr, viewer pov, from side, wide shot, missionary, lying on back, completely nude, dark-skinned male thrusting, bbc, large penis, vaginal penetration, closed eyes, parted lips, moaning, blush, {room}"),
+    ],
+  },
+  {
+    id: "anime_wave_c",
+    name: "Anime Wave C · Climax Finishes & Chastity Keyholder",
+    badge: "Anime C",
+    summary: "2 sets = 10 Danbooru shots/char (v9-cum_finishes + v9-chastity_cuck · White & BBC paired · Deto15/Futurabbit climax tags)",
+    builtin: true,
+    defaultTarget: "anime",
+    defaultEngine: "anima",
+    globalPrefix: "",
+    globalSuffix: "",
+    shots: [
+      // 1. v9-cum_finishes (6)
+      mk("v9-cum_finishes", "Climax · Tongue-Out & Cum Finishes", "premium", "explicit", "explicit", "finish_1_tongue_target", "pov_oral_finish", ["pov", "facial_target", "tongue_out", "anime"], "nude", "auto",
+        "oral invitation, tongue out, open mouth, pov, from above, dutch angle, kneeling on bed, completely nude, holding own breasts, looking up at viewer, heavy-lidded eyes, blush, {room}"),
+      mk("v9-cum_finishes", "Climax · Tongue-Out & Cum Finishes", "premium", "explicit", "explicit", "finish_2_cum_tongue_facial", "pov_oral_finish", ["pov", "cum_finish", "tongue_out", "anime"], "nude", "auto",
+        "facial, cum on face, cum in mouth, cum on breasts, tongue out, open mouth, pov, from above, kneeling on bed, completely nude, ahegao, heavy-lidded eyes, blush, {room}"),
+      mk("v9-cum_finishes", "Climax · Tongue-Out & Cum Finishes", "premium", "explicit", "explicit", "finish_3_doggy_creampie", "explicit_solo_peak", ["doggy", "creampie", "cum_finish", "anime"], "nude", "auto",
+        "completely nude, {pose_anime_doggy_creampie}", true),
+      mk("v9-cum_finishes", "Climax · Tongue-Out & Cum Finishes", "premium", "explicit", "explicit", "finish_4_missionary_creampie", "explicit_solo_peak", ["spread", "creampie", "cum_finish", "anime"], "nude", "auto",
+        "completely nude, lying on back, spread legs, knees up, creampie, cum pool, cum drip from pussy, after sex, closed eyes, parted lips, breathless, blush, messy bedsheets, {room}"),
+      mk("v9-cum_finishes", "Climax · Tongue-Out & Cum Finishes", "premium", "explicit", "explicit", "finish_5_cuckold_white", "cuckold_pov_glance", ["cuckold_pov", "pov", "cum_finish", "white_partner", "anime"], "nude", "auto",
+        "1boy, hetero, ntr, viewer pov, kneeling on bed, completely nude, headless male, waist down, standing fair-skinned male, pale penis near face, facial, cum on face, cum on breasts, looking at viewer, smug, teasing smirk, blush, {room}"),
+      mk("v9-cum_finishes", "Climax · Tongue-Out & Cum Finishes", "premium", "explicit", "explicit", "finish_6_cuckold_bbc", "cuckold_pov_glance", ["cuckold_pov", "pov", "cum_finish", "bbc", "anime"], "nude", "auto",
+        "1boy, hetero, ntr, viewer pov, kneeling on bed, completely nude, headless male, waist down, standing dark-skinned male, bbc, large penis near face, facial, cum on face, cum on breasts, tongue out, open mouth, needy gaze at viewer, blush, {room}"),
+      // 2. v9-chastity_cuck (4)
+      mk("v9-chastity_cuck", "Chastity & Keyholder Cuckold", "premium", "explicit", "suggestive", "chastity_1_keyholder_solo", "joi_wait_gaze", ["chastity_keyholder", "dominant_pose", "anime"], "lingerie", "auto",
+        "from below, low angle, sitting on bed edge, {lingerie}, holding key, padlock key, dangling key toward viewer, {attitude}, teasing smirk, {room}"),
+      mk("v9-chastity_cuck", "Chastity & Keyholder Cuckold", "premium", "explicit", "explicit", "chastity_2_keyholder_white_man", "cuckold_pov_glance", ["cuckold_pov", "chastity_keyholder", "white_partner", "anime"], "nude", "auto",
+        "1boy, hetero, ntr, viewer pov, standing beside bed, completely nude, arm around fair-skinned male shoulder, holding key, padlock key toward viewer, smug, teasing smirk, looking at viewer, {room}"),
+      mk("v9-chastity_cuck", "Chastity & Keyholder Cuckold", "premium", "explicit", "explicit", "chastity_3_keyholder_bbc_man", "cuckold_pov_glance", ["cuckold_pov", "chastity_keyholder", "bbc", "anime"], "nude", "auto",
+        "1boy, hetero, ntr, viewer pov, standing beside bed, completely nude, arm around muscular dark-skinned male shoulder, holding key, padlock key toward viewer, smug, teasing smirk, looking at viewer, {room}"),
+      mk("v9-chastity_cuck", "Chastity & Keyholder Cuckold", "premium", "explicit", "explicit", "chastity_4_denied_corner_voyeur", "cuckold_pov_glance", ["cuckold_pov", "chastity_keyholder", "doggy", "bbc", "anime"], "nude", "auto",
+        "1boy, hetero, ntr, viewer pov, from side, doggystyle, all fours, completely nude, dark-skinned male, bbc, large penis, vaginal penetration, looking back over shoulder at viewer, smug, teasing smirk, blush, {room}", true),
+    ],
+  },
+  {
     id: "custom",
     name: "Custom Wave · Bulk Prompt Runner",
     badge: "Custom",
@@ -463,7 +675,7 @@ export const DEFAULT_BULK_SET: BulkDefaultSet = {
   recipe: "auto",
 };
 
-const VALID_MODES = new Set<string>(["nude", "lingerie", "sfw_swap", "sfw_keep"]);
+const VALID_MODES = new Set<string>(["nude", "lingerie", "sfw_swap", "sfw_keep", "cosplay_kink"]);
 const VALID_RATINGS = new Set<string>(["sfw", "suggestive", "explicit"]);
 const VALID_TIERS = new Set<string>(["free", "premium"]);
 const VALID_RECIPES = new Set<string>(WAVE_RECIPES.map((r) => r.value));
@@ -764,8 +976,11 @@ export function resolveShotPreview(
   refMode: WaveRefMode = "auto",
   tierOverride?: WaveBodyTier | "",
   quickOpts?: { vibe?: string; isDom?: boolean },
+  engine: WaveEngine = "auto",
+  animeCheckpoint: AnimeCheckpointPref = "auto",
 ) {
   const dna = previewCharacterDna(c, useBodyDna, tierOverride, quickOpts);
+  const isAnime = engine === "anima" || engine === "noob" || (engine === "auto" && c.style === "anime");
   const rep: Record<string, string> = {
     room: dna.room,
     bath: dna.bath,
@@ -774,16 +989,50 @@ export function resolveShotPreview(
     body_rear: dna.bodyDesc,
     body_front: dna.bodyDescFront,
     hair: dna.hair,
-    attitude: dna.attitude,
+    attitude: isAnime ? (dna.isDom ? "smug, dominant, looking down at viewer" : "seductive smile, bedroom eyes") : dna.attitude,
+    anime_dna: [c.hair, c.eyes, c.body].filter(Boolean).join(", ") || "[character Layer 1 Danbooru DNA]",
+    outfit_full: c.outfit || "[character Layer 3 outfit Danbooru tags]",
+    motifs: c.details || "[character Layer 2 keep_always motifs]",
+    costume_kink: `${c.outfit || "signature outfit"}, open clothes, breasts out, panties aside`,
     pose_cosplay_selfie: "[rotating krea ref cosplay selfie pose (10+ pool)]",
     pose_selfie_mirror: "[rotating krea ref mirror selfie pose (12+ pool)]",
     pose_selfie_front: "[rotating krea ref front-cam selfie pose (12+ pool)]",
     pose_lingerie: "[rotating krea ref lingerie pose (14+ pool)]",
     pose_doggy_creampie: "[rotating Option A rear-back / Option B side 3/4 doggy creampie]",
+    pose_anime_selfie_front: "[rotating 10 SFW Danbooru anime front-cam selfie poses]",
+    pose_anime_selfie_mirror: "[rotating 8 SFW Danbooru anime mirror selfie poses]",
+    pose_anime_lingerie: "[rotating 12 Danbooru anime lingerie / skindentation poses]",
+    pose_anime_doggy_creampie: "[rotating Danbooru rear-back / side 3/4 doggy creampie]",
     name: dna.name,
   };
   const resolved = shot.prompt.replace(/\{([a-z_]+)\}/g, (m, k) => rep[k] ?? m);
   const body = globalSuffix.trim() ? `${resolved.trim()} ${globalSuffix.trim()}` : resolved.trim();
+  if (isAnime) {
+    const ckMap: Record<AnimeCheckpointPref, string> = {
+      auto: engine === "noob" ? "NoobAI-XL / Unholy Desire" : "Auto (Hoseki → JANIMA 2.9B)",
+      hoseki: "Hoseki LustrousMix [Anima v1.0]",
+      janima: "JANIMA 2.9B (FP8 Fast)",
+      unholy: engine === "noob" ? "Unholy Desire Mix (SDXL)" : "Unholy Desire DarkSerenity (Anima)",
+      base: "Anima Base v1.0",
+    };
+    const ratingTag =
+      shot.rating === "sfw" || shot.mode === "sfw_keep" || shot.mode === "sfw_swap"
+        ? "safe"
+        : shot.rating === "suggestive" || shot.mode === "lingerie"
+          ? "questionable"
+          : "explicit, uncensored, no mosaic";
+    const charLoras = (c.loras ?? [])
+      .filter((l) => !l.off && l.strength !== 0)
+      .map((l) => `${l.name.split("/").pop()?.replace(/\.safetensors$/i, "")} @${l.strength}`);
+    const head = globalPrefix.trim() || "masterpiece, best quality, very aesthetic, absurdres, score_9, score_8";
+    return {
+      dna,
+      unet: ckMap[animeCheckpoint] || "Anima 2B",
+      refCutout: engine === "noob" ? "Direct Front Ref (IP-Adapter · 0 cutouts)" : "Zero Cutouts (Tag-DNA + LoRA · 0s)",
+      loras: charLoras.length ? charLoras : ["Clean Checkpoint Stack (no extra LoRA)"],
+      prompt: `${head}, ${ratingTag}, 1girl, mature female, adult woman, ${rep.anime_dna}, ${body}`,
+    };
+  }
   const effMode: WaveMode = refMode === "clothed" ? "sfw_keep" : shot.mode;
   const recipe = shot.recipe === "auto" ? (effMode === "nude" || effMode === "cosplay_kink" ? "nude_solo" : "sfw_snap") : shot.recipe;
   const unet = recipe === "sfw_snap" || recipe === "keyholder" || (effMode !== "nude" && effMode !== "cosplay_kink") ? "Krea 2 Turbo" : "FinePorn V fp8";
@@ -998,7 +1247,7 @@ export const approveQaQueueItem = (itemId: string) =>
     },
   );
 
-/** Returns all built-in Wave A/B/C shot specs flat so Studio can resolve exact slot recipes for any QA fix item. */
+/** Returns all built-in Krea 2 Wave A/B/C shot specs flat so Studio can resolve exact slot recipes for any QA fix item. */
 export function allBuiltinWaveShots(): WaveShotSpec[] {
-  return BUILTIN_WAVES.filter((w) => w.id !== "custom").flatMap((w) => w.shots);
+  return BUILTIN_WAVES.filter((w) => w.id !== "custom" && !w.id.startsWith("anime_")).flatMap((w) => w.shots);
 }

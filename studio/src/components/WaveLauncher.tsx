@@ -10,6 +10,7 @@ import { isAdult, reloadCharacters, useCharacters, type Character } from "../lib
 import { useJobs } from "../lib/jobs";
 import { isCosplayChar, isRealisticNonCosplay, masterPackRef } from "../lib/masterPack";
 import {
+  ANIME_BENCHMARK_NAMES,
   BUILTIN_WAVES,
   COSPLAY_BENCHMARK_NAMES,
   DEFAULT_BULK_SET,
@@ -43,11 +44,13 @@ import {
   syncKreaRefPoses,
   syncQaQueueFromUrGF,
   waveSetCoverage,
+  type AnimeCheckpointPref,
   type BulkDefaultSet,
   type QaFixItem,
   type QaFixQueueState,
   type QuickWaveUpload,
   type WaveBodyTier,
+  type WaveEngine,
   type WaveEnvInfo,
   type WaveMode,
   type WaveOptions,
@@ -139,22 +142,29 @@ export const useWaveLauncher = create<WaveStore>((set, get) => ({
       ? { setKey: first.setKey, setTitle: first.setTitle, tier: first.tier, rating: first.setRating, mode: first.mode, recipe: first.recipe }
       : { ...DEFAULT_BULK_SET };
     let selectedIds = get().selectedIds;
+    const isAnimePreset = preset.defaultTarget === "anime" || preset.id.startsWith("anime_");
     if (chars?.length && get().quickUploads.length === 0) {
       const roster = chars.filter(isNamedRosterChar);
-      const pool = preset.defaultTarget === "cosplay"
-        ? roster.filter(isCosplayChar)
-        : preset.defaultTarget === "realistic"
-          ? roster.filter(isRealisticNonCosplay)
-          : roster;
+      const animeAll = chars.filter((c) => c.style === "anime");
+      const pool = preset.defaultTarget === "anime"
+        ? animeAll
+        : preset.defaultTarget === "cosplay"
+          ? roster.filter(isCosplayChar)
+          : preset.defaultTarget === "realistic"
+            ? roster.filter(isRealisticNonCosplay)
+            : roster;
       const missing = pool.filter((c) => {
         const cov = waveSetCoverage(c, shots);
         return cov.total > 0 && cov.have < cov.total;
       });
-      if (selectedIds.length === 0) {
+      // When switching between Anime and Krea presets, auto-retarget the matching character pool cleanly
+      const prevWasAnime = get().waveId.startsWith("anime_");
+      if (selectedIds.length === 0 || prevWasAnime !== isAnimePreset) {
         selectedIds = (missing.length ? missing : pool).map((c) => c.id);
       }
     }
-    set({
+    const nextEngine: WaveEngine = preset.defaultEngine ?? (isAnimePreset ? "anima" : "auto");
+    set((s) => ({
       waveId: preset.id,
       waveName: preset.name,
       globalPrefix: preset.globalPrefix || "",
@@ -163,7 +173,8 @@ export const useWaveLauncher = create<WaveStore>((set, get) => ({
       bulkText,
       bulkDefault,
       selectedIds,
-    });
+      options: { ...s.options, engine: nextEngine },
+    }));
   },
 
   setBulkText: (bulkText) => {
@@ -364,7 +375,7 @@ function formatDuration(secs: number): string {
 // ------------------------------------------------------------------ Top Action Bar
 export function WaveTopBar() {
   useWavePolling();
-  const { waveName, shots, selectedIds, quickUploads, options, env, activeRun, launching, launch, globalPrefix, globalSuffix } = useWaveLauncher();
+  const { waveId, waveName, shots, selectedIds, quickUploads, options, env, activeRun, launching, launch, globalPrefix, globalSuffix } = useWaveLauncher();
   const toast = useJobs((s) => s.toast);
   const enabledShots = useMemo(() => shots.filter((s) => s.enabled && s.prompt.trim()), [shots]);
   const setCount = useMemo(() => new Set(enabledShots.map((s) => s.setKey)).size, [enabledShots]);
@@ -373,6 +384,7 @@ export function WaveTopBar() {
   const issues = useMemo(() => lintWaveShots(enabledShots, globalPrefix, globalSuffix), [enabledShots, globalPrefix, globalSuffix]);
   const hasBlock = issues.some((i) => i.severity === "error");
   const isActive = activeRun && (activeRun.status === "running" || activeRun.status === "paused");
+  const isAnimeMode = options.engine === "anima" || options.engine === "noob" || (options.engine === "auto" && waveId.startsWith("anime_"));
 
   const doPause = async () => {
     if (!activeRun) return;
@@ -397,7 +409,13 @@ export function WaveTopBar() {
       <div className="min-w-0">
         <div className="micro flex flex-wrap items-center gap-2 text-dim">
           <span>WAVES · {targetSummary} · {enabledShots.length} SHOTS ({setCount} SETS) · {totalPics.toLocaleString()} PICS</span>
-          <span className="text-ink">· CUTOUT: {options.ref_mode === "auto" ? "AUTO (NUDE/CLOTHED)" : options.ref_mode === "nude" ? "FORCE NUDE" : "FORCE CLOTHED"}</span>
+          {isAnimeMode ? (
+            <span className="text-cyan">
+              · ENGINE: {options.engine === "noob" ? "NOOBAI-XL (IP-ADAPTER)" : `ANIMA 2B (${(options.anime_checkpoint || "auto").toUpperCase()})`} · ZERO CUTOUTS
+            </span>
+          ) : (
+            <span className="text-ink">· CUTOUT: {options.ref_mode === "auto" ? "AUTO (NUDE/CLOTHED)" : options.ref_mode === "nude" ? "FORCE NUDE" : "FORCE CLOTHED"}</span>
+          )}
           {env && <span className="text-accent">· {env.gpus} GPU{env.gpus === 1 ? "" : "S"}</span>}
           {isActive && (
             <span className={cx("rounded px-1.5 py-0.5 text-[10px]", activeRun.status === "paused" ? "bg-amber-500/20 text-amber-300" : "bg-good/20 text-good")}>
@@ -477,6 +495,9 @@ export function WaveLauncherDrawer() {
   const rosterChars = useMemo(() => chars.filter(isNamedRosterChar), [chars]);
   const cosplays = useMemo(() => rosterChars.filter(isCosplayChar), [rosterChars]);
   const realistics = useMemo(() => rosterChars.filter(isRealisticNonCosplay), [rosterChars]);
+  const animeChars = useMemo(() => chars.filter((c) => c.style === "anime"), [chars]);
+  const pureAnimeChars = useMemo(() => animeChars.filter((c) => !isCosplayChar(c)), [animeChars]);
+  const isAnimeMode = options.engine === "anima" || options.engine === "noob" || (options.engine === "auto" && waveId.startsWith("anime_"));
   const missingIds = useMemo(
     () => rosterChars.filter((c) => { const cov = waveSetCoverage(c, shots); return cov.total > 0 && cov.have < cov.total; }).map((c) => c.id),
     [rosterChars, shots],
@@ -522,14 +543,17 @@ export function WaveLauncherDrawer() {
                   className="press flex min-w-0 flex-1 flex-col gap-0.5 px-2.5 py-2 text-left"
                 >
                   <div className="flex items-center gap-1.5">
-                    <span className={cx("rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase", on ? "bg-accent text-accentink" : "bg-raised2 text-muted")}>
+                    <span className={cx(
+                      "rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase",
+                      on ? "bg-accent text-accentink" : p.id.startsWith("anime_") ? "bg-cyan/15 text-cyan" : "bg-raised2 text-muted",
+                    )}>
                       {p.badge}
                     </span>
-                    <span className="truncate font-medium text-ink">{p.name.replace(/^Wave [ABC]\s*·\s*/i, "")}</span>
+                    <span className="truncate font-medium text-ink">{p.name.replace(/^(?:Anime\s+)?Wave [ABC]\s*·\s*/i, "")}</span>
                   </div>
                   <span className="text-[11px] leading-snug text-dim">
                     {nSets} set{nSets === 1 ? "" : "s"} · {nShots} shots/char
-                    {p.id === "wave_c" ? " · fixed human men" : ""}
+                    {p.id === "wave_c" ? " · fixed human men" : p.id.startsWith("anime_") ? " · Anima 2B / 1.5× AnimeSharp" : ""}
                   </span>
                 </button>
                 {!p.builtin && (
@@ -669,6 +693,32 @@ export function WaveLauncherDrawer() {
               Realistic ({realistics.length})
             </button>
           )}
+          {animeChars.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setSelectedIds(animeChars.map((c) => c.id))}
+              className="press tag-btn !h-6 !px-2 !text-[11px] !border-cyan/60 text-cyan"
+              title={`Select all adult anime characters (${pureAnimeChars.length} pure anime OCs + ${animeChars.length - pureAnimeChars.length} anime cosplays)`}
+            >
+              All Anime ({animeChars.length})
+            </button>
+          )}
+          {(() => {
+            const benchSet = new Set(ANIME_BENCHMARK_NAMES.map((n) => n.toLowerCase()));
+            const benchIds = chars
+              .filter((c) => benchSet.has((c.site?.name || c.name || "").trim().toLowerCase()))
+              .map((c) => c.id);
+            return benchIds.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setSelectedIds(benchIds)}
+                className="press tag-btn !h-6 !px-2 !text-[11px] !border-cyan/60 text-cyan"
+                title={`Select the 3-character Anime A/B benchmark: ${ANIME_BENCHMARK_NAMES.join(", ")}`}
+              >
+                Anime 3-Char A/B ({benchIds.length})
+              </button>
+            ) : null;
+          })()}
           {missingIds.length > 0 && missingIds.length !== missingCosplayIds.length && (
             <button type="button" onClick={() => setSelectedIds(missingIds)} className="press tag-btn !h-6 !px-2 !text-[11px]">
               Missing Any ({missingIds.length})
@@ -714,86 +764,160 @@ export function WaveLauncherDrawer() {
         </div>
       </div>
 
-      {/* Step 3: Cutout Switcher & Pipeline Options */}
+      {/* Step 3: Wave Engine & Pipeline Options */}
       <div className="flex flex-col gap-2 border-t border-line pt-3">
-        <span className="lbl">3. Model Extraction &amp; Cutout Switch</span>
+        <span className="lbl">3. Wave Engine &amp; Pipeline</span>
         <Seg
-          label="Nude vs Clothed reference"
-          value={options.ref_mode}
-          onChange={(v) => setOptions({ ref_mode: v as WaveRefMode })}
+          label="Generation engine"
+          value={options.engine}
+          onChange={(v) => setOptions({ engine: v as WaveEngine })}
           options={[
-            { value: "auto", label: "Auto / shot", title: "Exact Cosplay Wave behavior: clothed cutout for sfw_keep shots, bare-skin nude cutout for nude/lingerie/outfit-swap shots" },
-            { value: "nude", label: "Force Nude", title: "Always extract and feed the bare-skin nude cutout on every shot (zero outfit bleed)" },
-            { value: "clothed", label: "Force Clothed", title: "Always feed the clothed cutout (keeps her exact uploaded/reference outfit on every shot)" },
+            { value: "auto", label: "Auto", title: "Auto-detects Anima for Anime Waves / anime characters, Krea 2 for Realistic & Cosplay Waves" },
+            { value: "krea2", label: "Krea 2", title: "Photorealistic Krea 2 Turbo / FinePorn_V + BiRefNet cutout + SAM 3 face lock" },
+            { value: "anima", label: "Anima 2B", title: "Anima 2B (Hoseki / JANIMA 2.9B) · Zero cutouts · 1.5× AnimeSharp hi-res · VRAM LoRA-grouped" },
+            { value: "noob", label: "NoobAI", title: "NoobAI-XL / Illustrious + optional IP-Adapter Plus front-image lock + 1.5× AnimeSharp hi-res" },
           ]}
         />
-        <p className="-mt-1 text-[11px] leading-snug text-dim">
-          {options.ref_mode === "auto"
-            ? "Auto switches per shot (same as Cosplay waves): keeps her outfit on sfw_keep shots, uses her extracted bare-skin nude cutout for lingerie/swaps/explicit shots."
-            : options.ref_mode === "nude"
-              ? "Every shot builds from her extracted bare-skin nude cutout (0% original shirt bleed on outfit swaps & explicit shots)."
-              : "Every shot keeps her exact outfit from the uploaded/reference photo (skips building a nude cutout)."}
-        </p>
-        <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
-          <input type="checkbox" className="mt-0.5" checked={options.use_body_dna} onChange={(e) => setOptions({ use_body_dna: e.target.checked })} />
-          <span><b>5-Tier Body DNA + PAWGK2.2</b> (rear-only, world room &amp; matched lingerie palette)</span>
-        </label>
-        <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
-          <input type="checkbox" className="mt-0.5" checked={options.reuse_cutouts} onChange={(e) => setOptions({ reuse_cutouts: e.target.checked })} />
-          <span>Reuse cached cutouts in <code>studio/_work</code> (much faster)</span>
-        </label>
-        <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
-          <input type="checkbox" className="mt-0.5" checked={options.neutral_cutout} onChange={(e) => setOptions({ neutral_cutout: e.target.checked })} />
-          <span>Neutral hands-down cutout (stops repeated poses/weapons)</span>
-        </label>
-        <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
-          <input type="checkbox" className="mt-0.5" checked={options.body_polish} onChange={(e) => setOptions({ body_polish: e.target.checked })} />
-          <span>Pass 2 · 1.4× Lanczos pixel polish (4 steps, 1160×1696)</span>
-        </label>
-        <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
-          <input type="checkbox" className="mt-0.5" checked={options.face_lock} onChange={(e) => setOptions({ face_lock: e.target.checked })} />
-          <span>Pass 3 · SAM 3 768px Gen-0 Face Lock <span className="text-dim">(6 steps · 1.9× faster, 1:1 lossless)</span></span>
-        </label>
-        <div className="flex items-center justify-between gap-2 rounded border border-line2 bg-black/20 px-2 py-1.5 text-[11.5px] text-muted">
-          <span>
-            <b>CivitAI <code>krea ref</code> Poses:</b>{" "}
-            <span className="text-ink font-mono">{env?.pose_pools?.total ?? 50}</span>{" "}
-            <span className="text-dim">(auto-rotated, zero repeats)</span>
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              void syncKreaRefPoses()
-                .then((res) => {
-                  useWaveLauncher.setState((s) => (s.env ? { env: { ...s.env, pose_pools: res.pose_pools } } : {}));
-                  toast(`Synced krea ref poses (+${res.added} new · ${res.pose_pools.total} total across ${res.scanned} refs)`, "good", "batch");
-                })
-                .catch((err) => toast((err as Error).message, "bad", "batch"));
-            }}
-            className="press tag-btn !h-6 !px-2 !text-[11px] !border-accent/50 text-accent"
-            title="Fetch newly bookmarked poses from your CivitAI krea ref collection (id=18193631) into the rotating pose pools"
-          >
-            Sync krea ref
-          </button>
-        </div>
-        <label className="flex cursor-pointer items-start gap-2 rounded border border-good/35 bg-good/[.06] p-2 text-[12px] text-ink">
-          <input type="checkbox" className="mt-0.5" checked={options.stage_batch} onChange={(e) => setOptions({ stage_batch: e.target.checked })} />
-          <span>
-            <b>Stage-Batched VRAM + WS + Pre-queue 2×</b> <span className="text-dim">(~2–2.5× faster, exact same pixels — groups UNETs &amp; SAM 3 per rolling chunk)</span>
-          </span>
-        </label>
-        <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted" title={env?.has_torch_compile === false ? "TorchCompileModel node not installed on this rental" : "Compiles Krea 2 UNET once (~20s warmup) for +15-30% faster sampling on 20+ shots (auto-disables cleanly if unsupported)"}>
-          <input type="checkbox" className="mt-0.5" checked={options.torch_compile} onChange={(e) => setOptions({ torch_compile: e.target.checked })} />
-          <span>
-            <b>torch.compile</b> <span className="text-dim">(+15–30% on 20+ shots · ~20s warmup{env?.has_torch_compile === false ? " · unavailable here" : ""})</span>
-          </span>
-        </label>
-        <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted" title="Non-destructive 8-step ethnic face re-cast on [REF] (e.g. Ade -> East Asian, Tiva -> Japanese) before cutouts — never overwrites saved character [REF]">
-          <input type="checkbox" className="mt-0.5" checked={!!options.recast_ethnicity} onChange={(e) => setOptions({ recast_ethnicity: e.target.checked })} />
-          <span>
-            <b>Ethnic Re-cast [REF]</b> <span className="text-dim">(benchmark: Ade → East Asian, Tiva → Japanese)</span>
-          </span>
-        </label>
+        {isAnimeMode ? (
+          <div className="flex flex-col gap-2 rounded border border-cyan/35 bg-cyan/[.05] p-2.5">
+            <div className="flex flex-wrap items-center gap-1 font-mono text-[10px] text-cyan">
+              <span className="rounded bg-cyan/15 px-1.5 py-0.5">ZERO CUTOUTS (0s)</span>
+              <span className="rounded bg-cyan/15 px-1.5 py-0.5">VRAM LoRA-GROUPED</span>
+              <span className="rounded bg-cyan/15 px-1.5 py-0.5">RATING NEGATIVES</span>
+            </div>
+            <label className="flex items-center justify-between gap-2 text-[12px] text-muted">
+              <span>Checkpoint</span>
+              <DropSelect
+                value={options.anime_checkpoint ?? "auto"}
+                onChange={(e) => setOptions({ anime_checkpoint: e.target.value as AnimeCheckpointPref })}
+                className="inset h-7 w-40 border px-1.5 text-[11.5px]"
+              >
+                <option value="auto">Auto (Hoseki → JANIMA)</option>
+                <option value="hoseki">Hoseki LustrousMix</option>
+                <option value="janima">JANIMA 2.9B</option>
+                <option value="unholy">Unholy Desire Mix</option>
+                <option value="base">Anima Base v1.0</option>
+              </DropSelect>
+            </label>
+            <label className="flex items-center justify-between gap-2 text-[12px] text-muted">
+              <span>Sampler</span>
+              <DropSelect
+                value={options.anime_sampler ?? "euler_a"}
+                onChange={(e) => setOptions({ anime_sampler: e.target.value as "euler_a" | "er_sde" })}
+                className="inset h-7 w-40 border px-1.5 text-[11.5px]"
+              >
+                <option value="euler_a">Euler a · Karras (Top-Creator)</option>
+                <option value="er_sde">ER-SDE · Simple</option>
+              </DropSelect>
+            </label>
+            <label className="flex cursor-pointer items-start gap-2 text-[12px] text-ink">
+              <input type="checkbox" className="mt-0.5" checked={options.anime_hires !== false} onChange={(e) => setOptions({ anime_hires: e.target.checked })} />
+              <span><b>Pass 2 · 1.5× AnimeSharp Hi-Res Fix</b> <span className="text-dim">(832×1216 → 1248×1824, 10st, den 0.36)</span></span>
+            </label>
+            <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
+              <input type="checkbox" className="mt-0.5" checked={options.anime_fp8 !== false} onChange={(e) => setOptions({ anime_fp8: e.target.checked })} />
+              <span><b>FP8 Fast Weights</b> <span className="text-dim">(casts bf16 Anima UNET to fp8_e4m3fn · +40% faster on 5090)</span></span>
+            </label>
+            <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
+              <input type="checkbox" className="mt-0.5" checked={options.anime_torch_compile !== false} onChange={(e) => setOptions({ anime_torch_compile: e.target.checked })} />
+              <span><b>Single-UNET torch.compile</b> <span className="text-dim">(+30–45% across 20+ shots · auto-heals)</span></span>
+            </label>
+            <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
+              <input type="checkbox" className="mt-0.5" checked={options.anime_face_detail !== false} onChange={(e) => setOptions({ anime_face_detail: e.target.checked })} />
+              <span><b>Conditional Face Detail (&lt;180px)</b> <span className="text-dim">(skips ~75% sharp close-ups automatically)</span></span>
+            </label>
+            <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
+              <input type="checkbox" className="mt-0.5" checked={options.anime_use_char_loras !== false} onChange={(e) => setOptions({ anime_use_char_loras: e.target.checked })} />
+              <span>Apply each character&apos;s saved Anime LoRA stack (filters bogus triggers)</span>
+            </label>
+            {options.engine === "noob" && (
+              <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
+                <input type="checkbox" className="mt-0.5" checked={options.noob_ipadapter !== false} onChange={(e) => setOptions({ noob_ipadapter: e.target.checked })} />
+                <span><b>NoobAI IP-Adapter Plus</b> <span className="text-dim">(copies front reference image face/style)</span></span>
+              </label>
+            )}
+          </div>
+        ) : (
+          <>
+            <Seg
+              label="Nude vs Clothed reference"
+              value={options.ref_mode}
+              onChange={(v) => setOptions({ ref_mode: v as WaveRefMode })}
+              options={[
+                { value: "auto", label: "Auto / shot", title: "Exact Cosplay Wave behavior: clothed cutout for sfw_keep shots, bare-skin nude cutout for nude/lingerie/outfit-swap shots" },
+                { value: "nude", label: "Force Nude", title: "Always extract and feed the bare-skin nude cutout on every shot (zero outfit bleed)" },
+                { value: "clothed", label: "Force Clothed", title: "Always feed the clothed cutout (keeps her exact uploaded/reference outfit on every shot)" },
+              ]}
+            />
+            <p className="-mt-1 text-[11px] leading-snug text-dim">
+              {options.ref_mode === "auto"
+                ? "Auto switches per shot (same as Cosplay waves): keeps her outfit on sfw_keep shots, uses her extracted bare-skin nude cutout for lingerie/swaps/explicit shots."
+                : options.ref_mode === "nude"
+                  ? "Every shot builds from her extracted bare-skin nude cutout (0% original shirt bleed on outfit swaps & explicit shots)."
+                  : "Every shot keeps her exact outfit from the uploaded/reference photo (skips building a nude cutout)."}
+            </p>
+            <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
+              <input type="checkbox" className="mt-0.5" checked={options.use_body_dna} onChange={(e) => setOptions({ use_body_dna: e.target.checked })} />
+              <span><b>5-Tier Body DNA + PAWGK2.2</b> (rear-only, world room &amp; matched lingerie palette)</span>
+            </label>
+            <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
+              <input type="checkbox" className="mt-0.5" checked={options.reuse_cutouts} onChange={(e) => setOptions({ reuse_cutouts: e.target.checked })} />
+              <span>Reuse cached cutouts in <code>studio/_work</code> (much faster)</span>
+            </label>
+            <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
+              <input type="checkbox" className="mt-0.5" checked={options.neutral_cutout} onChange={(e) => setOptions({ neutral_cutout: e.target.checked })} />
+              <span>Neutral hands-down cutout (stops repeated poses/weapons)</span>
+            </label>
+            <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
+              <input type="checkbox" className="mt-0.5" checked={options.body_polish} onChange={(e) => setOptions({ body_polish: e.target.checked })} />
+              <span>Pass 2 · 1.4× Lanczos pixel polish (4 steps, 1160×1696)</span>
+            </label>
+            <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
+              <input type="checkbox" className="mt-0.5" checked={options.face_lock} onChange={(e) => setOptions({ face_lock: e.target.checked })} />
+              <span>Pass 3 · SAM 3 768px Gen-0 Face Lock <span className="text-dim">(6 steps · 1.9× faster, 1:1 lossless)</span></span>
+            </label>
+            <div className="flex items-center justify-between gap-2 rounded border border-line2 bg-black/20 px-2 py-1.5 text-[11.5px] text-muted">
+              <span>
+                <b>CivitAI <code>krea ref</code> Poses:</b>{" "}
+                <span className="text-ink font-mono">{env?.pose_pools?.total ?? 50}</span>{" "}
+                <span className="text-dim">(auto-rotated, zero repeats)</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  void syncKreaRefPoses()
+                    .then((res) => {
+                      useWaveLauncher.setState((s) => (s.env ? { env: { ...s.env, pose_pools: res.pose_pools } } : {}));
+                      toast(`Synced krea ref poses (+${res.added} new · ${res.pose_pools.total} total across ${res.scanned} refs)`, "good", "batch");
+                    })
+                    .catch((err) => toast((err as Error).message, "bad", "batch"));
+                }}
+                className="press tag-btn !h-6 !px-2 !text-[11px] !border-accent/50 text-accent"
+                title="Fetch newly bookmarked poses from your CivitAI krea ref collection (id=18193631) into the rotating pose pools"
+              >
+                Sync krea ref
+              </button>
+            </div>
+            <label className="flex cursor-pointer items-start gap-2 rounded border border-good/35 bg-good/[.06] p-2 text-[12px] text-ink">
+              <input type="checkbox" className="mt-0.5" checked={options.stage_batch} onChange={(e) => setOptions({ stage_batch: e.target.checked })} />
+              <span>
+                <b>Stage-Batched VRAM + WS + Pre-queue 2×</b> <span className="text-dim">(~2–2.5× faster, exact same pixels — groups UNETs &amp; SAM 3 per rolling chunk)</span>
+              </span>
+            </label>
+            <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted" title={env?.has_torch_compile === false ? "TorchCompileModel node not installed on this rental" : "Compiles Krea 2 UNET once (~20s warmup) for +15-30% faster sampling on 20+ shots (auto-disables cleanly if unsupported)"}>
+              <input type="checkbox" className="mt-0.5" checked={options.torch_compile} onChange={(e) => setOptions({ torch_compile: e.target.checked })} />
+              <span>
+                <b>torch.compile</b> <span className="text-dim">(+15–30% on 20+ shots · ~20s warmup{env?.has_torch_compile === false ? " · unavailable here" : ""})</span>
+              </span>
+            </label>
+            <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted" title="Non-destructive 8-step ethnic face re-cast on [REF] (e.g. Ade -> East Asian, Tiva -> Japanese) before cutouts — never overwrites saved character [REF]">
+              <input type="checkbox" className="mt-0.5" checked={!!options.recast_ethnicity} onChange={(e) => setOptions({ recast_ethnicity: e.target.checked })} />
+              <span>
+                <b>Ethnic Re-cast [REF]</b> <span className="text-dim">(benchmark: Ade → East Asian, Tiva → Japanese)</span>
+              </span>
+            </label>
+          </>
+        )}
         <label className="flex cursor-pointer items-start gap-2 text-[12px] text-muted">
           <input type="checkbox" className="mt-0.5" checked={options.replace_existing} onChange={(e) => setOptions({ replace_existing: e.target.checked })} />
           <span>Replace older local sets with the same <code>set_key</code></span>
@@ -863,6 +987,11 @@ export function WaveLauncherDrawer() {
               ["Cowgirl", env.models.cowgirl],
               ["Cum", env.models.cum],
               ["Snofs", env.models.snofs],
+              ["Hoseki", !!env.models.hoseki],
+              ["JANIMA", !!env.models.janima],
+              ["Anima", !!env.models.anima_base],
+              ["NoobAI", !!env.models.noob],
+              ["AnimeSharp", !!env.models.anime_upscaler],
             ] as const).map(([label, ok]) => (
               <span key={label} className={cx("rounded border px-1.5 py-0.5", ok ? "border-good/40 bg-good/10 text-good" : "border-line text-dim")}>
                 {ok ? "✓" : "–"} {label}
@@ -1369,6 +1498,7 @@ export function WaveWorkspace() {
                 {previewTargets.map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}
               </DropSelect>
               {previewTarget && (() => {
+                const effEng: WaveEngine = options.engine === "auto" && waveId.startsWith("anime_") ? "anima" : options.engine;
                 const sample = resolveShotPreview(
                   previewTarget.char,
                   enabledShots[0] ?? shots[0] ?? BUILTIN_WAVES[0].shots[0],
@@ -1378,10 +1508,12 @@ export function WaveWorkspace() {
                   options.ref_mode,
                   previewTarget.tierOverride,
                   previewTarget.quickOpts,
+                  effEng,
+                  options.anime_checkpoint,
                 );
                 return (
                   <span className="font-mono text-[11px] text-dim">
-                    DNA: <b className="text-accent">{sample.dna.tier}</b> · PAWG2.2={sample.dna.pawgWeight} · dom={sample.dna.isDom ? "yes" : "no"} · cutout={options.ref_mode}
+                    DNA: <b className="text-accent">{sample.dna.tier}</b> · engine={effEng} · dom={sample.dna.isDom ? "yes" : "no"} · {effEng === "anima" || effEng === "noob" ? "zero-cutouts" : `cutout=${options.ref_mode}`}
                   </span>
                 );
               })()}
@@ -1389,6 +1521,7 @@ export function WaveWorkspace() {
             {previewTarget ? (
               <div className="flex max-h-[520px] flex-col gap-2 overflow-y-auto pr-1">
                 {enabledShots.map((sh, i) => {
+                  const effEng: WaveEngine = options.engine === "auto" && waveId.startsWith("anime_") ? "anima" : options.engine;
                   const res = resolveShotPreview(
                     previewTarget.char,
                     sh,
@@ -1398,6 +1531,8 @@ export function WaveWorkspace() {
                     options.ref_mode,
                     previewTarget.tierOverride,
                     previewTarget.quickOpts,
+                    effEng,
+                    options.anime_checkpoint,
                   );
                   return (
                     <div key={sh.id} className="rounded border border-line2 bg-black/25 p-2.5 text-[12px]">
