@@ -3210,7 +3210,8 @@ async def relay_ws(req):
 # Set in the Vast template: PROTON_USER, PROTON_PASSWORD, PROTON_2FA_SECRET (the 2FA setup key, so each new rental logs in by
 # itself), optional PROTON_MAILBOX_PASSWORD, PROTON_FOLDER (default "H3 Studio"). Uses rclone's Proton Drive backend, which is
 # unofficial and in beta: when Proton changes something it can stop working — the status says so, nothing else is affected.
-PROTON = {"state": "off", "last_ok": None, "last_try": None, "error": "", "sent": 0, "running": False}
+PROTON = {"state": "off", "last_ok": None, "last_try": None, "error": "", "sent": 0, "running": False, "phase": "", "phase_at": 0.0, "kept_synced": False}
+PROTON_TASK: list[asyncio.Task] = []
 PROTON_CONF = os.path.join(WORK, "h3-proton.conf")
 # rebuilt from the template's (or pasted) keys each time the Studio starts: a remote saved with a sign-in/client pair that
 # no longer works would otherwise stick for the rental's whole life
@@ -3306,12 +3307,62 @@ def _proton_on() -> bool:
     return bool(_gdrive_token() or (os.environ.get("PROTON_USER") and os.environ.get("PROTON_PASSWORD")))
 
 
+def _set_proton_phase(phase: str) -> None:
+    PROTON["phase"] = phase
+    PROTON["phase_at"] = time.time() if phase else 0.0
+
+
+def _drive_chunk_args() -> list[str]:
+    # 32M chunks balance throughput and fast retry recovery (a single stalled chunk fails in <=90s instead of hanging 30m)
+    return ["--drive-chunk-size", "32M", "--drive-upload-cutoff", "32M"] if _gdrive_token() else []
+
+
+def _drive_copy_flags() -> list[str]:
+    # --fast-list cuts Drive API listing calls ~20x; --tpslimit avoids Google 403 userRateLimitExceeded stalls
+    if _gdrive_token():
+        if DRIVE_HOW.get("own"):
+            return ["--fast-list", "--tpslimit", "12", "--tpslimit-burst", "24"]
+        return ["--fast-list", "--tpslimit", "8", "--tpslimit-burst", "16"]
+    return ["--fast-list"]
+
+
+async def _cancel_proton_sync(wait_s: float = 10.0) -> bool:
+    """Cancel an in-flight background proton_sync (killing its active rclone subprocess) so Save & End never blocks behind a wedged sync."""
+    task = PROTON_TASK[0] if PROTON_TASK else None
+    if not task or task.done():
+        return False
+    print(f"drive backup: cancelling in-flight sync (phase={PROTON.get('phase') or 'unknown'}) for fresh sync", flush=True)
+    task.cancel()
+    try:
+        await asyncio.wait_for(asyncio.shield(task), timeout=wait_s)
+    except (asyncio.CancelledError, asyncio.TimeoutError, Exception):  # noqa: BLE001
+        pass
+    return True
+
+
 async def _rclone(*args: str, timeout: int = 1800) -> tuple[int, str]:
-    p = await asyncio.create_subprocess_exec("rclone", "--config", PROTON_CONF, *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+    cmd = ["rclone", "--config", PROTON_CONF, *args]
+    # Add per-socket stall detection on all non-config commands so dead TCP streams fail in <=90s instead of hanging until timeout
+    if args and args[0] != "config":
+        arg_set = set(args)
+        if "--contimeout" not in arg_set:
+            cmd += ["--contimeout", "20s"]
+        if "--timeout" not in arg_set:
+            cmd += ["--timeout", "90s"]
+        if "--expect-continue-timeout" not in arg_set:
+            cmd += ["--expect-continue-timeout", "5s"]
+    p = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     try:
         out, _ = await asyncio.wait_for(p.communicate(), timeout)
-    except asyncio.TimeoutError:
-        p.kill(); return 124, "timed out"
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+        try:
+            p.kill()
+            await p.wait()
+        except ProcessLookupError:
+            pass
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        return 124, "timed out"
     return p.returncode or 0, out.decode(errors="ignore")
 
 
@@ -3324,7 +3375,7 @@ async def _proton_setup() -> None:
                 txt = open(PROTON_CONF).read()
                 if "chunk_size" not in txt:
                     with open(PROTON_CONF, "a") as fh:
-                        fh.write("\nchunk_size = 128M\nupload_cutoff = 128M\n")
+                        fh.write("\nchunk_size = 32M\nupload_cutoff = 32M\n")
             except OSError:
                 pass
         return
@@ -3333,8 +3384,8 @@ async def _proton_setup() -> None:
         # your own Google client (GDRIVE_CLIENT_ID / GDRIVE_CLIENT_SECRET): rclone's shared one is being retired by Google.
         # The token must have been made with the same client (Connect Google Drive.bat passes them to rclone authorize).
         own = [x for kv in (("client_id", _drive_key("GDRIVE_CLIENT_ID")), ("client_secret", _drive_key("GDRIVE_CLIENT_SECRET"))) if kv[1] for x in kv]
-        # 128M upload chunks cut a 600 MB export from ~76 rate-limited 8M API calls down to 5 calls (~30-60s vs 30m timeout)
-        chunk_opts = ["chunk_size", "128M", "upload_cutoff", "128M"]
+        # 32M upload chunks keep API calls low while retrying fast on any dropped TCP socket
+        chunk_opts = ["chunk_size", "32M", "upload_cutoff", "32M"]
         # A token only refreshes with the client it was made with. Which one that was is easy to get wrong (Connect Google
         # Drive.bat run once without the client, once with it; an old token pasted along with the new one), so every sign-in
         # in GDRIVE_TOKEN is tried with your client and then with rclone's own, and the first pair Google accepts is kept.
@@ -3902,53 +3953,128 @@ async def drive_keys(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
-async def proton_sync(full: bool = False, force: bool = False) -> None:
-    """new results (studio outputs) + today's export .zip → Proton Drive. `full` also re-checks older results."""
-    if not _proton_on() or PROTON["running"]: return
+def _has_kept_files() -> bool:
+    if not os.path.isdir(KEPT):
+        return False
+    for _, _, fs in os.walk(KEPT):
+        if fs:
+            return True
+    return False
+
+
+async def proton_sync(full: bool = False, force: bool = False, bundles: bool | None = None) -> None:
+    """Sync kept/ incrementally, lightweight state export .zip (~2 MB), and studio results -> cloud drive.
+    `full` re-checks all local results (no --max-age). `bundles` defaults to True only when full=True and force=True."""
+    if not _proton_on() or PROTON["running"]:
+        return
+    if bundles is None:
+        bundles = bool(full and force)
+    prev_state = PROTON.get("state") or "off"
+    cur_task = asyncio.current_task()
+    PROTON_TASK[:] = [cur_task] if cur_task is not None else []
     PROTON.update(running=True, last_try=time.time(), state="sending")
+    _set_proton_phase("setup")
     folder = (os.environ.get("PROTON_FOLDER") or "H3 Studio").strip("/")
     try:
         await _proton_setup()
-        # your characters, names, profiles and settings (the export, small) go FIRST: a full drive used to fail on the
-        # results copy and never save them — so names and personalities written on one rental were missing on the next
-        err = ""
-        try: n_chars = len(json.load(open(CHAR_FILE)))
-        except (OSError, ValueError): n_chars = 0
+        # 1) Sync static kept/ character reference pictures incrementally FIRST.
+        # Only after kept/ is safely on Drive do we upload a lightweight kept=False state .zip (~2 MB vs 632 MB),
+        # so pruning older legacy zips can NEVER lose character reference photos.
+        has_kept = await asyncio.to_thread(_has_kept_files)
+        need_kept = has_kept and (full or force or not PROTON.get("kept_synced") or not last_change() or last_change() > PROTON.get("sent_change", 0))
+        if need_kept:
+            _set_proton_phase("kept")
+            rc_k, out_k = await _rclone(
+                "copy", KEPT, f"proton:{folder}/kept",
+                "--transfers", "12", "--checkers", "16",
+                "--retries", "3", "--retries-sleep", "5s", "--low-level-retries", "8",
+                *_drive_copy_flags(), timeout=600,
+            )
+            if rc_k != 0:
+                _drive_signin_bad(out_k)
+                msg = ("YOUR DRIVE IS FULL — " if _full(out_k) else _why_drive(out_k)) + "saving character reference photos (kept/) failed: " + _redact(out_k)[-400:]
+                raise RuntimeError(msg)
+            PROTON["kept_synced"] = True
+        elif not has_kept:
+            PROTON["kept_synced"] = True
+
+        # 2) Upload tiny JSON state export .zip (~2 MB, <2s) — short-circuit immediately on failure!
+        try:
+            n_chars = len(json.load(open(CHAR_FILE)))
+        except (OSError, ValueError):
+            n_chars = 0
         if n_chars and (force or not last_change() or last_change() > PROTON.get("sent_change", 0)):
+            _set_proton_phase("export")
             stamp = last_change()
-            path, name = await asyncio.to_thread(_build_export, set(), False)
+            # Keep pictures split into kept/ only when kept/ has been verified on Drive
+            include_kept = not bool(PROTON.get("kept_synced"))
+            path, name = await asyncio.to_thread(_build_export, set(), False, include_kept)
             try:
-                chunk_args = ["--drive-chunk-size", "128M", "--drive-upload-cutoff", "128M"] if _gdrive_token() else []
-                rc, out = await _rclone("copyto", path, f"proton:{folder}/exports/{name}", *chunk_args, "--retries", "3", timeout=1800)
-                if rc == 0: PROTON["sent_change"] = stamp
-                else: _drive_signin_bad(out); err = ("YOUR DRIVE IS FULL — " if _full(out) else _why_drive(out)) + "saving your characters and settings failed: " + _redact(out)[-400:]
+                chunk_args = _drive_chunk_args()
+                exp_timeout = 240 if not include_kept else 900
+                rc, out = await _rclone("copyto", path, f"proton:{folder}/exports/{name}", *chunk_args, "--retries", "3", "--low-level-retries", "5", timeout=exp_timeout)
+                if rc == 0:
+                    PROTON["sent_change"] = stamp
+                else:
+                    _drive_signin_bad(out)
+                    msg = ("YOUR DRIVE IS FULL — " if _full(out) else _why_drive(out)) + "saving your characters and settings failed: " + _redact(out)[-400:]
+                    raise RuntimeError(msg)
             finally:
-                try: os.remove(path)
-                except OSError: pass
-        if not err: await _proton_prune(folder)
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            _set_proton_phase("prune")
+            await _proton_prune(folder)
+
+        # 3) Sync new studio results (--fast-list + --tpslimit + incremental --max-age unless full=True)
         src = os.path.join(OUTPUT, "studio")
         if os.path.isdir(src):
-            args = ["copy", src, f"proton:{folder}/results", "--transfers", "4", "--checkers", "8", "--retries", "3", "--retries-sleep", "5s", "--low-level-retries", "15", *_RCLONE_JUNK_EXCLUDES]
+            _set_proton_phase("results")
+            args = [
+                "copy", src, f"proton:{folder}/results",
+                "--transfers", "8", "--checkers", "16",
+                "--retries", "3", "--retries-sleep", "5s", "--low-level-retries", "8",
+                *_drive_copy_flags(), *_RCLONE_JUNK_EXCLUDES,
+            ]
             # only what's new since the last run that WORKED (+15 min margin) — a fixed window used to drop every result
             # made during a failing stretch (drive full, sign-in expired): once they aged past it they were never sent
             if not full and PROTON.get("last_ok"):
                 args += ["--max-age", f"{int((time.time() - PROTON['last_ok'] + 900) // 60) + 1}m"]
-            rc, out = await _rclone(*args)
-            if rc != 0: _drive_signin_bad(out)
-            if rc != 0: err = err or (("YOUR DRIVE IS FULL — results aren't being backed up (your characters and settings were saved). Free space in Storage: empty the drive's trash, prune old exports, or delete old results. " if _full(out) else _why_drive(out) + "copying results failed: ") + _redact(out)[-400:])
+            rc, out = await _rclone(*args, timeout=900)
+            if rc != 0:
+                _drive_signin_bad(out)
+                msg = (
+                    "YOUR DRIVE IS FULL — results aren't being backed up (your characters and settings were saved). Free space in Storage: empty the drive's trash, prune old exports, or delete old results. "
+                    if _full(out) else _why_drive(out) + "copying results failed: "
+                ) + _redact(out)[-400:]
+                raise RuntimeError(msg)
             m = re.findall(r"Transferred:\s+(\d+)\s*/\s*\d+", out)
-            if m: PROTON["sent"] += int(m[-1])
-        if err: raise RuntimeError(err)
+            if m:
+                PROTON["sent"] += int(m[-1])
+
+        _set_proton_phase("prune")
         await _proton_prune(folder)
         PROTON.update(state="ok", last_ok=time.time(), error="")
-        # Lazy mode (default): sync tiny results_index.json + thumbs.tar + recent.tar (~5-15 s) instead of re-uploading a 28 GB results.tar
-        if force: await _update_results_bundle(folder, force=True)
-        else: _spawn(_update_results_bundle(folder, force=full))
+        # Lazy mode (default): sync lightweight results_index.json + thumbs.tar + recent.tar.
+        # Only await synchronously when bundles=True (final Save & End); rapid wave runs avoid re-uploading 300 MB bundles on every wave.
+        if bundles:
+            _set_proton_phase("bundles")
+            await _update_results_bundle(folder, force=True)
+        elif full:
+            _spawn(_update_results_bundle(folder, force=False))
+    except asyncio.CancelledError:
+        # Preempted by Save & End or manual force-sync: restore clean non-error status so DriveWarn doesn't flash falsely
+        PROTON["state"] = "ok" if PROTON.get("last_ok") else (prev_state if prev_state != "sending" else "waiting")
+        raise
     except Exception as e:  # noqa: BLE001
         PROTON.update(state="error", error=str(e)[:800])
         print(f"!! {_cloud()}:", PROTON["error"], flush=True)
     finally:
         PROTON["running"] = False
+        _set_proton_phase("")
+        if PROTON_TASK and PROTON_TASK[0] is cur_task:
+            PROTON_TASK.clear()
 
 
 RESTORED = asyncio.Event()
@@ -5005,13 +5131,13 @@ async def _update_lazy_bundles(folder: str, force: bool = False) -> dict:
         return sum(1 for _, _, fs in os.walk(CLOUD_THUMB_DIR) for fn in fs if fn.endswith(".webp"))
     tn = await asyncio.to_thread(count_thumbs)
     need_thumbs = tn > 0 and (force or not rfiles.get("thumbs.tar") or (tn - RESULTS_BUNDLE.get("thumbs", 0)) >= 15)
-    chunk_args = ["--drive-chunk-size", "128M", "--drive-upload-cutoff", "128M"] if _gdrive_token() else []
+    chunk_args = _drive_chunk_args()
     if need_thumbs:
         tmp_th = os.path.join(WORK, f"thumbs-bundle-{uuid.uuid4().hex[:8]}.tar")
         try:
             packed = await asyncio.to_thread(_pack_thumbs_tar, CLOUD_THUMB_DIR, tmp_th)
             if packed > 0:
-                rc_t, _ = await _rclone("copyto", tmp_th, f"proton:{folder}/thumbs.tar", *chunk_args, "--retries", "2", timeout=900)
+                rc_t, _ = await _rclone("copyto", tmp_th, f"proton:{folder}/thumbs.tar", *chunk_args, "--retries", "2", timeout=300)
                 if rc_t == 0:
                     RESULTS_BUNDLE["thumbs"] = packed
                     out["thumbs_uploaded"] = packed
@@ -5027,7 +5153,7 @@ async def _update_lazy_bundles(folder: str, force: bool = False) -> dict:
             rpacked = await asyncio.to_thread(_pack_recent_tar, src, tmp_rec, rdays, rmb)
             need_rec = rpacked > 0 and (force or not rfiles.get("recent.tar") or abs(rpacked - RESULTS_BUNDLE.get("recent", 0)) >= 5)
             if need_rec:
-                rc_r, _ = await _rclone("copyto", tmp_rec, f"proton:{folder}/recent.tar", *chunk_args, "--retries", "2", timeout=900)
+                rc_r, _ = await _rclone("copyto", tmp_rec, f"proton:{folder}/recent.tar", *chunk_args, "--retries", "2", timeout=300)
                 if rc_r == 0:
                     RESULTS_BUNDLE["recent"] = rpacked
                     out["recent_uploaded"] = rpacked
@@ -5331,6 +5457,26 @@ async def _proton_restore(force: bool = False):
         if it["state"] == "done":
             # what's here now is that copy: same change time, and nothing to upload until you change something
             set_last_change(max(cloud_t, 0) or time.time()); PROTON["sent_change"] = last_change()
+            # Restore incrementally synced kept/ reference photos (compatible with both split state .zips and legacy full .zips)
+            os.makedirs(KEPT, exist_ok=True)
+            fast_k = ["--drive-pacer-min-sleep", "10ms", "--drive-pacer-burst", "200"] if DRIVE_HOW.get("own") else []
+            for _attempt in range(2):
+                rc_k, out_k = await _rclone(
+                    "copy", f"proton:{folder}/kept", KEPT,
+                    "--transfers", "24", "--checkers", "24", "--fast-list",
+                    "--retries", "3", "--low-level-retries", "8", *fast_k, timeout=600,
+                )
+                if rc_k == 0:
+                    PROTON["kept_synced"] = True
+                    print(f"kept/: restored from {_cloud()}", flush=True)
+                    break
+                if "not found" in out_k.lower() or "directory not found" in out_k.lower():
+                    # Legacy backup before kept/ split existed — pictures were unpacked from the export .zip above
+                    break
+                if _attempt == 0:
+                    await asyncio.sleep(5)
+                else:
+                    print("!! Proton restore kept/:", _redact(out_k)[:240], flush=True)
         if it["state"] == "done":
             dest = os.path.join(OUTPUT, "studio")
             if _cloud_lazy_on():
@@ -5407,15 +5553,36 @@ async def _proton_loop():
 END = {"state": "", "error": "", "at": 0.0}
 
 
+def _save_err_non_retryable(msg: str) -> bool:
+    low = (msg or "").lower()
+    return any(k in low for k in ("drive is full", "storagequotaexceeded", "invalid_grant", "unauthorized_client", "invalid_client", "sign-in"))
+
+
 async def _save_and_end(end: bool):
-    """everything to your drive (characters, settings, results, LoRA list) from the rental's fast connection — then, only if
-    that worked and you asked, the rental is destroyed so billing stops. A phone alert says how it went."""
+    """everything to your drive (characters, kept refs, settings, results, LoRA list) from the rental's fast connection —
+    then, only if that worked and you asked, the rental is destroyed so billing stops. A phone alert says how it went."""
     END.update(state="saving", error="", at=time.time())
     try:
-        # if a periodic sync is already mid-flight, wait for it to finish instead of skipping our final save
-        while PROTON.get("running"): await asyncio.sleep(1)
-        await proton_sync(full=True, force=True)
-        if PROTON.get("state") == "error": raise RuntimeError(PROTON.get("error") or "the save failed")
+        # Preempt any in-flight background sync immediately so Save & End never blocks 30-60 min behind a wedged wave upload
+        if PROTON.get("running"):
+            await _cancel_proton_sync(wait_s=10.0)
+        t_wait = time.time()
+        while PROTON.get("running") and time.time() - t_wait < 15:
+            await asyncio.sleep(0.5)
+        last_err = ""
+        for attempt in range(1, 4):
+            await proton_sync(full=True, force=True, bundles=True)
+            if PROTON.get("state") == "ok":
+                last_err = ""
+                break
+            last_err = PROTON.get("error") or "the save failed"
+            if attempt >= 3 or _save_err_non_retryable(last_err):
+                break
+            wait_s = attempt * 10
+            print(f"!! Save & End attempt {attempt}/3 failed ({last_err[:200]}) — retrying in {wait_s}s", flush=True)
+            await asyncio.sleep(wait_s)
+        if last_err or PROTON.get("state") != "ok":
+            raise RuntimeError(last_err or PROTON.get("error") or "the save failed")
         if not end:
             END.update(state="saved"); await push("H3 Studio: saved to your drive", "Characters, settings and results are on your drive."); return
         END.update(state="ending")
@@ -5438,13 +5605,19 @@ async def save_end(req):
         d = await req.json() if req.can_read_body else {}
         _spawn(_save_and_end(bool(d.get("end"))))
         return web.json_response({"ok": True})
-    return web.json_response({**END, "can_end": bool(os.environ.get("CONTAINER_ID")), "sync": {k: PROTON.get(k) for k in ("state", "error", "running", "last_ok")}})
+    return web.json_response({**END, "can_end": bool(os.environ.get("CONTAINER_ID")), "sync": {k: PROTON.get(k) for k in ("state", "error", "running", "last_ok", "phase", "phase_at")}})
 
 
 async def proton_status(req):
     if req.method == "POST":
         if not _proton_on(): return web.json_response({"error": "Backups aren't set up — add GDRIVE_TOKEN (Google Drive) or PROTON_USER + PROTON_PASSWORD (Proton Drive) to the Vast template"}, status=400)
-        _spawn(proton_sync(full=True, force=req.query.get("force") == "1"))
+        force = req.query.get("force") == "1"
+        preempt = req.query.get("preempt") == "1"
+        async def _run_manual():
+            if preempt and PROTON.get("running"):
+                await _cancel_proton_sync(wait_s=10.0)
+            await proton_sync(full=True, force=force, bundles=force)
+        _spawn(_run_manual())
         return web.json_response({"ok": True})
     return web.json_response({"on": _proton_on(), "cloud": _cloud(), "folder": (os.environ.get("PROTON_FOLDER") or "H3 Studio"), **{k: v for k, v in PROTON.items()}})
 
@@ -6319,7 +6492,9 @@ async def machines_now() -> list[dict]:
         + _job_rows("site_send", SITE_JOBS) + _job_rows("import", IMPORTS, "name")
     for r in rows:  # an import that found nothing to bring back ("No exports yet") isn't a failure
         if r["machine"] == "import" and r["state"] == "none": r["error"] = None
-    rows.append({"machine": "drive_backup", "id": "drive", "state": PROTON.get("state") or "off", "label": "running" if PROTON.get("running") else "",
+    _p_phase = PROTON.get("phase") or ""
+    rows.append({"machine": "drive_backup", "id": "drive", "state": PROTON.get("state") or "off",
+                 "label": (f"running ({_p_phase})" if _p_phase else "running") if PROTON.get("running") else "",
                  "since": PROTON.get("last_try"), "error": PROTON.get("error") or None})
     w = str(WARM.get("state") or "idle")  # "waiting" → "sent to N card(s)" | "failed: …"
     rows.append({"machine": "warmup", "id": "krea2", "state": "done" if w.startswith("sent") else "error" if w.startswith("failed") else "off" if w.startswith("off") else w,
@@ -6515,9 +6690,10 @@ async def characters_export(req):
 MEDIA_EXT = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm", ".mov", ".safetensors", ".zip")
 
 
-def _build_export(want: set, results: bool = True) -> tuple[str, str]:
+def _build_export(want: set, results: bool = True, kept: bool = True) -> tuple[str, str]:
     """the export .zip on disk (a temp file) and its download name. results=False leaves the result files out (they're
-    synced on their own, e.g. to Proton Drive) but keeps the list of them."""
+    synced on their own, e.g. to Google/Proton Drive); kept=False also leaves static kept/ pictures out (synced incrementally
+    to <folder>/kept so cloud state backups are ~2 MB instead of 600+ MB)."""
     import zipfile
     try: chars = json.load(open(CHAR_FILE))
     except (OSError, ValueError): chars = []
@@ -6530,6 +6706,8 @@ def _build_export(want: set, results: bool = True) -> tuple[str, str]:
     with zipfile.ZipFile(tmp.name, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("characters.json", json.dumps({"h3_characters": 1, "characters": chars}, indent=1))
         z.writestr("scenes.json", json.dumps(scenes))
+        if not kept:
+            z.writestr("export_meta.json", json.dumps({"kept_split": True}))
         for name in ("presets", "scene_presets", "lora_sets", "my_recipes", "plans"):
             d = _state_json(name)
             if d is not None: z.writestr(f"{name}.json", json.dumps(d))
@@ -6544,13 +6722,14 @@ def _build_export(want: set, results: bool = True) -> tuple[str, str]:
         for pk in packs.get("packs", []):
             f = os.path.join(PACKS_DIR, str(pk.get("id")) + ".txt")
             if os.path.isfile(f): z.write(f, f"packs/{pk['id']}.txt")
-        for c in chars:
-            d = os.path.join(KEPT, "characters", str(c.get("id")))
-            if os.path.isdir(d):
-                for fn in os.listdir(d):
-                    if os.path.isfile(os.path.join(d, fn)):
-                        # pictures are compressed already: storing them as they are is much faster to pack and unpack
-                        z.write(os.path.join(d, fn), f"pictures/{c['id']}/{fn}", compress_type=zipfile.ZIP_STORED if fn.lower().endswith(MEDIA_EXT) else zipfile.ZIP_DEFLATED)
+        if kept:
+            for c in chars:
+                d = os.path.join(KEPT, "characters", str(c.get("id")))
+                if os.path.isdir(d):
+                    for fn in os.listdir(d):
+                        if os.path.isfile(os.path.join(d, fn)):
+                            # pictures are compressed already: storing them as they are is much faster to pack and unpack
+                            z.write(os.path.join(d, fn), f"pictures/{c['id']}/{fn}", compress_type=zipfile.ZIP_STORED if fn.lower().endswith(MEDIA_EXT) else zipfile.ZIP_DEFLATED)
     one = str(chars[0].get("name") or "character") if len(chars) == 1 else None
     stem = (re.sub(r"[^\w-]+", "-", one).strip("-").lower() if one else "") or "characters"
     t = last_change() or time.time()
@@ -11669,8 +11848,8 @@ async def _wave_run_task(run: dict):
                     run["done_chars"] += 1
                     _wave_log(run, f"DONE {disp}: {len(shots)} shots{' (saved to Catalog)' if is_quick else f' across {len(by_set)} sets'} in {elapsed}s ({run['done_chars']}/{run['total_chars']})")
                     if opts.get("drive_backup", True) and _proton_on() and run["done_chars"] % 15 == 0:
-                        _spawn(proton_sync(full=True, force=True))
-                        _wave_log(run, "Triggered periodic Google Drive backup")
+                        _spawn(proton_sync(full=False, force=False, bundles=False))
+                        _wave_log(run, "Triggered incremental Google Drive backup")
 
                 if stage_batch and opts.get("auto_push") and not is_quick:
                     # Push to UrGF in background so GPUs immediately advance to the next rolling chunk with zero upload stall
@@ -12430,8 +12609,8 @@ async def _wave_run_task(run: dict):
                 run["stage_detail"] = f"Complete · {run['done_shots']}/{run['total_shots']} shots"
                 _wave_log(run, f"Wave complete: {run['done_chars']}/{run['total_chars']} done, {run['failed_chars']} failed, {run['pushed_chars']} pushed")
                 if opts.get("drive_backup", True) and _proton_on() and run["done_chars"] > 0:
-                    _spawn(proton_sync(full=True, force=True))
-                    _wave_log(run, "Triggered final Google Drive backup")
+                    _spawn(proton_sync(full=False, force=False, bundles=False))
+                    _wave_log(run, "Triggered incremental Google Drive backup")
                 if run.get("wave_id") != "qa_fix_queue":
                     _qa_maybe_auto_drain_after_wave(run)
     except asyncio.CancelledError:
