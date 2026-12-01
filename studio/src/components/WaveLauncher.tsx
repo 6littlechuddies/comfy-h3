@@ -549,11 +549,17 @@ export function WaveLauncherDrawer() {
                     )}>
                       {p.badge}
                     </span>
-                    <span className="truncate font-medium text-ink">{p.name.replace(/^(?:Anime\s+)?Wave [ABC]\s*·\s*/i, "")}</span>
+                    <span className="truncate font-medium text-ink">{p.name.replace(/^(?:Anime\s+)?Wave [ABCD]\s*·\s*/i, "")}</span>
                   </div>
                   <span className="text-[11px] leading-snug text-dim">
                     {nSets} set{nSets === 1 ? "" : "s"} · {nShots} shots/char
-                    {p.id === "wave_c" ? " · fixed human men" : p.id.startsWith("anime_") ? " · Anima 2B / 1.5× AnimeSharp" : ""}
+                    {p.id === "wave_c"
+                      ? " · fixed human men"
+                      : p.id === "wave_d"
+                        ? " · civitai.red Feet/Heels/Stockings/Footjob"
+                        : p.id.startsWith("anime_")
+                          ? " · Anima 2B / 1.5× AnimeSharp"
+                          : ""}
                   </span>
                 </button>
                 {!p.builtin && (
@@ -984,6 +990,10 @@ export function WaveLauncherDrawer() {
               ["Cowgirl", env.models.cowgirl],
               ["Cum", env.models.cum],
               ["Snofs", env.models.snofs],
+              ["Soles", !!env.models.feet_soles],
+              ["Heels", !!env.models.feet_heels],
+              ["Stockings", !!env.models.feet_stockings],
+              ["Footjob", !!env.models.feet_footjob],
               ["Hoseki", !!env.models.hoseki],
               ["JANIMA", !!env.models.janima],
               ["Anima", !!env.models.anima_base],

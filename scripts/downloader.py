@@ -321,6 +321,16 @@ def parse() -> list[dict]:
             "emotions_v1.safetensors", "thelook-krea2turbo.safetensors", "pawgk2.2.safetensors",
             "cowgirl_position_krea2.safetensors", "nsfw_helper_slider_loraholic.safetensors",
             "realisticsnapshotkrea2v2.safetensors", "hotshotkreaselfie_v1.safetensors", "realistic_nudes_krea2_v2.safetensors",
+            # Wave D · Feet, Heels & Stockings LoRAs (models.txt + original CivitAI library filenames)
+            "krea2_soles_v2_pro.safetensors", "soles pov.safetensors",
+            "krea2_feet_zitfet.safetensors", "feet.safetensors",
+            "krea2_high_heels.safetensors", "high heels.safetensors",
+            "krea2_shoes_pantyhose_v2.safetensors", "cleavage-stockingsv20.safetensors",
+            "krea2_footjob_pov_frontview.safetensors", "k_footjob.safetensors",
+            "midis_footworship_v1_anima.safetensors", "midis_footworship_v1[anima].safetensors",
+            "anima_footrepair_v2.safetensors", "thonghighheelsanima.safetensors",
+            "pantyhose_foot_anima_v1.0.safetensors", "pantyhose foot_anima_v1.0.safetensors",
+            "footjob_male_pov_anima.safetensors", "footjob_male_pov_anima_anima_3273188_epoch_9.safetensors",
         }
         lib["files"].sort(key=lambda fl: (0 if fl["name"].lower() in _WAVE_FIRST_MODELS else 1, fl["name"].lower()))
         groups.insert(groups.index(first) + 1 if first in groups else 0, lib)
@@ -560,7 +570,7 @@ SMALL_GPU = os.environ.get("H3_IMAGES_ONLY") == "1" or (os.environ.get("H3_IMAGE
 SMALL_SKIP = {"video", "writer_xl", "autoprompter", "eros"}
 # Waiting until asked for (status menu → Now, or the tab that needs it): Eros Max (Animate → Video model), LoRA training
 # (Characters → Train) and the AutoPrompter extras (old node-editor workflow only) — they ate the disk the 27B writer needs
-DEFAULT_LATER = {x.strip() for x in os.environ.get("H3_DEFAULT_LATER", "eros,autoprompter,trainer,extend,ph3,hmotion").split(",") if x.strip()}
+DEFAULT_LATER = {x.strip() for x in os.environ.get("H3_DEFAULT_LATER", "eros,autoprompter,trainer,extend,ph3,hmotion,waved").split(",") if x.strip()}
 # Retired: never downloaded, and taken off the disk when found (Edit V1 — V2 replaces it; the Qwen edit helper, both builds;
 # the IP-Adapter anime sheets; the node editor's AutoPrompter LLM — DeepSeek writes). "Download now" still fetches one.
 RETIRED = {x.strip() for x in os.environ.get("H3_RETIRED", "kedit,qwen,qwen_full,animeref,autoprompter").split(",") if x.strip()}
