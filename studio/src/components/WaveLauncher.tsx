@@ -549,11 +549,21 @@ export function WaveLauncherDrawer() {
                     )}>
                       {p.badge}
                     </span>
-                    <span className="truncate font-medium text-ink">{p.name.replace(/^(?:Anime\s+)?Wave [ABC]\s*·\s*/i, "")}</span>
+                    <span className="truncate font-medium text-ink">{p.name.replace(/^(?:Anime\s+)?Wave [A-F]\s*·\s*/i, "")}</span>
                   </div>
                   <span className="text-[11px] leading-snug text-dim">
                     {nSets} set{nSets === 1 ? "" : "s"} · {nShots} shots/char
-                    {p.id === "wave_c" ? " · fixed human men" : p.id.startsWith("anime_") ? " · Anima 2B / 1.5× AnimeSharp" : ""}
+                    {p.id === "wave_c"
+                      ? " · fixed human men"
+                      : p.id === "wave_d"
+                        ? " · Tier 1 revenue niches"
+                        : p.id === "wave_e"
+                          ? " · Tier 2 kink · consensual"
+                          : p.id === "wave_f"
+                            ? " · Tier 2 uniforms · pegging · oral"
+                            : p.id.startsWith("anime_")
+                              ? " · Anima 2B / 1.5× AnimeSharp"
+                              : ""}
                   </span>
                 </button>
                 {!p.builtin && (
