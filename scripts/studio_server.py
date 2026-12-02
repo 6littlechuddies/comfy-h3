@@ -9426,8 +9426,271 @@ def _wave_sanitize_lore(text: str) -> str:
     return out
 
 
+_GENERIC_SKIN_FILLERS = frozenset({
+    "fair skin", "pale skin", "light skin", "fair-skinned", "light-skinned",
+    "pale", "pale, fair skin", "fair", "light", "white skin",
+})
+
 _WAVE_COSPLAY_MOTIFS: dict[str, dict[str, str]] = {
-    # 9-character Cosplay Leitmotif & Ethnicity Benchmark + key iconic roster entries
+    # All 50 live UrGF Cosplays (visually audited against live portraits) + 9 benchmark/draft entries
+    "ahry": {
+        "ethnicity": "Korean",
+        "keep_always": "long flowing black hair, tall pointed black fox ears on top of her head, golden yellow eyes, and thin gold choker",
+        "costume_kink": "her red-and-white gold-trimmed kimono dress parted wide open off her shoulders and hiked high around her waist exposing her bare natural breasts and wet pussy with her tall black fox ears and white thigh-high stockings still on",
+    },
+    "amelie": {
+        "ethnicity": "British Caucasian",
+        "keep_always": "long straight blonde hair with bangs, black hair clips, bright blue eyes, and clean bare smooth upper lip",
+        "costume_kink": "her tan trench coat and white collared shirt unbuttoned wide open over her bare natural breasts and brown plaid pleated skirt hiked high around her waist with brown knee-high socks still on",
+    },
+    "arle": {
+        "ethnicity": "pale European",
+        "keep_always": "short layered white bob hair with dark streaks and side bangs, black eyepatch with red cross over her right eye, and piercing red left eye",
+        "costume_kink": "her black-and-grey gold-trimmed gothic coat and white ruffled shirt unbuttoned wide open over her bare natural breasts with black leather pants unzipped and pulled down below her hips, black eyepatch with red cross intact",
+    },
+    "asune": {
+        "ethnicity": "Japanese",
+        "keep_always": "long light-brown hair with side braid and white hair clip, warm brown eyes, and delicate Japanese facial features",
+        "costume_kink": "her white-and-red knight armor dress unfastened open at the chest exposing her bare natural breasts and red skirt panels hiked high around her waist with white thigh-high stockings still on",
+        "recast_ethnicity": "stunning 24-year-old Japanese woman with delicate authentic Japanese facial features, warm almond brown eyes, smooth natural warm ivory Asian skin",
+    },
+    "bernie": {
+        "ethnicity": "fair-skinned Caucasian",
+        "keep_always": "long orange-red twin braids with bangs, bright amber-orange eyes, and warm orange eye makeup",
+        "costume_kink": "her black-and-white flame cropped jacket unzipped wide open with her black leather flame bralette pulled down below her bare natural breasts and flame-patterned shorts unbuttoned and pushed down with black orange-trimmed thigh-high boots still on",
+    },
+    "brigid": {
+        "ethnicity": "Swedish Caucasian",
+        "keep_always": "long auburn-brown high ponytail with side braid and bangs, heavy natural freckles across her nose and cheeks, and warm brown eyes",
+        "costume_kink": "her bronze chest armor unbuckled and navy-and-red bodysuit unzipped down past her waist exposing her bare natural breasts and hips with heavy freckles and auburn ponytail intact",
+    },
+    "bubbles": {
+        "ethnicity": "fair-skinned Caucasian",
+        "keep_always": "long wavy bubblegum-pink hair, dark eyes, and small gold princess crown with pink jewel resting on top of her head",
+        "costume_kink": "her pink princess satin gown bodice pulled down below her bare natural breasts and full pink skirt hiked high around her waist with her gold pink-jeweled crown still on",
+    },
+    "camila": {
+        "ethnicity": "East Asian",
+        "keep_always": "long silver-white hair styled in a messy high bun with loose front strands, golden-amber eyes, and dark burgundy lipstick",
+        "costume_kink": "her dark navy gold-trimmed leather bodysuit unzipped wide open from collarbone past her waist exposing her bare natural breasts and hips cleanly with her silver high bun intact",
+    },
+    "cantara": {
+        "ethnicity": "pale European",
+        "keep_always": "long wavy lavender hair, purple eyes, and ornate black lace choker with purple gem",
+        "costume_kink": "her black-and-gold corset unlaced open over her bare natural breasts and sheer purple skirt hiked high around her waist with her black lace witch hat and purple-gem choker still on",
+    },
+    "coca": {
+        "ethnicity": "fair-skinned brunette",
+        "keep_always": "long wavy dark brown hair, black aviator sunglasses pushed up resting on top of her head (eyes uncovered for clear brown eye contact), and bold red lipstick",
+        "costume_kink": "her brown fur-trimmed coat open with black turtleneck lifted above her bare natural breasts and brown pleated skirt hiked high around her waist, brown beret and pushed-up black aviator sunglasses intact",
+    },
+    "dell": {
+        "ethnicity": "fair-skinned Caucasian",
+        "keep_always": "short white bob hair with bangs, brown aviator goggles pushed up resting on top of her head (eyes uncovered for clear brown eye contact), and warm brown eyes",
+        "costume_kink": "her brown shearling aviator jacket open and cream zip-up top unzipped wide exposing her bare natural breasts with cream frayed shorts unbuttoned and pulled down, pushed-up aviator goggles and red neckerchief still on",
+    },
+    "felicity": {
+        "ethnicity": "fair-skinned Caucasian",
+        "keep_always": "long wavy platinum blonde hair, sleek black domino mask around her bright blue eyes, and bold black eye makeup",
+        "costume_kink": "her shiny black leather catsuit with white fur collar unzipped wide down past her waist exposing her bare natural breasts and glistening wet pussy while keeping her sleek black domino mask and white fur trim intact",
+    },
+    "fiona": {
+        "ethnicity": "Caucasian",
+        "keep_always": "blonde chin-length bob with side-swept bangs, bright blue eyes, and tall white bunny-ear hat resting cleanly on her head",
+        "costume_kink": "her light blue bunny-logo tee and navy vest pulled up above her bare natural breasts and light blue pleated mini-skirt hiked high around her waist with her tall white bunny-ear hat still on",
+    },
+    "gwena": {
+        "ethnicity": "fair-skinned Caucasian",
+        "keep_always": "bright orange-red chin-length bob with side-swept bangs, blue hair clip, bright green eyes, and silver chain necklace with yellow hourglass pendant",
+        "costume_kink": "her white-and-blue raglan baseball tee pulled up above her bare natural breasts and dark blue jeans unbuttoned and pushed down below her hips with her blue hair clip and hourglass necklace still on",
+    },
+    "gwennie": {
+        "ethnicity": "Caucasian",
+        "keep_always": "blonde wavy shoulder-length bob hair, bright blue eyes, dark eye makeup, and thin black neck choker",
+        "costume_kink": "her white hooded Spider-Gwen suit with black spider emblem and pink-blue web sleeves unzipped and peeled down off her shoulders exposing her bare natural breasts with black fishnet tights pulled aside and black choker still on",
+    },
+    "harley": {
+        "ethnicity": "Caucasian",
+        "keep_always": "blonde pigtails with pink and blue dyed tips, bright blue eyes with smudged red and blue eye makeup, tiny black heart tattoo on her cheek, and red lipstick",
+        "costume_kink": "her red-and-blue crop top pulled up above her bare natural breasts and pleated mini-skirt hiked high around her waist with black fishnet stockings, cheek heart tattoo, and pink-and-blue pigtails intact",
+    },
+    "huta": {
+        "ethnicity": "Chinese East Asian",
+        "keep_always": "long dark brown twin-tails with bangs, warm amber eyes with subtle red eye makeup, and red plum-blossom hair ornaments",
+        "costume_kink": "her brown gold-trimmed patterned coat unbuttoned open over her bare natural breasts and black shorts unbuttoned and pushed down with black thigh-high stockings and brown red-flowered hat still on",
+    },
+    "kafra": {
+        "ethnicity": "East Asian",
+        "keep_always": "long wavy magenta-wine hair with bangs, purple eyes, and sleek black neck choker",
+        "costume_kink": "her white black-trimmed long coat open and white shirt unbuttoned below her bare natural breasts with her red tie loosely draped, black shorts pushed down, and black magenta-trimmed thigh-high stockings still on",
+    },
+    "kaisa": {
+        "ethnicity": "Mediterranean",
+        "keep_always": "long dark midnight-blue hair with side-swept bangs and intense purple eyes",
+        "costume_kink": "her dark purple-and-black glowing Void bodysuit unzipped wide down past her waist exposing her bare natural breasts and hips with magenta accents intact",
+    },
+    "kasene": {
+        "ethnicity": "Japanese",
+        "keep_always": "long black hair with bright pink highlights styled in curly high twin-drills, red-pink eyes, sleek black-and-red headset resting on her head, and silver cross pendant",
+        "costume_kink": "her dark grey red-trimmed high-collar top pulled up above her bare natural breasts and red-and-black checkered pleated mini-skirt hiked high around her waist with black thigh-high stockings and headset still on",
+    },
+    "larissa": {
+        "ethnicity": "British Caucasian",
+        "keep_always": "long dark brown wavy ponytail with side-swept bangs, warm brown eyes, and delicate gold cross necklace",
+        "costume_kink": "her navy sleeveless tank top pulled up above her bare natural breasts and olive short shorts unbuttoned and pulled down with her brown leather thigh holster and gold cross necklace still on",
+    },
+    "lucan": {
+        "ethnicity": "pale European",
+        "keep_always": "long straight jet-black hair with front white streak, dark eyes with heavy eyeliner, black cross mark tattoo on center of her forehead, and silver cross earring",
+        "costume_kink": "her grey fur-trimmed black long coat open and white high-collar shirt unbuttoned wide over her bare natural breasts with black trousers unzipped low, forehead cross tattoo intact",
+    },
+    "lumi": {
+        "ethnicity": "fair-skinned Caucasian",
+        "keep_always": "shoulder-length wavy blonde hair with side braids, golden-amber eyes, and white flower hair accessory with blue ribbons tucked on the side of her head",
+        "costume_kink": "her white-and-gold blue-accented corset dress unlaced open over her bare natural breasts and skirt hiked high around her waist with white gold-trimmed thigh-high boots and white hair flower still on",
+    },
+    "lupe": {
+        "ethnicity": "Japanese",
+        "keep_always": "long silver-white hair with crimson streaks, tall pointed wolf ears on top of her head, bright red eyes, and black neck choker",
+        "costume_kink": "her red-and-black fur-collared jacket open and corset top unlaced over her bare natural breasts with black shorts pushed down, tall pointed wolf ears and black red-strapped thigh-high boots still on",
+    },
+    "makina": {
+        "ethnicity": "Japanese",
+        "keep_always": "long vibrant crimson-red braided cosplay hair, golden-amber eyes with subtle red eyeliner, and calm authentic Japanese facial features",
+        "costume_kink": "her black leather trench coat and blazer open with her white button-up shirt unbuttoned wide over her bare natural breasts, loosened black necktie draped between her breasts, and black trousers unzipped low",
+    },
+    "marianne": {
+        "ethnicity": "Caucasian",
+        "keep_always": "long wavy vibrant red hair with bangs, bright green eyes, and black choker with blue gem pendant",
+        "costume_kink": "her white ribbed tube top pulled down below her bare natural breasts and distressed denim shorts unbuttoned and pushed down below her hips with her blue-gem black choker still on",
+    },
+    "mavi": {
+        "ethnicity": "sun-kissed golden-tan",
+        "keep_always": "long wavy blazing orange-red flame hair, glowing amber eyes, and warm sun-kissed golden skin",
+        "costume_kink": "her dark blue-and-red flame-patterned high-collar top unzipped wide open over her bare natural breasts with her gold sun-buckle belt loosened and dark blue flame thigh-high boots still on",
+    },
+    "mika": {
+        "ethnicity": "Japanese",
+        "keep_always": "blonde high ponytail with bangs, red star hair clip, bright blue eyes, and lively athletic Japanese facial features",
+        "costume_kink": "her glossy blue metallic wrestler leotard straps pulled down off her shoulders below her bare natural breasts with crotch pulled aside and red star hair clip intact",
+        "recast_ethnicity": "stunning 22-year-old Japanese woman with lively authentic Japanese facial features, bright expressive eyes, smooth natural warm ivory Asian skin",
+    },
+    "mirka": {
+        "ethnicity": "dark-skinned Black athletic",
+        "keep_always": "tall white rabbit ears on top of her head, long straight white hair, bright red eyes, and rich deep dark-brown athletic skin",
+        "costume_kink": "her white-and-navy hero leotard straps pulled down off her shoulders below her bare natural breasts while her tall white rabbit ears, purple thigh-high boots, and rich dark-brown athletic skin stay intact",
+    },
+    "namiko": {
+        "ethnicity": "fair-skinned Caucasian",
+        "keep_always": "bright orange shoulder-length wavy hair, warm brown eyes, blue pinwheel tattoo on her left outer shoulder, and small gold hoop earrings",
+        "costume_kink": "her blue-and-white striped crop top pulled up above her bare natural breasts and dark denim shorts unbuttoned and pushed down below her hips with her blue pinwheel shoulder tattoo clearly visible",
+    },
+    "natasha": {
+        "ethnicity": "Russian Caucasian",
+        "keep_always": "vibrant red tousled shoulder-length wavy hair and light green almond eyes",
+        "costume_kink": "her black tactical catsuit with red-and-silver accents unzipped wide down past her waist exposing her bare natural breasts and hips cleanly",
+    },
+    "nicolette": {
+        "ethnicity": "East Asian",
+        "keep_always": "long wavy jet-black hair with subtle blue sheen and bangs, dark expressive eyes, and serene East Asian facial features",
+        "costume_kink": "her purple gold-patterned crop top pulled up above her bare natural breasts and ruffled lavender skirt with orange sash hiked high around her waist",
+    },
+    "nox": {
+        "ethnicity": "Japanese",
+        "keep_always": "long dark purple hair with bangs, red-rimmed glasses resting cleanly on her face, bright blue eyes, and authentic Japanese facial features",
+        "costume_kink": "her white hero leotard straps pulled down below her bare natural breasts with her black red-gem high collar, dark blue thigh-high boots, and red-rimmed glasses still on",
+    },
+    "oleane": {
+        "ethnicity": "East Asian",
+        "keep_always": "long wavy ash-blonde hair with bangs, light blue eyes, sleek black neck choker, and bold red lipstick",
+        "costume_kink": "her white long coat open and red leather bustier unlaced down below her bare natural breasts with black trousers unzipped low and black choker still on",
+    },
+    "ori": {
+        "ethnicity": "Japanese",
+        "keep_always": "long bright orange wavy hair, blue six-petal flower hairpin on her right temple, orange-tinted sunglasses pushed up resting on top of her head (eyes uncovered for clear eye contact), and delicate Japanese facial features",
+        "costume_kink": "her cream laced crop top pulled open over her bare natural breasts and white draped skirt pushed down around her hips with her blue flower hairpin and pushed-up orange sunglasses intact",
+        "recast_ethnicity": "stunning 24-year-old Japanese woman with warm delicate authentic Japanese facial features, expressive warm brown eyes uncovered with orange sunglasses pushed up resting on top of her head, smooth natural warm Asian skin",
+    },
+    "pau": {
+        "ethnicity": "Japanese",
+        "keep_always": "long pale blonde hair with bangs, curved bright red devil horns on top of her head, and sharp red eyes",
+        "costume_kink": "her navy star-patch jacket open and white collared shirt unbuttoned wide over her bare natural breasts with loosened black tie, black pleated skirt hiked high, black tights pulled aside, and red devil horns intact",
+    },
+    "peachie": {
+        "ethnicity": "Caucasian",
+        "keep_always": "long wavy golden blonde hair with bangs, bright blue eyes, gold princess crown with red and blue jewels resting on top of her head, and blue spherical earrings",
+        "costume_kink": "her pink satin princess gown bodice pulled down below her bare natural breasts and full satin skirt hiked high around her waist with her jeweled gold crown and blue earrings still on",
+    },
+    "pola": {
+        "ethnicity": "fair-skinned Caucasian",
+        "keep_always": "long wavy emerald-green hair with purple streaks and bright emerald-green eyes",
+        "costume_kink": "her green-and-purple textured bodysuit with gold shoulder armor unzipped wide down past her waist exposing her bare natural breasts and hips with her gold cape draped back",
+    },
+    "pura": {
+        "ethnicity": "Japanese",
+        "keep_always": "short flipped white bob hair, bold red-rimmed glasses, bright red eyes, green-and-gold Sheikah hair ornament on top of her head, and green drop earrings",
+        "costume_kink": "her white halter top pulled up above her bare natural breasts and black red-and-gold skirt with corset belt hiked high around her waist with red glasses and green-and-gold headpiece still on",
+    },
+    "rangi": {
+        "ethnicity": "Japanese",
+        "keep_always": "long wavy golden blonde hair, bright blue eyes, tiny signature beauty mark under her right eye, and curvy authentic Japanese facial features",
+        "costume_kink": "her black-and-white Shinigami kimono and cream obi sash parted wide open off her shoulders exposing her bare natural breasts and hips with her signature beauty mark intact",
+        "recast_ethnicity": "stunning 23-year-old Japanese woman with curvy alluring authentic Japanese facial features, expressive almond blue eyes, tiny beauty mark under her right eye, smooth warm ivory Asian skin",
+    },
+    "robyn": {
+        "ethnicity": "East Asian",
+        "keep_always": "shoulder-length layered silver-white hair with side bangs, large warm brown eyes, and delicate East Asian facial features",
+        "costume_kink": "her dark purple gold-trimmed tactician coat open and white geometric high-collar shirt unbuttoned wide over her bare natural breasts with dark stockings still on",
+    },
+    "rova": {
+        "ethnicity": "Chinese East Asian",
+        "keep_always": "shoulder-length layered jet-black hair with white streaks, golden-amber eyes, and authentic Chinese East Asian facial features",
+        "costume_kink": "her white-and-black gold-trimmed jacket unzipped open over her bare natural breasts and black shorts unbuttoned and pushed down with black thigh-high boots still on",
+    },
+    "ruki": {
+        "ethnicity": "Japanese",
+        "keep_always": "chin-length layered jet-black bob hair, dark purple eyes, and delicate pale Japanese facial features",
+        "costume_kink": "her black Shinigami kimono and white obi sash untied and parted wide open off her shoulders exposing her bare natural breasts and thighs cleanly",
+    },
+    "sabra": {
+        "ethnicity": "British Caucasian",
+        "keep_always": "golden blonde braided royal updo hair with loose front strands and emerald-green eyes",
+        "costume_kink": "her silver chestplate unbuckled and blue gold-trimmed royal dress unlaced open over her bare natural breasts with skirt hiked high around her waist",
+    },
+    "somra": {
+        "ethnicity": "Mexican Latina",
+        "keep_always": "long black-and-purple side-shaved undercut hair, purple eyes with purple eyeshadow, black skull choker, and warm sun-kissed olive-tan Mexican Latina complexion",
+        "costume_kink": "her purple-and-black leather jacket open and black skull-emblem bodysuit unzipped wide down past her waist exposing her bare natural breasts and hips with her black purple-soled thigh-high boots and skull choker still on",
+        "recast_ethnicity": "stunning 28-year-old Mexican Latina woman with sharp sultry Latina facial features, warm sun-kissed olive-tan Latina skin, expressive purple-lined dark eyes, keeping her black-and-purple side-shaved undercut hair and skull choker intact",
+    },
+    "sylke": {
+        "ethnicity": "Japanese",
+        "keep_always": "long dark purple hair with bangs, purple eyes, and sharp authentic Japanese facial features",
+        "costume_kink": "her glossy dark blue ninja bodysuit straps pulled down below her bare natural breasts and high-cut hips pulled aside with her magenta waist sash and black thigh-high boots still on",
+    },
+    "tiva": {
+        "ethnicity": "Japanese",
+        "keep_always": "long layered dark brown hair with bangs, delicate Japanese facial features, thin black choker with silver whale-tail pendant, and reddish-brown eyes",
+        "costume_kink": "her white cropped tank pulled up above her bare natural breasts and black shorts unbuttoned with her brown leather harness straps, red arm guards, black thigh-high stockings, and silver whale-tail choker still on",
+        "recast_ethnicity": "stunning 23-year-old Japanese woman with delicate authentic Japanese facial features, expressive dark reddish-brown almond eyes, smooth natural warm Asian skin",
+    },
+    "tohsake": {
+        "ethnicity": "Japanese",
+        "keep_always": "long straight dark brown hair with bangs tied with twin black hair ribbons, purple eyes, and authentic Japanese facial features",
+        "costume_kink": "her red high-collar cross jacket unbuttoned open over her bare natural breasts and white pleated skirt hiked high around her waist with black thigh-high stockings and twin black hair ribbons still on",
+    },
+    "tsuna": {
+        "ethnicity": "Japanese",
+        "keep_always": "long golden blonde hair in twin low ponytails, warm brown eyes, signature blue diamond mark on center of her forehead, and purple diamond pendant necklace",
+        "costume_kink": "her green kimono jacket open and white low-cut wrap top untied wide open over her full bare natural breasts with her navy sash loosened, forehead blue diamond mark and purple pendant intact",
+        "recast_ethnicity": "stunning 30-year-old voluptuous Japanese woman with mature alluring authentic Japanese facial features, expressive warm brown eyes, signature blue diamond mark on center of her forehead, smooth warm Asian skin",
+    },
+    "vera": {
+        "ethnicity": "pale Eurasian",
+        "keep_always": "chin-length dark purple-black bob hair with side-swept bangs, bright green eyes, and sleek black neck choker",
+        "costume_kink": "her white collared button-up shirt unbuttoned wide over her bare natural breasts with her black ribbon tie loosened, black skirt hiked high around her waist, and black choker still on",
+    },
+    # Non-live Studio benchmark / draft entries preserved for backwards compatibility
     "albado": {
         "ethnicity": "",
         "keep_always": "curved white-and-black succubus horns on her head, both black feathered waist wings spread slightly outward past her hips, golden yellow eyes, and thin black-gold neck choker",
@@ -9442,21 +9705,6 @@ _WAVE_COSPLAY_MOTIFS: dict[str, dict[str, str]] = {
         "ethnicity": "",
         "keep_always": "long magenta hair with bangs, yellow eyes, black curved horns, pointed ears, and black neck choker",
         "costume_kink": "her black-and-purple spiked bodysuit unzipped wide open from collarbone past her waist exposing both bare natural breasts cleanly, black curved horns, pointed ears, and choker still on",
-    },
-    "lupe": {
-        "ethnicity": "Japanese",
-        "keep_always": "long silver-white hair with red streaks, tall pointed wolf ears, and bright red eyes",
-        "costume_kink": "her red-trimmed cosplay wrap loosened off her shoulders and hiked up around her waist with her tall pointed wolf ears intact",
-    },
-    "mirka": {
-        "ethnicity": "dark-skinned Black athletic",
-        "keep_always": "tall white rabbit ears on top of her head, long straight white hair, bright red eyes, and rich deep dark-brown athletic skin",
-        "costume_kink": "her white-and-navy hero leotard straps pulled down off her shoulders below her bare natural breasts while her tall white rabbit ears and leotard lower suit stay intact",
-    },
-    "cantara": {
-        "ethnicity": "",
-        "keep_always": "long wavy lavender hair, purple eyes, and black lace choker with purple gem",
-        "costume_kink": "her black-and-gold corset unlaced open over bare breasts and black lace witch hat resting on her lavender hair",
     },
     "alcine": {
         "ethnicity": "",
@@ -9474,31 +9722,10 @@ _WAVE_COSPLAY_MOTIFS: dict[str, dict[str, str]] = {
         "costume_kink": "her red ribbed knit turtleneck dress hiked high around her waist with her black leather shoulder harness straps, black choker, and thigh-high stockings still on",
         "recast_ethnicity": "stunning 23-year-old Chinese-American East Asian woman with refined East Asian facial bone structure, soft almond dark brown eyes, smooth warm ivory Asian skin",
     },
-    "tiva": {
-        "ethnicity": "Japanese",
-        "keep_always": "long layered dark brown hair with bangs, delicate Japanese facial features, thin black choker with silver charm, and reddish-brown eyes",
-        "costume_kink": "her white cropped tank pulled up above her bare breasts and dark pleated mini-skirt hiked up with her suspender straps and black thigh-high stockings still on",
-        "recast_ethnicity": "stunning 23-year-old Japanese woman with delicate authentic Japanese facial features, expressive dark reddish-brown almond eyes, smooth natural warm Asian skin",
-    },
-    "ori": {
-        "ethnicity": "Japanese",
-        "keep_always": "long bright orange wavy hair, blue six-petal flower hairpin on her right temple, and orange sunglasses pushed up resting on top of her head",
-        "costume_kink": "her cream laced crop top pulled open and white draped skirt pushed down around her hips, blue flower hairpin and pushed-up sunglasses intact",
-    },
     "frier": {
         "ethnicity": "",
         "keep_always": "long silver twin-tails tied with white ribbons, pointed elf ears, green eyes, and red drop earrings",
         "costume_kink": "her white gold-trimmed mage cape and striped top pulled up above her bare chest with white thigh-high stockings and pointed elf ears intact",
-    },
-    "ahry": {
-        "ethnicity": "Korean",
-        "keep_always": "long flowing black hair, tall pointed black fox ears, golden yellow eyes, and thin gold-red choker",
-        "costume_kink": "her red-and-white gold-trimmed kimono dress parted open off her shoulders and hips with her black fox ears intact",
-    },
-    "tohsake": {
-        "ethnicity": "Japanese",
-        "keep_always": "long dark brown straight hair with bangs tied with twin black hair ribbons and purple eyes",
-        "costume_kink": "her red high-collar jacket unbuttoned open over bare breasts and black thigh-high stockings still on with twin black hair ribbons intact",
     },
     "saoirse": {
         "ethnicity": "",
@@ -9510,11 +9737,6 @@ _WAVE_COSPLAY_MOTIFS: dict[str, dict[str, str]] = {
         "keep_always": "long straight black hair with bangs, black choker with silver cross necklace, nose ring, and dark lipstick",
         "costume_kink": "her black lace corset top pulled down below her bare breasts with her silver cross choker and dark thigh-high fishnets still on",
     },
-    "somra": {
-        "ethnicity": "Latina",
-        "keep_always": "long black-and-purple side-shaved undercut hair, purple eyes, and warm Latina complexion",
-        "costume_kink": "her purple-and-black leather jacket open over her unzipped black bodysuit",
-    },
 }
 
 
@@ -9523,8 +9745,14 @@ def _wave_extract_motifs(c: dict, nm: str) -> dict[str, str]:
     s = c.get("site") or {}
     reg = _WAVE_COSPLAY_MOTIFS.get(nm, {})
     custom = c.get("motifs") if isinstance(c.get("motifs"), dict) else {}
-    explicit_eth = str(c.get("ethnicity") or s.get("ethnicity") or "").strip()
-    ethnicity = explicit_eth or str(custom.get("ethnicity") or reg.get("ethnicity") or "").strip()
+    raw_eth = str(c.get("ethnicity") or s.get("ethnicity") or "").strip()
+    non_generic_eth = "" if raw_eth.lower() in _GENERIC_SKIN_FILLERS else raw_eth
+    # Priority: per-char motifs.ethnicity > curated _WAVE_COSPLAY_MOTIFS ethnicity > non-generic state ethnicity
+    ethnicity = (
+        str(custom.get("ethnicity") or "").strip()
+        or str(reg.get("ethnicity") or "").strip()
+        or non_generic_eth
+    )
     keep = str(custom.get("keep_always") or reg.get("keep_always") or "").strip()
     costume_kink = str(custom.get("costume_kink") or reg.get("costume_kink") or "").strip()
     recast_eth = str(custom.get("recast_ethnicity") or reg.get("recast_ethnicity") or "").strip()
@@ -10222,6 +10450,7 @@ def _wave_fill_tokens(
             "attitude": dna.get("anime_attitude") or dna["attitude"],
             "ethnicity": dna.get("ethnicity") or "",
             "motifs": dna.get("anime_keep") or dna.get("keep_always") or "",
+            "motifs_or_headband": dna.get("anime_keep") or dna.get("keep_always") or "cute black bunny ears headband",
             "costume_kink": dna.get("anime_costume_kink") or dna.get("costume_kink") or "",
             "anime_dna": dna.get("anime_dna") or "",
             "outfit_full": dna.get("outfit_full") or "",
@@ -10242,6 +10471,7 @@ def _wave_fill_tokens(
             "attitude": dna["attitude"],
             "ethnicity": dna.get("ethnicity") or "",
             "motifs": dna.get("keep_always") or "",
+            "motifs_or_headband": dna.get("keep_always") or "cute black bunny ears headband",
             "costume_kink": dna.get("costume_kink") or "",
             "anime_dna": dna.get("anime_dna") or "",
             "outfit_full": dna.get("outfit_full") or "",
@@ -10615,11 +10845,15 @@ def _wave_birefnet_graph(base_inp: str, slug: str) -> dict:
 def _wave_neutral_cutout_graph(orig_cut_inp: str, slug: str, dna: dict, env: dict, use_compile: bool = False) -> dict:
     krea_unet = _wave_resolve_asset(_WAVE_KREA_UNET, env["unets"]) or _WAVE_KREA_UNET
     id_v2 = _wave_resolve_asset(_WAVE_ID_V2, env["loras"]) or _WAVE_ID_V2
+    eth = str(dna.get("ethnicity") or "").strip()
+    eth_woman = f"this exact {eth} adult woman" if eth else "this exact adult woman"
+    keep_always = str(dna.get("keep_always") or "").strip()
+    motif_clause = f", explicitly preserving {keep_always}" if keep_always else ""
     neut_prompt = (
-        f"Straight-on neutral standing reference portrait from full head to mid-thigh of this exact adult woman facing forward "
+        f"Straight-on neutral standing reference portrait from full head to mid-thigh of {eth_woman} facing forward "
         f"on flat #808080 solid neutral grey background, relaxed natural posture with BOTH arms hanging comfortably straight down at her sides "
         f"and empty relaxed bare open hands resting down beside her hips, calm slight smile, sculpted as a {dna['body_desc_front']}, "
-        f"keeping her exact face, eyes, makeup, hairstyle, exact outfit, and exact natural body proportions directly from the reference picture. Clean dry matte skin."
+        f"keeping her exact face, eyes, makeup, hairstyle, exact outfit, and exact natural body proportions directly from the reference picture{motif_clause}. Clean dry matte skin."
     )
     g = {
         "1": {"class_type": "UNETLoader", "inputs": {"unet_name": krea_unet, "weight_dtype": "default"}},
