@@ -8,6 +8,7 @@ import { VideoModel } from "../components/VideoModel";
 import { useJobs, type Job, type Output } from "../lib/jobs";
 import { H3_CACHE_KEY, M, REALISM_KEY, RTX_KEY, SMOOTH_KEY, h3Frames, h3Size, h3SizeFor } from "../lib/models";
 import { H3_BLUEPRINTS, H3_MOTION_CATS, type H3MotionCat } from "../lib/h3Blueprints";
+import { fetchH3Waves, previewH3Wave, type H3VideoShot, type H3VideoWave } from "../lib/h3VideoWaves";
 import { newSeed, seedFor, useSection, useSettings } from "../lib/settings";
 import { trayIdOf, useTray, type Media } from "../lib/tray";
 import type { MentionTarget } from "../components/Mention";
@@ -786,34 +787,146 @@ function H3CacheCheck() {
     sub={there === false ? "ApplyMiniMaxH3FirstBlockCache node isn't installed on this rental" : "Reuses early-block features on 20+ step renders (0.10 / max 2) for faster Hero videos with minimal quality loss"} />;
 }
 
-/** 1-click Deooeo-format H3 motion & soundscape blueprint picker (36 timestamped blueprints across 6 categories) */
-function H3BlueprintPicker({ onPick }: { onPick: (bp: (typeof H3_BLUEPRINTS)[number]) => void }) {
+/** 1-click Deooeo-format H3 motion & soundscape blueprint picker: 36 Quick Blueprints + 10 Action Waves (125 motif-locked shots) */
+function H3BlueprintPicker({ onPick }: { onPick: (bp: { label: string; prompt: string; seconds: number; hint?: string }) => void }) {
+  const [tab, setTab] = useState<"quick" | "waves">("quick");
   const [cat, setCat] = useState<H3MotionCat>("tease");
+  const [waves, setWaves] = useState<H3VideoWave[]>([]);
+  const [waveId, setWaveId] = useState("");
+  const [charId, setCharId] = useState("");
+  const [busyShot, setBusyShot] = useState("");
+  const chars = useCharacters((s) => s.list);
   const items = H3_BLUEPRINTS.filter((b) => b.cat === cat);
+
+  useEffect(() => {
+    if (tab !== "waves" || waves.length) return;
+    fetchH3Waves()
+      .then((res) => {
+        setWaves(res.waves);
+        if (res.waves[0]) setWaveId(res.waves[0].id);
+      })
+      .catch(() => { /* offline / no server */ });
+  }, [tab, waves.length]);
+
+  const activeWave = waves.find((w) => w.id === waveId) ?? waves[0];
+  const pickWaveShot = async (sh: H3VideoShot) => {
+    if (!activeWave) return;
+    setBusyShot(sh.id);
+    try {
+      const pv = await previewH3Wave({
+        wave_id: activeWave.id,
+        shot_id: sh.id,
+        char_id: charId,
+        use_portable: true,
+        motif_lock: true,
+      });
+      onPick({
+        label: `${activeWave.badge} · ${sh.title}${pv.char_dna.name ? ` (${pv.char_dna.name})` : ""}`,
+        prompt: pv.resolved_prompt,
+        seconds: Math.max(3, Math.min(15, sh.durationSec || 10)),
+        hint: pv.char_dna.keep_always ? `Locked motifs: ${pv.char_dna.keep_always}` : undefined,
+      });
+    } catch {
+      onPick({
+        label: `${activeWave.badge} · ${sh.title}`,
+        prompt: sh.portablePrompt || sh.readyPrompt,
+        seconds: Math.max(3, Math.min(15, sh.durationSec || 10)),
+      });
+    } finally {
+      setBusyShot("");
+    }
+  };
+
   return (
     <details className="rounded-lg border border-line bg-raised/35 px-3 py-2 text-[12.5px]">
       <summary className="cursor-pointer select-none font-medium text-ink">
-        H3 Motion Blueprints <span className="ml-1.5 text-[11px] font-normal text-dim">36 Deooeo-format presets</span>
+        H3 Motion Blueprints &amp; Action Waves <span className="ml-1.5 text-[11px] font-normal text-dim">36 quick · 10 waves (125)</span>
       </summary>
       <div className="mt-2.5 flex flex-col gap-2">
-        <div className="flex flex-wrap gap-1">
-          {H3_MOTION_CATS.map((c) => (
-            <button key={c.id} type="button" onClick={() => setCat(c.id)}
-              className={`press tag-btn !h-7 !px-2 !text-[11.5px] ${cat === c.id ? "on" : ""}`}>{c.label}</button>
-          ))}
+        <div className="grid grid-cols-2 gap-1">
+          <button type="button" onClick={() => setTab("quick")} className={`press tag-btn !h-7 !text-[11.5px] ${tab === "quick" ? "on" : ""}`}>
+            Quick Blueprints (36)
+          </button>
+          <button type="button" onClick={() => setTab("waves")} className={`press tag-btn !h-7 !text-[11.5px] ${tab === "waves" ? "on" : ""}`}>
+            10 Action Waves (125)
+          </button>
         </div>
-        <div className="flex flex-col gap-1">
-          {items.map((bp) => (
-            <button key={bp.id} type="button" onClick={() => onPick(bp)} title={bp.hint}
-              className="press flex items-center justify-between gap-2 rounded border border-line bg-black/20 px-2.5 py-1.5 text-left text-[12px] hover:border-accent">
-              <span className="min-w-0 flex-1">
-                <span className="block font-medium text-ink">{bp.label}</span>
-                <span className="block truncate text-[11px] text-dim">{bp.hint}</span>
-              </span>
-              <span className="shrink-0 font-mono text-[11px] text-accent">{bp.seconds}s</span>
-            </button>
-          ))}
-        </div>
+        {tab === "quick" ? (
+          <>
+            <div className="flex flex-wrap gap-1">
+              {H3_MOTION_CATS.map((c) => (
+                <button key={c.id} type="button" onClick={() => setCat(c.id)}
+                  className={`press tag-btn !h-7 !px-2 !text-[11.5px] ${cat === c.id ? "on" : ""}`}>{c.label}</button>
+              ))}
+            </div>
+            <div className="flex flex-col gap-1">
+              {items.map((bp) => (
+                <button key={bp.id} type="button" onClick={() => onPick(bp)} title={bp.hint}
+                  className="press flex items-center justify-between gap-2 rounded border border-line bg-black/20 px-2.5 py-1.5 text-left text-[12px] hover:border-accent">
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-medium text-ink">{bp.label}</span>
+                    <span className="block truncate text-[11px] text-dim">{bp.hint}</span>
+                  </span>
+                  <span className="shrink-0 font-mono text-[11px] text-accent">{bp.seconds}s</span>
+                </button>
+              ))}
+            </div>
+          </>
+        ) : (
+          <div className="flex flex-col gap-2">
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] text-dim">Lock cosplay motifs for character (optional)</span>
+              <select
+                value={charId}
+                onChange={(e) => setCharId(e.target.value)}
+                className="inset h-8 rounded border border-line px-2 text-[12px] text-ink"
+              >
+                <option value="">Generic portable (no character motifs)</option>
+                {chars.map((c) => (
+                  <option key={c.id} value={c.id}>{c.site?.name || c.name}</option>
+                ))}
+              </select>
+            </label>
+            <div className="flex flex-wrap gap-1">
+              {waves.map((w) => (
+                <button
+                  key={w.id}
+                  type="button"
+                  onClick={() => setWaveId(w.id)}
+                  title={`${w.badge} · ${w.name}`}
+                  className={`press tag-btn !h-7 !px-2 !text-[11px] ${activeWave?.id === w.id ? "on" : ""}`}
+                >
+                  {w.badge.replace("Wave ", "")} · {w.name.split(" ")[0]}
+                </button>
+              ))}
+            </div>
+            {activeWave && (
+              <div className="flex max-h-60 flex-col gap-1 overflow-y-auto pr-0.5">
+                {activeWave.shots.filter((s) => s.singleGirlReady).map((sh) => (
+                  <button
+                    key={sh.id}
+                    type="button"
+                    disabled={busyShot === sh.id}
+                    onClick={() => void pickWaveShot(sh)}
+                    className="press flex items-center justify-between gap-2 rounded border border-line bg-black/20 px-2.5 py-1.5 text-left text-[12px] hover:border-accent disabled:opacity-60"
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium text-ink">
+                        {sh.recommended ? "★ " : ""}{sh.title}
+                      </span>
+                      <span className="block truncate text-[10.5px] text-dim">
+                        {sh.isDeooeo ? "Deooeo" : sh.creator}{sh.hasComfyWorkflow ? " · Comfy WF" : ""} · motif-locked
+                      </span>
+                    </span>
+                    <span className="shrink-0 font-mono text-[11px] text-accent">
+                      {busyShot === sh.id ? "…" : `${sh.durationSec}s`}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </details>
   );

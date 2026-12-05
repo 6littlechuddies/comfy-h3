@@ -1,4 +1,5 @@
 import { LiveBatchPanel } from "../components/LiveBatch";
+import { H3VideoWaveDrawer, H3VideoWaveTopBar, H3VideoWaveWorkspace } from "../components/H3VideoWavePanel";
 import { WaveLauncherDrawer, WaveTopBar, WaveWorkspace, useWaveLauncher } from "../components/WaveLauncher";
 import { BUILTIN_WAVES } from "../lib/waves";
 import { useRef, useState } from "react";
@@ -39,6 +40,10 @@ export default function BatchTab() {
   const [compact, setCompactS] = useState(() => { try { return localStorage.getItem("h3.batch.compact") === "1"; } catch { return false; } });
   const setCompact = (v: boolean) => { setCompactS(v); try { localStorage.setItem("h3.batch.compact", v ? "1" : "0"); } catch { /* */ } };
   const video = b.target === "video";
+  // Videos: Queue (manual rows) vs 10 H3 Action Waves (Deooeo + MiniMax H3 with Cosplay Motif & RefMod Lock)
+  const [vway, setVway] = useState<"queue" | "h3waves">(() => { try { return (localStorage.getItem("h3.batch.vway") as "queue" | "h3waves") || "queue"; } catch { return "queue"; } });
+  const pickVway = (v: "queue" | "h3waves") => { setVway(v); try { localStorage.setItem("h3.batch.vway", v); } catch { /* */ } };
+  const isH3Waves = video && vway === "h3waves";
   // Pictures: one way at a time, so the sidebar only shows what that way uses
   const [way, setWay] = useState<"recreate" | "swap" | "plan" | "recipes" | "cosplay" | "poses" | "live" | "waves">(() => { try { return (localStorage.getItem("h3.batch.way") as "recreate") || "recreate"; } catch { return "recreate"; } });
   const pickWay = (v: typeof way) => { setWay(v); try { localStorage.setItem("h3.batch.way", v); } catch { /* */ } if (v === "swap") useBatch.getState().set({ take: useBatch.getState().take === "face" || useBatch.getState().take === "person" ? useBatch.getState().take : "swap" }); };
@@ -107,23 +112,25 @@ export default function BatchTab() {
   );
 
   return (
-    <Workspace needs={video ? "video" : "edit"} tab="batch" title="Batch" sub="many at once, runs while you're away" bar={!video && way === "waves" ? <WaveTopBar /> : bar}
+    <Workspace needs={video ? "video" : "edit"} tab="batch" title="Batch" sub="many at once, runs while you're away" bar={isH3Waves ? <H3VideoWaveTopBar /> : !video && way === "waves" ? <WaveTopBar /> : bar}
       drawer={<>
         <Seg label="Make" value={b.target} onChange={(v) => b.set({ target: v })} options={[{ value: "video", label: "Videos" }, { value: "image", label: "Pictures" }]} />
+        {video && <Seg label="How" value={vway} onChange={pickVway} options={[{ value: "queue", label: "Queue" }, { value: "h3waves", label: "Action Waves (10 H3)" }]} />}
         {!video && <Seg wrap label="How" value={way} onChange={pickWay} options={[{ value: "recreate", label: "Recreate" }, { value: "swap", label: "Swap in" }, { value: "plan", label: "Plan" }, { value: "recipes", label: "Recipes" }, { value: "cosplay", label: "Cosplay" }, { value: "poses", label: "Poses" }, { value: "live", label: "Live packs" }, { value: "waves", label: "Waves" }]} />}
+        {isH3Waves && <H3VideoWaveDrawer />}
         {/* only what the chosen way uses: the prompt writer and the Star belong to videos and planned sets */}
-        {(video || way === "plan" || way === "cosplay") && <WriterChoice />}
+        {((video && !isH3Waves) || way === "plan" || way === "cosplay") && <WriterChoice />}
         {!video && way !== "waves" && <BatchCheckpoint />}
         {!video && way !== "waves" && <BatchKreaControls />}
         {!video && way === "cosplay" && <CosplayOptions />}
-        {(video || way === "plan") && <label className="flex flex-col gap-1.5"><span className="lbl">Star (optional)</span>
+        {((video && !isH3Waves) || (!video && way === "plan")) && <label className="flex flex-col gap-1.5"><span className="lbl">Star (optional)</span>
           <DropSelect value={b.characterId ?? ""} onChange={(e) => b.set({ characterId: e.target.value || null })} className="inset h-10 border px-2.5 text-[13.5px] focus:border-accent focus:outline-none">
             <option value="">No character</option>
             {chars.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </DropSelect>
           <span className="text-[12px] leading-relaxed text-dim">{b.characterId ? "Their reference sheet goes into every row, and the prompts name them in every cut so they stay the same person." : "Pick a saved character to put them in every row."}</span>
         </label>}
-        {video && (
+        {video && !isH3Waves && (
           <>
             <div className="grid grid-cols-2 gap-2.5">
               <label className="flex flex-col gap-1"><span className="lbl">Length</span>
@@ -152,7 +159,9 @@ export default function BatchTab() {
         <details className="border-t border-line pt-3 text-[13px]"><summary className="cursor-pointer text-muted hover:text-ink">Phone alerts</summary><div className="mt-2"><PhoneAlerts /></div></details>
       </>}>
       <div className="flex flex-col gap-2.5 pt-1">
-        {!video && way === "waves" ? (
+        {isH3Waves ? (
+          <H3VideoWaveWorkspace />
+        ) : !video && way === "waves" ? (
           <WaveWorkspace />
         ) : (<>
         {!video && way === "cosplay" && <CosplayList />}

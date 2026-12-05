@@ -62,3 +62,6 @@ https://github.com/yuvraj108c/ComfyUI-Video-Depth-Anything@a0db08e63d1ea571601c4
 # --- ComfyUI-MiniMaxH3Mod (Luisacaotica, MIT): H3 RefMods — her pictures encoded once as an identity reference that goes into an
 #     image → video (no <Picture n> labels, less of the sheet's background bleeding in). Used by the Live pack's likeness test ---
 https://github.com/Luisacaotica/ComfyUI-MiniMaxH3Mod@54f93eb6569fe35c9303e9bceb1c8b66c5722bbf
+# --- ComfyUI-MMAudio (Kijai, MIT): frame-synchronized 44.1 kHz video-to-audio foley & NSFW audio (replaces H3's crunchy audio
+#     with negative-prompted Synchformer-locked wet foley, skin slaps, and non-verbal vocals in ~4s/clip) ---
+https://github.com/kijai/ComfyUI-MMAudio@8eaeb72edc3aaf2059b57f2d96a1f6f689f19ae2
