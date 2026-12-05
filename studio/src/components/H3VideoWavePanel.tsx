@@ -10,6 +10,7 @@ import { copyText } from "../lib/copy";
 import {
   DEFAULT_H3_WAVE_OPTIONS,
   cancelH3Wave,
+  fetchFlashVsrNow,
   fetchH3NsfwLorasNow,
   fetchH3Waves,
   fetchMmaudioNow,
@@ -347,6 +348,7 @@ export function H3VideoWaveTopBar() {
                 : st.options.engine === "fast_hero_fl2va"
                   ? `FAST HERO · ${st.options.steps}st · FP16 VAE`
                   : `ULTRA HERO · ${st.options.steps}st · FP16 VAE`} · {width}×{height}
+            {st.options.flashvsr_2x ? " → 2× FlashVSR+" : ""}
             {st.options.max_duration_sec > 0 ? ` · ≤${st.options.max_duration_sec}s` : ""} ·{" "}
             {st.options.audio_engine === "mmaudio_nsfw"
               ? "MMAUDIO NSFW 44K"
@@ -536,6 +538,28 @@ export function H3VideoWaveDrawer() {
             </DropSelect>
           </label>
         </div>
+        <div className="flex items-center justify-between gap-2 pt-0.5">
+          <Check
+            checked={st.options.flashvsr_2x}
+            onChange={(v) => st.setOptions({ flashvsr_2x: v })}
+            title="FlashVSR+ Turbo 2× Upscale (2K)"
+            sub="1-step diffusion super-res + wavelet color-fix on decoded video"
+          />
+          {st.env && !st.env.models.flashvsr_turbo && (
+            <button
+              type="button"
+              onClick={() => {
+                void fetchFlashVsrNow()
+                  .then(() => useJobs.getState().toast("Queued FlashVSR+ Turbo 2× (~7 GB) for download right now.", "good"))
+                  .catch((e) => useJobs.getState().toast((e as Error).message, "bad"));
+              }}
+              className="shrink-0 text-[10.5px] font-semibold text-accent hover:underline"
+              title="Download FlashVSR+ Turbo 2× weights (~7 GB)"
+            >
+              + Download (7 GB)
+            </button>
+          )}
+        </div>
       </div>
 
       {/* 2b. Audio & Foley Engine (Anti-Crunch MMAudio 44kHz V2A) */}
@@ -723,6 +747,7 @@ export function H3VideoWaveDrawer() {
             ["EasyCache", st.env.has_easycache],
             ["FB-Cache", st.env.has_fbc],
             ["MMAudio NSFW", st.env.models.mmaudio_nsfw],
+            ["FlashVSR+ 2×", st.env.models.flashvsr_turbo],
             ["Kitchen INT8", st.env.has_fast_attn],
             ["Realism LoRA", st.env.models.realism_lora],
             [`H3 LoRAs ${st.env.models.h3_wave_loras_installed ?? 0}/${st.env.models.h3_wave_loras_total ?? 12}`, st.env.models.h3_wave_loras_ready],

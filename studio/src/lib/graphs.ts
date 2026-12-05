@@ -1,6 +1,6 @@
 // Builds ComfyUI API-format prompts for each Studio tab.
 // Every builder here is validated against a real ComfyUI's /prompt by scripts/test-graphs.ts.
-import { H3_CACHE_NODE, KREA_BOOST_NODE, M, REALISM_TRIGGER, h3CacheOn, realismOn, h3ErosOn, h3Frames, h3FramesFloor, interpOn, rtxOn, kreaBoostOn, kreaEditV2 } from "./models";
+import { H3_CACHE_NODE, KREA_BOOST_NODE, M, REALISM_TRIGGER, flashvsrSize, h3CacheOn, realismOn, h3ErosOn, h3Frames, h3FramesFloor, viggleFramesFloor, interpOn, rtxOn, kreaBoostOn, kreaEditV2 } from "./models";
 import { fastAttnOn, speedOn } from "./speed";
 
 /** Speed-ups → Faster attention: ComfyUI's INT8 attention (only when this ComfyUI has it); off = the model as it was */
@@ -1348,6 +1348,240 @@ export function buildBfsVideoSwap(p: BfsVideoSwapOpts): ApiGraph {
   }) : null;
   const audio: Link = keepAudio ? o(vid, 2) : o(g.add("VAEDecodeAudio", { samples: o(out), vae: o(avae) }));
   const video = g.add("CreateVideo", { images: o(up ?? smooth ?? frames), fps: smooth ? 48 : 24, audio });
+  g.add("SaveVideo", { video: o(video), filename_prefix: p.prefix, format: "auto", "format.codec": "auto" }, "result");
+  return g.graph;
+}
+
+/** Official Viggle Image Swap prompt matching Viggle/Viggle-Image-Swap inference/swap.py (image 1 = sheet, image 2 = source frame). */
+export function viggleImageSwapPrompt(o: { who?: string; where?: string; kept?: number } = {}): string {
+  const who = (o.who ?? "").trim().replace(/^(the|a|an)\s+/i, "") || "person";
+  const where = (o.where ?? "").trim();
+  const kept = Math.max(0, Math.round(o.kept ?? 0));
+  const keepTail = kept === 1 ? ", and leave the other person unchanged." : kept > 1 ? ", and leave the other people unchanged." : ".";
+  return (
+    `Replace the ${who}${where ? ` ${where}` : ""} in image 2 with the character from image 1. ` +
+    `Keep everything else exactly as in image 2: the pose, expression, framing, background and lighting${keepTail}`
+  );
+}
+
+export interface Qwen21ViggleSwapOpts {
+  /** 1536x1024 4-panel character sheet (left third portrait, right two thirds front/side/back full body) */
+  sheet: string;
+  /** Source frame to repaint (e.g. Frame 0 of guide video) */
+  scene: string;
+  /** Output width/height matching the scene aspect ratio at ~1 MP (multiples of 32) */
+  width: number;
+  height: number;
+  prompt?: string;
+  who?: string;
+  where?: string;
+  kept?: number;
+  seed: number;
+  strength?: number;
+  /** Use QwenImage21Cache (lossless KV cache for references when node is present) */
+  kvCache?: boolean;
+  prefix: string;
+}
+
+/** Stage 1 Keyframe Swap via Qwen-Image-2.1 + Viggle Image Swap v0.1 LoRA (unmerged runtime branch via ViggleTurboLora,
+ *  6 steps without CFG, resolution-shifted ViggleTurboSigmas). Keeps image_1=sheet, image_2=scene to match training order
+ *  while overriding output dimensions via EmptyLatentImage so 9:16 vertical scenes keep their exact aspect ratio. */
+export function buildQwen21ViggleSwap(p: Qwen21ViggleSwapOpts): ApiGraph {
+  const g = new G();
+  const unet = g.add("UNETLoader", { unet_name: M.qwen21, weight_dtype: "default" });
+  let model: Link = o(g.add("ViggleTurboLora", { model: o(unet), lora_name: M.qwen21ViggleSwap, strength: p.strength ?? 1 }, "Viggle Image Swap LoRA (unmerged)"));
+  if (p.kvCache) model = o(g.add("QwenImage21Cache", { model, device: "auto", dtype: "default" }, "Qwen 2.1 KV cache"));
+  const clip = g.add("CLIPLoader", { clip_name: M.qwen21TE, type: "qwen_image", device: "default" });
+  const vae = g.add("VAELoader", { vae_name: M.qwen21Vae });
+
+  const sheetRaw = g.add("LoadImage", { image: p.sheet }, "Character sheet (image 1)");
+  const sceneRaw = g.add("LoadImage", { image: p.scene }, "Source frame (image 2)");
+  const sheet = g.add("ImageScaleToTotalPixels", { image: o(sheetRaw), upscale_method: "lanczos", megapixels: 1.0, resolution_steps: 16 });
+  const scene = g.add("ImageScaleToTotalPixels", { image: o(sceneRaw), upscale_method: "lanczos", megapixels: 1.0, resolution_steps: 16 });
+
+  const prompt = (p.prompt ?? "").trim() || viggleImageSwapPrompt({ who: p.who, where: p.where, kept: p.kept });
+  const enc = g.add("TextEncodeQwenImage21", {
+    clip: o(clip), vae: o(vae), prompt, negative_prompt: "", resolution: 1024,
+    "images.image_1": o(sheet), "images.image_2": o(scene),
+  });
+  const empty = g.add("EmptyLatentImage", { width: p.width, height: p.height, batch_size: 1 });
+  const sigmas = g.add("ViggleTurboSigmas", { latent: o(empty), nodes: "1.0, 0.9375, 0.875, 0.75, 0.5, 0.25" });
+  const noise = g.add("RandomNoise", { noise_seed: p.seed });
+  const guider = g.add("BasicGuider", { model, conditioning: o(enc, 0) });
+  const sampler = g.add("KSamplerSelect", { sampler_name: "euler" });
+  const out = g.add("SamplerCustomAdvanced", { noise: o(noise), guider: o(guider), sampler: o(sampler), sigmas: o(sigmas), latent_image: o(empty) });
+  const dec = g.add("VAEDecode", { samples: o(out), vae: o(vae) });
+  g.add("SaveImage", { images: o(dec), filename_prefix: p.prefix }, "result");
+  return g.graph;
+}
+
+/** Official 6-section MiniMax-H3 Viggle Remake structured target-video prompt (Viggle/Viggle-Remake PROMPTING.md).
+ *  Describes the desired target video affirmatively (never edit commands or negative ban lists). */
+export function viggleRemakeSwapPrompt(o: {
+  details?: string;
+  who?: string;
+  notes?: string;
+  pictures?: number;
+  seconds?: number;
+  soundscape?: string;
+}): string {
+  const n = Math.max(1, Math.min(4, o.pictures ?? 1));
+  const picRefs = Array.from({ length: n }, (_, i) => `<Picture ${i + 1}>`);
+  const picList = n === 1 ? picRefs[0] : `${picRefs.slice(0, -1).join(", ")} and ${picRefs[n - 1]}`;
+  const details = (o.details ?? "").trim().replace(/\.+$/, "") || "adult woman shown in <Picture 1>";
+  const who = (o.who ?? "").trim();
+  const whoLabel = who && !/^person$/i.test(who) ? `the ${who}` : "the main subject";
+  const secs = Math.max(3.75, Math.min(14.4, o.seconds ?? 5.2));
+  const endTs = `00:${secs.toFixed(3).padStart(6, "0")}`;
+  const notes = (o.notes ?? "").trim();
+  const noteSentence = notes ? ` ${notes.replace(/([^.!?])$/, "$1.")}` : "";
+  const sound = (o.soundscape ?? "").trim() || "Natural room ambience and subtle fabric movement matching <Video 1>.";
+  return [
+    "subject_definitions:",
+    `<Video 1> is the source video providing the continuous ${secs.toFixed(1)} second take, camera motion, framing, lighting, environment, and complete physical performance.`,
+    `<Subject 1> is the ${details} shown in ${picList}, defining the exact face, hair, skin texture, body proportions, and clothing of the subject in the target video.`,
+    "",
+    "summary:",
+    `A continuous ${secs.toFixed(1)} second live-action video where <Subject 1> from ${picList} replaces ${whoLabel} from <Video 1>, matching every body movement, hand gesture, head turn, gaze shift, and facial expression while preserving the exact environment, lighting, colors, and camera motion of <Video 1>.`,
+    "",
+    "retention_analysis:",
+    "Keep the entire background, room geometry, props, shadows, color grade, camera path, framing, timing, and audio of <Video 1> unchanged. Keep <Subject 1>'s exact facial structure, eyes, hair, skin tone, body silhouette, and outfit from " + picList + " completely consistent from start to finish.",
+    "",
+    "detailed_description:",
+    `[Shot 1] 00:00.000 - ${endTs}: <Subject 1> appears in the exact position and framing of ${whoLabel} in <Video 1>, performing the identical motion, posture shifts, arm and hand gestures, head angle, eye contact, and facial expressions frame by frame with natural skin detail, realistic hair physics, and steady fabric folds under the scene's lighting.${noteSentence}`,
+    "",
+    "overall_soundscape:",
+    sound,
+    "",
+    "non_diegetic_music:",
+    "N/A",
+  ].join("\n");
+}
+
+export interface ViggleRemakeSwapOpts {
+  video: string;
+  start: number;
+  end: number;
+  hasAudio?: boolean;
+  useAudio?: boolean;
+  /** 1 to 4 painted keyframes (ref_1..ref_4). Usually Frame 0 repainted by Stage 1. */
+  pictures: string[];
+  /** Comma-separated frame indices matching pictures (e.g. "0" or "0, 96"), or "" for refs-only without keyframe pinning */
+  pins?: string;
+  /** 480 (832x480 / 480x832 fast) or 736 (1280x736 / 736x1280 hero) */
+  shortEdge?: 480 | 736;
+  /** Sigma where pinned keyframes release (default 0.9 = pinned for 4 of 6 steps, free for last 2) */
+  keyframeUntil?: number;
+  prompt: string;
+  seed: number;
+  /** Extra optional H3 LoRAs (e.g. MysticXXX_MMH3-V4 for explicit clips) */
+  loras?: LoraPick[];
+  /** Append FlashVSR+ Turbo 2x diffusion video upscaler (turns 480p into crisp 2K with wavelet color-fix) */
+  flashvsr2x?: boolean;
+  /** Portrait source video (e.g. 9:16 vertical) so FlashVSR+ preserves vertical framing */
+  portrait?: boolean;
+  lowMemDecode?: boolean;
+  kitchen?: boolean;
+  plain?: boolean;
+  prefix: string;
+}
+
+/** Viggle Remake 20B Video Swap (pre-merged INT8 convrot + ComfyUI-Viggle-Remake custom nodes):
+ *  6-step official schedule (ManualSigmas), RemakeConditioning (video + 1..4 refs + optional frame pins),
+ *  RemakeKeyframeUntil(0.9), RemakeNoise, full FP16 video VAE, optional FlashVSR+ Turbo 2x, and comfy kitchen attention on RTX 5090. */
+export function buildViggleRemakeSwap(p: ViggleRemakeSwapOpts): ApiGraph {
+  const g = new G();
+  const unet = g.add("UNETLoader", { unet_name: M.h3ViggleSwap, weight_dtype: "default" }, "Viggle Remake 20B Swap (INT8)");
+  let model: Link = o(unet);
+  if (p.kitchen !== false) model = fastAttn(g, model);
+  const extraLoras = activeLoras(p.loras ?? []).filter((l) => !/character_swap|dmd_ref2va_8step|ref2v_turbo|fl2v_turbo|viggle_remake/i.test(l.name));
+  for (const l of extraLoras) model = o(g.add("LoraLoaderModelOnly", { model, lora_name: l.name, strength_model: l.strength }));
+  model = o(g.add("RemakeKeyframeUntil", { model, keyframe_until: p.keyframeUntil ?? 0.9 }, "Release keyframes < 0.9"));
+
+  const clip = g.add("CLIPLoader", { clip_name: M.h3TE, type: "minimax", device: "default" });
+  const vvae = g.add("VAELoader", { vae_name: M.h3VaeFp16 });
+  const avae = g.add("VAELoader", { vae_name: M.h3AudioVae });
+
+  const span = Math.max(3.75, Math.min(14.375, (p.end || 5.2) - (p.start || 0)));
+  const frames = viggleFramesFloor(span);
+  const shortEdge = p.shortEdge === 736 ? 736 : 480;
+
+  const vid = g.add("VHS_LoadVideo", {
+    video: p.video, force_rate: 24, custom_width: 0, custom_height: 0,
+    frame_load_cap: frames, skip_first_frames: Math.max(0, Math.round((p.start || 0) * 24)),
+    select_every_nth: 1, format: "None",
+  }, "Source video (24 fps)");
+
+  const pics = p.pictures.slice(0, 4);
+  const refInputs: Inputs = {};
+  pics.forEach((f, i) => {
+    refInputs[`ref_${i + 1}`] = o(g.add("LoadImage", { image: f }, `Keyframe ref ${i + 1}`));
+  });
+
+  // RemakeConditioning asserts len(pins) in (0, len(refs)) and -1 <= pin < frames (our -1 patch = unpinned identity ref).
+  // Trailing refs past explicit pins default to -1 so <Picture 2..4> reinforce identity without overwriting Frame 0!
+  const rawPins = (p.pins ?? "")
+    .replace(/,/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((x) => {
+      const n = Math.round(Number(x));
+      if (!Number.isFinite(n)) return 0;
+      return n < 0 ? -1 : Math.min(frames - 1, n);
+    });
+  const cleanPins = rawPins.length === 0
+    ? ""
+    : rawPins.slice(0, pics.length).concat(Array(Math.max(0, pics.length - rawPins.length)).fill(-1)).join(", ");
+
+  const keepAudio = !!p.hasAudio && p.useAudio !== false;
+  const prompt = (p.prompt ?? "").trim() || viggleRemakeSwapPrompt({ pictures: pics.length, seconds: frames / 24 });
+  const cond = g.add("RemakeConditioning", {
+    clip: o(clip), vae: o(vvae), audio_vae: o(avae), source: o(vid, 0),
+    ...(keepAudio ? { audio: o(vid, 2) } : {}),
+    prompt, ...refInputs, pins: cleanPins, frames, short_edge: shortEdge,
+  }, "Viggle Remake conditioning");
+
+  const noise = g.add("RemakeNoise", { positive: o(cond, 0), seed: p.seed });
+  const guider = g.add("BasicGuider", { model, conditioning: o(cond, 0) });
+  const sampler = g.add("KSamplerSelect", { sampler_name: "euler" });
+  const sigmas = g.add("ManualSigmas", { sigmas: "1.0, 0.990476, 0.965243, 0.923077, 0.8, 0.631579, 0.0" }, "Viggle 6-step sigmas");
+  const out = g.add("SamplerCustomAdvanced", { noise: o(noise), guider: o(guider), sampler: o(sampler), sigmas: o(sigmas), latent_image: o(cond, 1) });
+
+  const dec = p.lowMemDecode
+    ? g.add("VAEDecodeTiled", { samples: o(out), vae: o(vvae), tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 8 })
+    : g.add("VAEDecode", { samples: o(out), vae: o(vvae) });
+
+  const longEdge = Math.floor((shortEdge * 16) / 9 / 32) * 32;
+  let framesNode = dec;
+  if (p.flashvsr2x && !p.plain) {
+    const baseW = p.portrait ? shortEdge : longEdge;
+    const baseH = p.portrait ? longEdge : shortEdge;
+    const fsz = flashvsrSize(baseW, baseH);
+    const fm = g.add("FlashVSR_SM_Model", {
+      dit: M.flashvsrDit, lq_proj: M.flashvsrLqProj, prompt_embed: M.flashvsrPrompt, version: "plus_turbo",
+    }, "FlashVSR+ Turbo Model");
+    const fs = g.add("FlashVSR_SM_Sampler", {
+      model: o(fm), image: o(dec), width: fsz.width, height: fsz.height,
+      seed: Math.abs(Math.floor(p.seed)) % 2147483647, scale: 2,
+      kv_ratio: 3.5, local_range: 11, sparse_ratio: 2.0, offload: true, chunk_q: 0, long_mode: false,
+    }, "FlashVSR+ Turbo 2x");
+    const fv = g.add("FlashVSR_SM_Vae", { vae: "none", tcd_encoder: M.flashvsrTcd }, "FlashVSR+ TCDecoder");
+    framesNode = g.add("FlashVSR_SM_Decoder", {
+      latent: o(fs), vae: o(fv), tiled: true, tile_size: 64, overlap: 16,
+      temporal_size: 64, temporal_overlap: 8, color_fix: true, fix_method: "wavelet",
+    }, "FlashVSR+ Wavelet Decode");
+  }
+
+  const it = interpOn();
+  const smooth = it.on && !p.plain ? g.add("FrameInterpolate", { interp_model: o(g.add("FrameInterpolationModelLoader", { model_name: M.rife })), images: o(framesNode), [it.widget]: 2 }) : null;
+  const upBy = Math.round(Math.min(4, 1920 / Math.max(shortEdge, longEdge)) * 100) / 100;
+  const up = !p.flashvsr2x && rtxOn() && upBy >= 1.1 && !p.plain ? g.add("RTXVideoSuperResolution", {
+    images: o(smooth ?? framesNode), resize_type: "scale by multiplier", "resize_type.scale": upBy,
+    quality: "HIGHBITRATE_ULTRA", strength: 1, image_encoding: "8-bit RGB",
+  }) : null;
+  const audio: Link = keepAudio ? o(vid, 2) : o(g.add("VAEDecodeAudio", { samples: o(out), vae: o(avae) }));
+  const video = g.add("CreateVideo", { images: o(up ?? smooth ?? framesNode), fps: smooth ? 48 : 24, audio });
   g.add("SaveVideo", { video: o(video), filename_prefix: p.prefix, format: "auto", "format.codec": "auto" }, "result");
   return g.graph;
 }

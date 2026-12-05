@@ -65,3 +65,6 @@ https://github.com/Luisacaotica/ComfyUI-MiniMaxH3Mod@54f93eb6569fe35c9303e9bceb1
 # --- ComfyUI-MMAudio (Kijai, MIT): frame-synchronized 44.1 kHz video-to-audio foley & NSFW audio (replaces H3's crunchy audio
 #     with negative-prompted Synchformer-locked wet foley, skin slaps, and non-verbal vocals in ~4s/clip) ---
 https://github.com/kijai/ComfyUI-MMAudio@8eaeb72edc3aaf2059b57f2d96a1f6f689f19ae2
+# --- ComfyUI_FlashVSR (smthemex, native ComfyUI WanModel patches): FlashVSR+ Turbo 1-step streaming 2x video super-resolution
+#     with TCDecoder & wavelet color-fix (turns fast 480p/576p Viggle & H3 renders into crisp 2K video with zero CUDA-13 build breaks) ---
+https://github.com/smthemex/ComfyUI_FlashVSR@5e3a20737f4abad337141779b586c2df0e8c42f8

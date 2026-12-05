@@ -106,8 +106,18 @@ export interface AnimateS {
   longOverlap?: 18 | 35 | 52 | 69;
   /** the first reference picture is also the video's exact first frame */
   longStart?: boolean;
-  /** Swap the person engine: "bfs" = Alissonerdx BFS H3 Character Swap v1.1 (native guide-latent, best likeness, ≤15 s); "relay" = H3 Relay v1.5 (SAM 3.1 masked looping for long/multi-person clips) */
-  swapEngine?: "bfs" | "relay";
+  /** Swap the person engine: "bfs" = Alissonerdx BFS H3 Character Swap v1.1 (native guide-latent, best likeness, <=15 s); "viggle" = Viggle Remake 20B 6-step keyframe-pinned swap; "relay" = H3 Relay v1.5 (SAM 3.1 masked looping for long/multi-person clips) */
+  swapEngine?: "bfs" | "relay" | "viggle";
+  /** Viggle Remake 20B: short edge (480 = 832x480/480x832 fast; 736 = 1280x736/736x1280 hero) */
+  swapViggleShortEdge?: 480 | 736;
+  /** Viggle Remake 20B: comma-separated keyframe pin indices ("0" = pin first frame, "" = refs only without pinning) */
+  swapVigglePins?: string;
+  /** Viggle Remake 20B: sigma threshold where pinned keyframes release (default 0.9 = pinned for 4 of 6 steps) */
+  swapViggleKeyframeUntil?: number;
+  /** Viggle Remake 20B: Stage 1 keyframe prep ("none" = use dropped pictures directly; "krea_bfs" = auto Krea 2 BFS head/body swap on frame 0; "qwen_viggle" = auto Qwen 2.1 Viggle Image Swap on frame 0 from 4-panel sheet) */
+  swapViggleStage1?: "none" | "krea_bfs" | "qwen_viggle";
+  /** Viggle Remake 20B: append FlashVSR+ Turbo 2x diffusion video super-resolution (turns 480p into crisp 2K) */
+  swapViggleFlashVsr?: boolean;
   /** BFS H3 Character Swap v1.1: true = Fast 8-step DMD turbo; false/unset = Hero 20-step full quality (no turbo LoRA) */
   swapBfsTurbo?: boolean;
   /** BFS H3 Character Swap v1.1: auto BiRefNetRMBG #808080 grey cutout on reference pictures (default true) */

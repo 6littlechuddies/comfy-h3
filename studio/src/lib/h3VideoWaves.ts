@@ -138,6 +138,7 @@ export interface H3WaveOptions {
   use_mystic_lora: boolean;
   use_shot_loras: boolean;
   low_mem_decode: boolean;
+  flashvsr_2x: boolean;
   loop_back_to_first: boolean;
   drive_backup: boolean;
 }
@@ -167,6 +168,7 @@ export const DEFAULT_H3_WAVE_OPTIONS: H3WaveOptions = {
   use_mystic_lora: true,
   use_shot_loras: true,
   low_mem_decode: false,
+  flashvsr_2x: false,
   loop_back_to_first: false,
   drive_backup: true,
 };
@@ -222,6 +224,7 @@ export interface H3WaveEnv {
   has_sigma_shift: boolean;
   has_fast_attn: boolean;
   has_mmaudio?: boolean;
+  has_flashvsr?: boolean;
   models: {
     fl2va?: boolean;
     eros?: boolean;
@@ -236,6 +239,7 @@ export interface H3WaveEnv {
     h3_wave_loras_ready?: boolean;
     mmaudio_nsfw?: boolean;
     mmaudio_base?: boolean;
+    flashvsr_turbo?: boolean;
   };
 }
 
@@ -360,4 +364,11 @@ export const fetchH3NsfwLorasNow = () =>
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ group: "h3_nsfw_loras", later: false, next: true }),
+  });
+
+export const fetchFlashVsrNow = () =>
+  h3ApiJson<unknown>("/studio-api/downloads/later", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ group: "flashvsr", later: false, next: true }),
   });

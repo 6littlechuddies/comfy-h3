@@ -14074,6 +14074,30 @@ _H3_MMAUDIO_BASE = "mmaudio_large_44k_v2_fp16.safetensors"
 _H3_MMAUDIO_VAE = "mmaudio_vae_44k_fp16.safetensors"
 _H3_MMAUDIO_SYNCH = "mmaudio_synchformer_fp16.safetensors"
 _H3_MMAUDIO_CLIP = "apple_DFN5B-CLIP-ViT-H-14-384_fp16.safetensors"
+
+_H3_FLASHVSR_DIT = "turbo_dit_plus.safetensors"
+_H3_FLASHVSR_LQ_PROJ = "lq_proj_in_plus_turbo.safetensors"
+_H3_FLASHVSR_PROMPT = "posi_prompt_plus.pth"
+_H3_FLASHVSR_TCD = "TCDecoder_plus.ckpt"
+
+
+def _h3_flashvsr_size(width: int, height: int) -> tuple[int, int]:
+    """Snap (width, height) to nearest multiples of 64 for FlashVSR_SM_Sampler with minimal aspect distortion."""
+    w, h = max(128, int(round(width))), max(128, int(round(height)))
+    if w % 64 == 0 and h % 64 == 0:
+        return w, h
+    target = w / max(1.0, float(h))
+    ws = [max(128, (w // 64) * 64), max(128, ((w + 63) // 64) * 64)]
+    hs = [max(128, (h // 64) * 64), max(128, ((h + 63) // 64) * 64)]
+    best = (ws[-1], hs[-1])
+    best_score = 1e9
+    for cw in ws:
+        for ch in hs:
+            err = abs((cw / ch) - target) / target + (0.02 if (cw < w or ch < h) else 0.0)
+            if err < best_score:
+                best_score = err
+                best = (cw, ch)
+    return best
 _H3_MMAUDIO_NEG = (
     "music, background music, non-diegetic music, diegetic music, song, singing, melody, instruments, "
     "guitar, piano, drums, percussion, bass beat, electronic beat, techno, edm, synth, soundtrack, score, "
@@ -14556,11 +14580,12 @@ def _h3_wave_pick_anchor_and_refmod(
 
 
 async def _h3_wave_comfy_info(session: aiohttp.ClientSession) -> dict:
-    """Probe ComfyUI for H3 video models, VAEs, CLIP, LoRAs, EasyCache, RefMod, FirstBlockCache & MMAudio V2A nodes."""
+    """Probe ComfyUI for H3 video models, VAEs, CLIP, LoRAs, EasyCache, RefMod, FirstBlockCache, MMAudio & FlashVSR+ nodes."""
     base = await _wave_comfy_info(session)
     vaes: dict[str, str] = {}
     clips: dict[str, str] = {}
     mmaudio_models: dict[str, str] = {}
+    flashvsr_models: dict[str, str] = {}
     flags = {
         "has_h3_i2v": False,
         "has_refmod": False,
@@ -14568,6 +14593,7 @@ async def _h3_wave_comfy_info(session: aiohttp.ClientSession) -> dict:
         "has_easycache": False,
         "has_sigma_shift": False,
         "has_mmaudio": False,
+        "has_flashvsr": False,
     }
 
     async def _fetch_combo(node: str, field: str, dst: dict[str, str]):
@@ -14594,12 +14620,17 @@ async def _h3_wave_comfy_info(session: aiohttp.ClientSession) -> dict:
         _fetch_combo("VAELoader", "vae_name", vaes),
         _fetch_combo("CLIPLoader", "clip_name", clips),
         _fetch_combo("MMAudioModelLoader", "mmaudio_model", mmaudio_models),
+        _fetch_combo("FlashVSR_SM_Model", "dit", flashvsr_models),
+        _fetch_combo("FlashVSR_SM_Model", "lq_proj", flashvsr_models),
+        _fetch_combo("FlashVSR_SM_Model", "prompt_embed", flashvsr_models),
+        _fetch_combo("FlashVSR_SM_Vae", "tcd_encoder", flashvsr_models),
         _check_node("MiniMaxH3ImageToVideo", "has_h3_i2v"),
         _check_node("MiniMaxH3RefModExtract", "has_refmod"),
         _check_node("ApplyMiniMaxH3FirstBlockCache", "has_fbc"),
         _check_node("EasyCache", "has_easycache"),
         _check_node("MiniMaxH3SigmaShift", "has_sigma_shift"),
         _check_node("MMAudioSampler", "has_mmaudio"),
+        _check_node("FlashVSR_SM_Decoder", "has_flashvsr"),
     )
 
     unets = base.get("unets") or {}
@@ -14622,11 +14653,18 @@ async def _h3_wave_comfy_info(session: aiohttp.ClientSession) -> dict:
         and _wave_resolve_asset(_H3_MMAUDIO_SYNCH, mmaudio_models)
         and _wave_resolve_asset(_H3_MMAUDIO_CLIP, mmaudio_models)
     )
+    has_fvsr_weights = bool(
+        _wave_resolve_asset(_H3_FLASHVSR_DIT, flashvsr_models)
+        and _wave_resolve_asset(_H3_FLASHVSR_LQ_PROJ, flashvsr_models)
+        and _wave_resolve_asset(_H3_FLASHVSR_PROMPT, flashvsr_models)
+        and _wave_resolve_asset(_H3_FLASHVSR_TCD, flashvsr_models)
+    )
     return {
         **base,
         "vaes": vaes,
         "clips": clips,
         "mmaudio_models": mmaudio_models,
+        "flashvsr_models": flashvsr_models,
         "installed_wave_loras": installed_wave_loras,
         **flags,
         "models": {
@@ -14643,6 +14681,7 @@ async def _h3_wave_comfy_info(session: aiohttp.ClientSession) -> dict:
             "h3_wave_loras_ready": len(installed_wave_loras) >= len(_H3_SCRAPED_WAVE_LORAS),
             "mmaudio_nsfw": bool(flags["has_mmaudio"] and has_mm_utils and _wave_resolve_asset(_H3_MMAUDIO_NSFW, mmaudio_models)),
             "mmaudio_base": bool(flags["has_mmaudio"] and has_mm_utils and _wave_resolve_asset(_H3_MMAUDIO_BASE, mmaudio_models)),
+            "flashvsr_turbo": bool(flags["has_flashvsr"] and has_fvsr_weights),
         },
     }
 
@@ -14967,7 +15006,57 @@ def _h3_wave_build_graph(
     else:
         frames_id = add("VAEDecode", {"samples": [out_id, 0], "vae": [vae_id, 0]})
 
-    create_inputs: dict = {"images": [frames_id, 0], "fps": 24}
+    # Optional FlashVSR+ Turbo 2x diffusion video super-resolution (upscales 576p/640p to crisp 2K with wavelet color-fix;
+    # MMAudio stays fed by base frames_id so V2A foley stays fast while CreateVideo outputs full 2x frames)
+    video_frames_id = frames_id
+    fvsr_map = env.get("flashvsr_models") or {}
+    fvsr_dit = _wave_resolve_asset(_H3_FLASHVSR_DIT, fvsr_map)
+    fvsr_proj = _wave_resolve_asset(_H3_FLASHVSR_LQ_PROJ, fvsr_map)
+    fvsr_prompt = _wave_resolve_asset(_H3_FLASHVSR_PROMPT, fvsr_map)
+    fvsr_tcd = _wave_resolve_asset(_H3_FLASHVSR_TCD, fvsr_map)
+    if opts.get("flashvsr_2x") and env.get("has_flashvsr") and fvsr_dit and fvsr_proj and fvsr_prompt and fvsr_tcd:
+        fw, fh = _h3_flashvsr_size(width, height)
+        fm_id = add(
+            "FlashVSR_SM_Model",
+            {"dit": fvsr_dit, "lq_proj": fvsr_proj, "prompt_embed": fvsr_prompt, "version": "plus_turbo"},
+            "FlashVSR+ Turbo Model",
+        )
+        fs_id = add(
+            "FlashVSR_SM_Sampler",
+            {
+                "model": [fm_id, 0],
+                "image": [frames_id, 0],
+                "width": fw,
+                "height": fh,
+                "seed": int(seed) % 2147483647,
+                "scale": 2,
+                "kv_ratio": 3.5,
+                "local_range": 11,
+                "sparse_ratio": 2.0,
+                "offload": True,
+                "chunk_q": 0,
+                "long_mode": False,
+            },
+            "FlashVSR+ Turbo 2x",
+        )
+        fv_id = add("FlashVSR_SM_Vae", {"vae": "none", "tcd_encoder": fvsr_tcd}, "FlashVSR+ TCDecoder")
+        video_frames_id = add(
+            "FlashVSR_SM_Decoder",
+            {
+                "latent": [fs_id, 0],
+                "vae": [fv_id, 0],
+                "tiled": True,
+                "tile_size": 64,
+                "overlap": 16,
+                "temporal_size": 64,
+                "temporal_overlap": 8,
+                "color_fix": True,
+                "fix_method": "wavelet",
+            },
+            "FlashVSR+ Wavelet Decode",
+        )
+
+    create_inputs: dict = {"images": [video_frames_id, 0], "fps": 24}
     if eff_audio in ("mmaudio_nsfw", "mmaudio_base"):
         mm_ckpt = (mm_nsfw or mm_base) if eff_audio == "mmaudio_nsfw" else (mm_base or mm_nsfw)
         mm_pos, mm_neg = _h3_wave_mmaudio_prompt(wave, shot, opts)
@@ -15059,6 +15148,8 @@ async def _h3_wave_run_task(run: dict):
                 badges.append(ec_lbl if ((eng_key.startswith("fast_hero") or eng_key == "budget_clean") and env.get("has_easycache")) else ("First-Block Cache" if env.get("has_fbc") else ec_lbl))
             if opts.get("fast_attn", True) and env.get("has_fast_attn"):
                 badges.append("Kitchen INT8 Attn")
+            if opts.get("flashvsr_2x") and env.get("models", {}).get("flashvsr_turbo"):
+                badges.append("FlashVSR+ 2×")
             w_loras_n = int((env.get("models") or {}).get("h3_wave_loras_installed") or 0)
             w_loras_tot = int((env.get("models") or {}).get("h3_wave_loras_total") or 12)
             if w_loras_n > 0:

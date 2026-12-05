@@ -100,6 +100,8 @@ export const M = {
   h3BfsSwap: "BFS/minimax_h3_character_swap_v1.1_ref2va_fro.safetensors",
   /** DMD 8-step Ref2VA turbo LoRA for fast BFS H3 Character Swap v1.1 previews */
   h3BfsTurbo8: "minimax/minimax_h3_dmd_ref2va_8step_turbo_pruned.safetensors",
+  /** Viggle Remake 20B Swap pre-merged INT8 convrot (models.txt group "viggle", 6-step keyframe-pinned video swap) */
+  h3ViggleSwap: "viggle_remake_swap_pruned_int8_convrot.safetensors",
   /** H3 Relay's swap recipe: the full-precision video VAE (also in the Video group) and the FL2V 8-step 768p turbo */
   h3VaeFp16: "minimax_h3_video_vae_fp16.safetensors",
   h3TurboFl8: "minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
@@ -117,6 +119,15 @@ export const M = {
   qwen21Outpaint: "qwen21/qwen-image-2.1-outpaint-v2.safetensors",
   /** Qwen Image 2.1's official 8-step turbo LoRA (Speed-ups → Faster Extend) */
   qwen21Turbo: "qwen21/qwen_image_2.1_turbo_lora_avg_rank_178_bf16.safetensors",
+  /** Viggle Image Swap LoRA v0.1 (rank 256, diffusers format, applied unmerged via ViggleTurboLora on Qwen-Image-2.1) */
+  qwen21ViggleSwap: "qwen21/viggle-image-swap-v0.1-lora.safetensors",
+  /** Viggle Qwen-Image-2.1 Turbo v0.3 6-step LoRA (rank 128, optional unmerged turbo via ViggleTurboLora) */
+  qwen21ViggleTurbo: "qwen21/Qwen-Image-2.1-viggle-turbo-v0.3-6step-lora-r128.safetensors",
+  /** FlashVSR+ Turbo 2x video upscaler weights (models/FlashVSR/, models.txt group "flashvsr") */
+  flashvsrDit: "turbo_dit_plus.safetensors",
+  flashvsrLqProj: "lq_proj_in_plus_turbo.safetensors",
+  flashvsrPrompt: "posi_prompt_plus.pth",
+  flashvsrTcd: "TCDecoder_plus.ckpt",
   /** SAM 3.1: finds things by words (models.txt group "sam") */
   sam3: "sam3.1_multiplex_fp16.safetensors",
   // Edit chat's "Qwen + Krea" route: Qwen-Image-Edit-2511 (models.txt groups "qwen" and "qwen_full")
@@ -137,6 +148,31 @@ export function h3Frames(seconds: number): number {
 export function h3FramesFloor(seconds: number): number {
   const raw = Math.max(5, Math.floor(seconds * 24));
   return Math.max(5, raw - ((((raw - 5) % 17) + 17) % 17));
+}
+
+/** Viggle Remake frame count: 17k+5 clamped into RemakeConditioning's supported [90, 345] range (3.75 s .. 14.375 s at 24 fps). */
+export function viggleFramesFloor(seconds: number): number {
+  const floored = h3FramesFloor(seconds);
+  return Math.max(90, Math.min(345, floored));
+}
+
+/** Snap (width, height) to nearest multiples of 64 for FlashVSR_SM_Sampler with minimal aspect distortion. */
+export function flashvsrSize(width: number, height: number): { width: number; height: number } {
+  const w = Math.max(128, Math.round(width));
+  const h = Math.max(128, Math.round(height));
+  if (w % 64 === 0 && h % 64 === 0) return { width: w, height: h };
+  const target = w / h;
+  const ws = [Math.max(128, Math.floor(w / 64) * 64), Math.max(128, Math.ceil(w / 64) * 64)];
+  const hs = [Math.max(128, Math.floor(h / 64) * 64), Math.max(128, Math.ceil(h / 64) * 64)];
+  let best = { width: ws[1], height: hs[1] };
+  let bestScore = Infinity;
+  for (const cw of ws) {
+    for (const ch of hs) {
+      const err = Math.abs(cw / ch - target) / target + (cw < w || ch < h ? 0.02 : 0);
+      if (err < bestScore) { bestScore = err; best = { width: cw, height: ch }; }
+    }
+  }
+  return best;
 }
 
 /** Size for H3 from a picture's width ÷ height and megapixels, multiples of 32 (a vertical photo stays vertical, never stretched) */

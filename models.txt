@@ -212,3 +212,20 @@ loras/civitai     civitai-file:3203205:riding_pose                              
 loras/civitai     https://civitai.com/api/download/models/3268303?type=Model&format=SafeTensor               HMNSFW-AIO-V2.5.safetensors
 loras/civitai     https://civitai.com/api/download/models/3320641?type=Model&format=SafeTensor               SynthPussy_MinimaxH3_v1.safetensors
 loras/civitai     https://civitai.com/api/download/models/3399472?type=Model&format=SafeTensor               MessyBlowjob_v1_H3.safetensors
+
+# @group viggle Viggle Remake 20B Video Swap + Qwen 2.1 Image Swap
+# --- Pre-merged Viggle Remake Swap INT8 convrot (20.97 GB, 6-step keyframe-pinned MiniMax H3 video swap; loads directly
+# into UNETLoader without LoRA merge quantization loss) + Viggle Image Swap LoRA (1.36 GB, rank 256) & Viggle Turbo v0.3
+# LoRA for Qwen-Image-2.1 (runtime unmerged via ViggleTurboLora). Stays "later" until requested in Status or Animate -> Swap. ---
+diffusion_models  https://huggingface.co/Viggle/Viggle-Remake/resolve/main/int8/viggle_remake_swap_pruned_int8_convrot.safetensors
+loras/qwen21      https://huggingface.co/Viggle/Viggle-Image-Swap/resolve/main/viggle-image-swap-v0.1-lora.safetensors
+loras/qwen21      https://huggingface.co/Viggle/Qwen-Image-2.1-viggle-turbo/resolve/main/Qwen-Image-2.1-viggle-turbo-v0.3-6step-lora-r128.safetensors
+
+# @group flashvsr FlashVSR+ Turbo 2x Video Upscaler (~7.0 GB)
+# --- OpenImagingLab FlashVSR+ Turbo (1-step streaming diffusion video super-resolution + TCDecoder + wavelet color-fix):
+# upscales fast 480p Viggle Remake or 576p H3 Budget Clean renders to crisp 2K video with real skin/hair detail.
+# All 4 files live directly inside models/FlashVSR/ for smthemex/ComfyUI_FlashVSR native nodes. Stays "later" until requested. ---
+FlashVSR          https://huggingface.co/ruchangyao/FlashVSR_plus/resolve/main/turbo/dit.safetensors                 turbo_dit_plus.safetensors
+FlashVSR          https://huggingface.co/ruchangyao/FlashVSR_plus/resolve/main/turbo/lq_proj_in.safetensors          lq_proj_in_plus_turbo.safetensors
+FlashVSR          https://huggingface.co/ruchangyao/FlashVSR_plus/resolve/main/TCDecoder.ckpt                          TCDecoder_plus.ckpt
+FlashVSR          https://raw.githubusercontent.com/OpenImagingLab/FlashVSR_Plus/main/prompt_tensor/posi_prompt.pth    posi_prompt_plus.pth

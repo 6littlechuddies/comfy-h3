@@ -16,6 +16,40 @@ grep -vE '^\s*(#|$)' "$LIST" | while read -r line; do
   if [[ -f "$name/install.py" ]]; then (cd "$name" && python install.py) || echo "   (install.py failed, continuing)"; fi
 done
 
+# Viggle Remake (MiniMax H3 6-step video swap) + Qwen-Image-2.1 Viggle Turbo/Swap runtime LoRA nodes:
+# 3 dependency-free .py files fetched directly from Hugging Face (avoids cloning 40+ GB LFS model repos).
+echo "==> ComfyUI-Viggle-Remake + viggle_turbo.py (dependency-free HF nodes)"
+mkdir -p "$COMFY_DIR/custom_nodes/ComfyUI-Viggle-Remake"
+curl -fsSL "https://huggingface.co/Viggle/Viggle-Remake/raw/main/comfyui/ComfyUI-Viggle-Remake/__init__.py" \
+  -o "$COMFY_DIR/custom_nodes/ComfyUI-Viggle-Remake/__init__.py"
+curl -fsSL "https://huggingface.co/Viggle/Viggle-Remake/raw/main/comfyui/ComfyUI-Viggle-Remake/nodes.py" \
+  -o "$COMFY_DIR/custom_nodes/ComfyUI-Viggle-Remake/nodes.py"
+curl -fsSL "https://huggingface.co/Viggle/Qwen-Image-2.1-viggle-turbo/raw/main/comfyui/viggle_turbo.py" \
+  -o "$COMFY_DIR/custom_nodes/viggle_turbo.py"
+# Patch RemakeConditioning so pin=-1 means "unpinned identity reference" (lets <Picture 1> pin Frame 0 while <Picture 2..4>
+# reinforce face/body identity without overwriting Frame 0; 100% backwards-compatible with "" and "0").
+python - "$COMFY_DIR/custom_nodes/ComfyUI-Viggle-Remake/nodes.py" <<'PY'
+import sys
+p = sys.argv[1]
+src = open(p, encoding="utf-8").read()
+old_assert = 'assert all(0 <= p < nf for p in pins), f"pins must be in [0, {nf})"'
+new_assert = 'assert all(-1 <= p < nf for p in pins), f"pins must be in [-1, {nf})"'
+old_loop = '        for i, (r, p) in enumerate(zip(refs, pins)):\n            if (r.shape[1], r.shape[2]) != (h, w):'
+new_loop = '        for i, (r, p) in enumerate(zip(refs, pins)):\n            if p < 0:\n                continue\n            if (r.shape[1], r.shape[2]) != (h, w):'
+assert old_assert in src and old_loop in src, "Viggle Remake nodes.py pin schema changed upstream"
+open(p, "w", encoding="utf-8").write(src.replace(old_assert, new_assert, 1).replace(old_loop, new_loop, 1))
+PY
+python -m py_compile \
+  "$COMFY_DIR/custom_nodes/ComfyUI-Viggle-Remake/__init__.py" \
+  "$COMFY_DIR/custom_nodes/ComfyUI-Viggle-Remake/nodes.py" \
+  "$COMFY_DIR/custom_nodes/viggle_turbo.py"
+
+# Optional FlashVSR+ Triton sparse-attention kernel for extra RTX 5090 throughput (non-fatal; PyTorch SDPA fallback works cleanly)
+if [[ -d "$COMFY_DIR/custom_nodes/ComfyUI_FlashVSR/operators/flashvsr_attn" ]]; then
+  pip install -e "$COMFY_DIR/custom_nodes/ComfyUI_FlashVSR/operators/flashvsr_attn" --no-build-isolation --no-deps \
+    || echo "   (flashvsr_attn optional kernel skipped; using native PyTorch SDPA)"
+fi
+
 # Some node requirements drag in a different torch; make sure the CUDA 13 build is still in place.
 python -c "import torch; assert torch.version.cuda and torch.version.cuda.startswith('13.'), torch.version.cuda; print('torch', torch.__version__, 'cuda', torch.version.cuda)"
 
