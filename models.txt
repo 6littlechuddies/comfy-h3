@@ -185,3 +185,30 @@ loras/BFS         https://huggingface.co/Alissonerdx/BFS-Best-Face-Swap/resolve/
 # becomes one sheet — a face close-up and front, side and back full body — trained for it, so the face holds across the panels
 # better than a prompt alone. Used by Make character sheet for realistic characters once it's here. ---
 loras             https://huggingface.co/Alissonerdx/CharacterSheet/resolve/main/QuadView_krea2_v1.safetensors
+
+# @group mmaudio Synchronized Video Audio & NSFW Foley (MMAudio 44kHz)
+# --- Kijai/ComfyUI-MMAudio + NSFW Gold 44kHz FP16 (~7.1 GB total; waits as "later" until requested in H3 Action Waves or Status):
+# frame-synchronized 44.1 kHz video-to-audio replacement for H3's crunchy native audio, with negative prompting against crunching,
+# music, and spoken speech. BigVGAN 44k vocoder downloads itself on first 44k run into models/mmaudio/nvidia/. ---
+mmaudio           https://huggingface.co/GiorgioV/NSFW_MM/resolve/main/mmaudio_large_44k_nsfw_gold_8.5k_final_fp16.safetensors  mmaudio_large_44k_nsfw_gold_8.5k_final_fp16.safetensors  fallback=https://huggingface.co/mrdarkbr/MMAudio-NSFW-Gold/resolve/main/mmaudio_large_44k_nsfw_gold_8.5k_final_fp16.safetensors
+mmaudio           https://huggingface.co/Kijai/MMAudio_safetensors/resolve/main/mmaudio_large_44k_v2_fp16.safetensors
+mmaudio           https://huggingface.co/Kijai/MMAudio_safetensors/resolve/main/mmaudio_vae_44k_fp16.safetensors
+mmaudio           https://huggingface.co/Kijai/MMAudio_safetensors/resolve/main/mmaudio_synchformer_fp16.safetensors
+mmaudio           https://huggingface.co/Kijai/MMAudio_safetensors/resolve/main/apple_DFN5B-CLIP-ViT-H-14-384_fp16.safetensors
+
+# @group h3_nsfw_loras Scraped H3 Action Wave LoRAs (Deooeo 12-Pack, ~2.5 GB)
+# --- Native MiniMax H3 FL2VA NSFW & motion LoRAs matched directly to Deooeo's scraped workflows across Action Waves V1-V9
+# (waits as "later" until requested via "+ Download H3 Wave LoRAs (12)" in Batch -> Action Waves or Status; deduplicates automatically
+# with Your LoRAs library if any file is already present; needs CIVITAI_TOKEN). ---
+loras/civitai     civitai-file:3266628:V4.safetensors                                                        MysticXXX_MMH3-V4.safetensors
+loras/civitai     https://civitai.com/api/download/models/3228867?type=Model&format=SafeTensor               H3_Motion_BoosterV2.safetensors
+loras/civitai     https://civitai.com/api/download/models/3226989?type=Model&format=SafeTensor               deepthroat_v02.safetensors
+loras/civitai     https://civitai.com/api/download/models/3329529?type=Model&format=SafeTensor               HMCumshot_V1.0.safetensors
+loras/civitai     https://civitai.com/api/download/models/3354822?type=Model&format=SafeTensor               Minimax_H3_Unlocked_V2.safetensors
+loras/civitai     https://civitai.com/api/download/models/3278283?type=Model&format=SafeTensor               breastplayjiggle_h3_v2.safetensors
+loras/civitai     https://civitai.com/api/download/models/3255024?type=Model&format=SafeTensor               ass_jiggle_H3_i2v_v1.0.safetensors
+loras/civitai     https://civitai.com/api/download/models/3315548?type=Model&format=SafeTensor               MinimaxH3-Blowjob-512_000000510.safetensors
+loras/civitai     civitai-file:3203205:riding_pose                                                           riding_pose_H3_i2v_v1.0.safetensors
+loras/civitai     https://civitai.com/api/download/models/3268303?type=Model&format=SafeTensor               HMNSFW-AIO-V2.5.safetensors
+loras/civitai     https://civitai.com/api/download/models/3320641?type=Model&format=SafeTensor               SynthPussy_MinimaxH3_v1.safetensors
+loras/civitai     https://civitai.com/api/download/models/3399472?type=Model&format=SafeTensor               MessyBlowjob_v1_H3.safetensors

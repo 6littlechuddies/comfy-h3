@@ -1556,3 +1556,5 @@ export const approveQaQueueItem = (itemId: string) =>
 export function allBuiltinWaveShots(): WaveShotSpec[] {
   return BUILTIN_WAVES.filter((w) => w.id !== "custom" && !w.id.startsWith("anime_")).flatMap((w) => w.shots);
 }
+
+export * from "./h3VideoWaves";
