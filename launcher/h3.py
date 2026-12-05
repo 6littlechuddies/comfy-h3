@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """
-h3.py — one-command ComfyUI + MiniMax H3 on Vast.ai
+h3.py — one-command ComfyUI + MiniMax H3 on Vast.ai (with Smart Low-Bid & Anti-Outbid)
 
-  python h3.py up              rent 1 fast GPU, wait until ComfyUI is ready, mirror outputs locally
-  python h3.py up --count 3    rent 3 in parallel
-  python h3.py status          show your H3 instances and their boot progress
-  python h3.py watch           re-attach: keep mirroring outputs from running instances
-  python h3.py sync            download new outputs once
-  python h3.py down            download outputs, then DESTROY all H3 instances (stops all billing)
+  python h3.py scout --bid                     preview live best deals ($0, rents nothing)
+  python h3.py up --bid --max-bid 0.34         smart low-bid on an IDLE RTX 5090 (auto-upgrades to on-demand if within ~18%)
+  python h3.py up --gpus 8 --bid --preset video  rent 1 multi-GPU 8x RTX 5090 pod for full H3 Action Waves
+  python h3.py up --count 2                    rent 2 separate 1-GPU pods in parallel (on-demand)
+  python h3.py status                          show your H3 instances, bid state & boot progress
+  python h3.py watch                           re-attach: mirror outputs & guard interruptible bids
+  python h3.py sync                            download new outputs once
+  python h3.py down                            download outputs, then DESTROY all H3 instances (stops all billing)
 
-Requires: Python 3.8+, and the Vast CLI (`pip install vastai`, then `vastai set api-key YOUR_KEY`).
-Settings live in config.env next to this file (copy config.env.example).
+Works with pure Python stdlib via Vast REST API v0 (no `pip install vastai` needed — just set VAST_API_KEY
+in config.env, env var, or ~/.vast_api_key), OR falls back to the `vastai` CLI if installed.
 """
 import argparse, base64, json, os, re, shutil, subprocess, sys, threading, time
 import urllib.error, urllib.parse, urllib.request
@@ -19,19 +21,26 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 LABEL = "h3-kit"
 OUT_ROOT = os.path.join(HERE, "outputs")
 FAST_HOSTS_FILE = os.path.join(HERE, ".fast_hosts.json")
+VAST_API_BASE = "https://console.vast.ai/api/v0"
 PRINT_LOCK = threading.Lock()
 PICK_LOCK = threading.Lock()
 
 DEFAULTS = {
-    "DOCKER_IMAGE": "", "COMFY_USER": "admin", "COMFY_PASSWORD": "",
-    "GPU": "RTX_5090", "MAX_PRICE": "0.80", "MIN_INET_MBIT": "2000", "MIN_DISK_BW": "1000",
+    "DOCKER_IMAGE": "ghcr.io/6littlechuddies/comfy-h3:latest",
+    "COMFY_USER": "admin", "COMFY_PASSWORD": "",
+    "VAST_API_KEY": "",
+    "GPU": "RTX_5090", "NUM_GPUS": "1",
+    "MAX_PRICE": "0.80", "MAX_BID": "0.35", "BID_CUSHION": "0.02", "BID_BUMP_STEP": "0.02",
+    "BID_OD_RATIO": "0.82", "BID_OD_SPREAD": "0.06", "BOOT_DOWNLOAD_GB": "85",
+    "MIN_INET_MBIT": "1500", "MIN_DISK_BW": "1000",
     "MIN_RAM_GB": "64", "DISK_GB": "180", "MAX_BW_COST_PER_TB": "5", "MIN_RELIABILITY": "0.98",
     "MIN_MBPS": "25", "MAX_ATTEMPTS": "6", "IDLE_MINUTES": "45", "PREFER_FAST_HOSTS": "1",
-    "EXTRA_QUERY": "",
+    "H3_PRESET": "", "EXTRA_QUERY": "",
 }
 PULL_TIMEOUT = 15 * 60      # image download + container start
 BOOT_TIMEOUT = 30 * 60      # model download + ComfyUI start
 UNREACHABLE_LIMIT = 4 * 60  # running but port never answers
+OUTBID_GRACE_S = 45         # seconds to recover from an outbid bump before destroying dud
 
 
 def load_fast_hosts():
@@ -44,7 +53,6 @@ def load_fast_hosts():
 
 def save_fast_hosts(data):
     try:
-        # Keep top 30 most recent/fastest verified machine_ids
         items = sorted(data.items(), key=lambda kv: (kv[1].get("pull_s", 999), -kv[1].get("last_ok", 0)))[:30]
         tmp = FAST_HOSTS_FILE + ".tmp"
         with open(tmp, "w") as fh:
@@ -85,33 +93,84 @@ def log(tag, msg):
         print(f"[{time.strftime('%H:%M:%S')}] {tag:<10} {msg}", flush=True)
 
 
-# ---------------------------------------------------------------- config
-def load_config():
+# ---------------------------------------------------------------- config & API key
+def find_vast_api_key(cfg=None) -> str:
+    """Resolve Vast API key from config.env, VAST_API_KEY env var, or ~/.vast_api_key."""
+    for cand in (
+        (cfg or {}).get("VAST_API_KEY", ""),
+        os.environ.get("VAST_API_KEY", ""),
+    ):
+        if cand and cand.strip() and "your-vast-key" not in cand.lower():
+            return cand.strip()
+    for p in (
+        os.path.expanduser("~/.vast_api_key"),
+        os.path.expanduser("~/.config/vastai/vast_api_key"),
+    ):
+        try:
+            k = open(p, encoding="utf-8").read().strip()
+            if k:
+                return k
+        except OSError:
+            pass
+    return ""
+
+
+def load_config(require_launch_secrets: bool = True):
     cfg = dict(DEFAULTS)
     path = os.path.join(HERE, "config.env")
-    if not os.path.exists(path):
-        sys.exit("config.env not found — copy config.env.example to config.env and fill it in.")
-    with open(path) as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            k, v = line.split("=", 1)
-            cfg[k.strip()] = v.split(" #")[0].split("\t#")[0].strip()
-    for k in ("DOCKER_IMAGE", "COMFY_PASSWORD"):
-        if not cfg.get(k) or "change-me" in cfg[k] or "yourgithubname" in cfg[k]:
-            sys.exit(f"Set {k} in config.env first.")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                cfg[k.strip()] = v.split(" #")[0].split("\t#")[0].strip()
+    elif require_launch_secrets:
+        sys.exit("config.env not found — copy config.env.example to config.env and fill in VAST_API_KEY + COMFY_PASSWORD.")
+
+    if require_launch_secrets:
+        for k in ("DOCKER_IMAGE", "COMFY_PASSWORD"):
+            if not cfg.get(k) or "change-me" in cfg[k] or "yourgithubname" in cfg[k]:
+                sys.exit(f"Set {k} in launcher/config.env first.")
     for k, v in cfg.items():
-        if k in ("COMFY_PASSWORD", "COMFY_USER", "EXTRA_NODES", "CIVITAI_TOKEN", "EXTRA_MODELS") or k.startswith("RCLONE_") or re.fullmatch(r"HF_TOKENS?(_?\d+)?", k):
+        if k in ("COMFY_PASSWORD", "COMFY_USER", "VAST_API_KEY", "EXTRA_NODES", "CIVITAI_TOKEN", "EXTRA_MODELS") or k.startswith("RCLONE_") or re.fullmatch(r"HF_TOKENS?(_?\d+)?", k):
             if " " in v:
                 sys.exit(f"{k} must not contain spaces.")
+    cfg["VAST_API_KEY"] = find_vast_api_key(cfg)
     return cfg
 
 
-# ---------------------------------------------------------------- vast CLI wrapper
-def vast(*args, raw=True, check=True):
+# ---------------------------------------------------------------- Vast REST API v0 (stdlib) + CLI fallback
+def vast_rest(cfg, method: str, path: str, body: dict | None = None, timeout: int = 30):
+    key = cfg.get("VAST_API_KEY") or find_vast_api_key(cfg)
+    if not key:
+        raise RuntimeError(
+            "No Vast API key found. Paste your key from https://cloud.vast.ai/account into "
+            "launcher/config.env (VAST_API_KEY=...) or ~/.vast_api_key (or set $env:VAST_API_KEY)."
+        )
+    url = f"{VAST_API_BASE}{path}"
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    headers = {
+        "Authorization": f"Bearer {key}",
+        "Accept": "application/json",
+        "User-Agent": "comfy-h3-launcher/2.0",
+    }
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method.upper())
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read().decode("utf-8", errors="replace").strip()
+            return json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as e:
+        msg = e.read().decode("utf-8", errors="replace").strip()[:400]
+        raise RuntimeError(f"Vast API {method} {path} -> HTTP {e.code}: {msg}") from e
+
+
+def vast_cli(*args, raw=True, check=True):
     if not shutil.which("vastai"):
-        sys.exit("Vast CLI not found. Run:  pip install vastai   then   vastai set api-key YOUR_KEY")
+        raise RuntimeError("Vast CLI not found and VAST_API_KEY not set.")
     cmd = ["vastai", *args] + (["--raw"] if raw else [])
     r = subprocess.run(cmd, capture_output=True, text=True, input="y\n")
     if r.returncode and check:
@@ -125,9 +184,18 @@ def vast(*args, raw=True, check=True):
         raise RuntimeError(f"unexpected output from vastai {' '.join(args[:3])}: {out[:300]}")
 
 
-def show_instance(iid):
+def _use_rest(cfg) -> bool:
+    return bool(cfg.get("VAST_API_KEY") or find_vast_api_key(cfg))
+
+
+def _api_gpu_name(name: str) -> str:
+    """Vast REST /bundles/ expects 'RTX 5090' (spaces), while CLI accepts 'RTX_5090'."""
+    return str(name or "RTX 5090").replace("_", " ").strip()
+
+
+def show_instance(cfg, iid):
     try:
-        d = vast("show", "instance", str(iid))
+        d = vast_rest(cfg, "GET", f"/instances/{iid}/") if _use_rest(cfg) else vast_cli("show", "instance", str(iid))
     except RuntimeError:
         return None
     if isinstance(d, dict) and "instances" in d:
@@ -137,19 +205,46 @@ def show_instance(iid):
     return d or None
 
 
-def my_instances():
-    d = vast("show", "instances") or []
+def my_instances(cfg, all_instances: bool = False):
+    d = vast_rest(cfg, "GET", "/instances/") if _use_rest(cfg) else (vast_cli("show", "instances") or [])
     if isinstance(d, dict):
         d = d.get("instances", [])
-    return [i for i in d if (i.get("label") or "") == LABEL]
+    if all_instances:
+        return list(d or [])
+    return [i for i in (d or []) if (i.get("label") or "") == LABEL]
 
 
-def destroy(iid, why=""):
+def destroy(cfg, iid, why=""):
     try:
-        vast("destroy", "instance", str(iid), "-y", raw=False)
+        if _use_rest(cfg):
+            vast_rest(cfg, "DELETE", f"/instances/{iid}/")
+        else:
+            vast_cli("destroy", "instance", str(iid), "-y", raw=False)
         log(f"#{iid}", f"destroyed {why}".strip())
     except RuntimeError as e:
         log(f"#{iid}", f"!! destroy failed ({e}). Destroy it in the Vast console to stop billing!")
+
+
+def change_bid(cfg, iid, new_price: float) -> bool:
+    """Raise bid price on an active interruptible instance."""
+    p = round(float(new_price), 4)
+    try:
+        if _use_rest(cfg):
+            vast_rest(cfg, "PUT", f"/instances/bid_price/{iid}/", {"client_id": "me", "price": p})
+        else:
+            vast_cli("change", "bid", str(iid), "--price", f"{p:.4f}", raw=False)
+        log(f"#{iid}", f"raised interruptible bid -> ${p:.3f}/hr")
+        return True
+    except RuntimeError as e:
+        log(f"#{iid}", f"bid bump failed: {e}")
+        return False
+
+
+def is_outbid(inst: dict | None) -> bool:
+    if not isinstance(inst, dict):
+        return False
+    blob = " ".join(str(inst.get(k) or "") for k in ("actual_status", "intended_status", "status_msg", "cur_state")).lower()
+    return "outbid" in blob or "preempt" in blob
 
 
 def endpoint(inst):
@@ -174,61 +269,229 @@ def get_json(url, cfg, timeout=15):
     return json.loads(http_get(url, cfg, timeout))
 
 
-# ---------------------------------------------------------------- renting
-def offer_rank_key(o, cfg, fast_hosts):
-    """Prefer remembered fast hosts (Docker image already cached -> ~10s start!), then rank by speed-adjusted
-    effective $/hr so 5-10 Gbps NVMe hosts beat sluggish 1 Gbps SATA hosts when only pennies apart."""
+# ---------------------------------------------------------------- deal-hunter & anti-outbid ranking
+def _boot_dl_cost(offer: dict, cfg: dict) -> float:
+    """Hidden one-time download cost for pulling ~85 GB of H3 + MMAudio models on this host."""
+    dl_gb = float(cfg.get("BOOT_DOWNLOAD_GB") or 85.0)
+    return float(offer.get("inet_down_cost") or 0.0) * dl_gb
+
+
+def _offer_effective_rate(offer: dict, cfg: dict, fast_hosts: dict, *, price_override: float | None = None, est_hours: float = 2.0) -> float:
+    """All-in effective $/hr over an expected session: hourly rate + amortized boot download tax - speed/cache bonus."""
+    num_gpus = max(1, int(offer.get("num_gpus") or cfg.get("NUM_GPUS") or 1))
+    dph = float(price_override if price_override is not None else (offer.get("dph_total") or 99.0))
+    dl_amort = _boot_dl_cost(offer, cfg) / max(0.5, est_hours)
+    inet = float(offer.get("inet_down") or 0.0)
+    disk = float(offer.get("disk_bw") or 0.0)
+    # Up to $0.06/hr bonus for 10+ Gbps network + $0.04/hr bonus for 6+ GB/s NVMe (per pod)
+    speed_bonus = min(0.06, (inet / 10000.0) * 0.04) + min(0.04, (disk / 6000.0) * 0.03)
+    return (dph + dl_amort) / num_gpus - speed_bonus
+
+
+def offer_rank_key(o, cfg, fast_hosts, *, price_override: float | None = None):
     mid = str(o.get("machine_id") or "")
     hit = fast_hosts.get(mid) if cfg.get("PREFER_FAST_HOSTS", "1") != "0" else None
     cached_match = bool(hit and hit.get("image") == cfg["DOCKER_IMAGE"])
-    dph = float(o.get("dph_total") or 99.0)
-    inet = float(o.get("inet_down") or 0.0)
-    disk = float(o.get("disk_bw") or 0.0)
-    # Up to $0.06/hr bonus for 10+ Gbps network + $0.04/hr bonus for 6+ GB/s NVMe (capped at $0.10/hr total)
-    speed_bonus = min(0.06, (inet / 10000.0) * 0.04) + min(0.04, (disk / 6000.0) * 0.03)
-    return (0 if cached_match else 1, hit.get("pull_s", 999) if cached_match else 0, dph - speed_bonus)
+    eff = _offer_effective_rate(o, cfg, fast_hosts, price_override=price_override)
+    return (0 if cached_match else 1, hit.get("pull_s", 999) if cached_match else 0, eff)
 
 
-def search_offers(cfg):
-    min_inet = int(float(cfg.get("MIN_INET_MBIT") or 2000))
-    min_disk = int(float(cfg.get("MIN_DISK_BW") or 1000))
-    max_bw = float(cfg["MAX_BW_COST_PER_TB"]) / 1000.0  # $/GB
+def _search_raw_offers(cfg: dict, offer_type: str, num_gpus: int, max_dph_total: float, inet_req: int, disk_req: int) -> list[dict]:
+    """Query Vast.ai for either 'on-demand' or 'bid' (interruptible) offers."""
+    disk_gb = int(float(cfg.get("DISK_GB") or 180))
+    min_ram_gb = int(float(cfg.get("MIN_RAM_GB") or 64))
+    min_rel = float(cfg.get("MIN_RELIABILITY") or 0.98)
+    max_bw = float(cfg.get("MAX_BW_COST_PER_TB") or 5.0) / 1000.0  # $/GB
+
+    if _use_rest(cfg):
+        payload: dict = {
+            "type": "bid" if offer_type == "bid" else "on-demand",
+            "allocated_storage": disk_gb,
+            "order": [["dph_total", "asc"]],
+            "limit": 80,
+            "verified": {"eq": True},
+            "rentable": {"eq": True},
+            "gpu_name": {"eq": _api_gpu_name(cfg["GPU"])},
+            "num_gpus": {"eq": num_gpus},
+            "direct_port_count": {"gte": 1},
+            "inet_down": {"gte": inet_req},
+            "reliability2": {"gte": min_rel},
+            "disk_space": {"gte": disk_gb},
+            "cpu_ram": {"gte": min_ram_gb * 1024},
+            "cuda_max_good": {"gte": 13.0},
+        }
+        if disk_req > 0:
+            payload["disk_bw"] = {"gte": disk_req}
+        if offer_type == "bid":
+            payload["min_bid"] = {"lte": max_dph_total}
+        else:
+            payload["dph_total"] = {"lte": max_dph_total}
+        res = vast_rest(cfg, "POST", "/bundles/", payload)
+        offers = (res.get("offers") if isinstance(res, dict) else res) or []
+    else:
+        disk_clause = f"disk_bw>={disk_req}" if disk_req > 0 else ""
+        price_field = "min_bid" if offer_type == "bid" else "dph"
+        q = (f"gpu_name={cfg['GPU']} num_gpus={num_gpus} rentable=true verified=true direct_port_count>=1 "
+             f"inet_down>={inet_req} {disk_clause} reliability>{min_rel} "
+             f"disk_space>={disk_gb} cpu_ram>={min_ram_gb} cuda_vers>=13.0 "
+             f"{price_field}<={max_dph_total} {cfg['EXTRA_QUERY']}").strip()
+        cli_args = ["search", "offers", q, "-o", "dph"]
+        if offer_type == "bid":
+            cli_args.insert(2, "--interruptible")
+        offers = vast_cli(*cli_args) or []
+
+    # Strictly filter out hidden bandwidth-tax traps ($/GB download fees!)
+    clean = []
+    for o in offers:
+        if float(o.get("inet_down_cost") or 0.0) > max_bw:
+            continue
+        # Ensure real GPU count & CUDA >= 13.0
+        if int(o.get("num_gpus") or num_gpus) != num_gpus:
+            continue
+        clean.append(o)
+    return clean
+
+
+def search_best_deals(
+    cfg: dict,
+    *,
+    num_gpus: int = 1,
+    want_bid: bool = False,
+    allow_occupied: bool = False,
+    bad_machines: set | None = None,
+    taken_offers: set | None = None,
+) -> list[dict]:
+    """Find best verified deals, cross-checking IDLE_NOW hosts for --bid and auto-upgrading to On-Demand when close!
+
+    Returns ranked list of normalized deal dicts:
+      {offer, mode: "bid"|"on-demand", price_total, price_per_gpu, idle_now, eff_per_gpu, boot_dl_cost, reason}
+    """
+    bad = bad_machines or set()
+    taken = taken_offers or set()
     fast_hosts = load_fast_hosts()
+    min_inet = int(float(cfg.get("MIN_INET_MBIT") or 1500))
+    min_disk = int(float(cfg.get("MIN_DISK_BW") or 1000))
+    max_od_total = float(cfg.get("MAX_PRICE") or 0.80) * num_gpus
+    max_bid_total = float(cfg.get("MAX_BID") or 0.35) * num_gpus
+    cushion_total = float(cfg.get("BID_CUSHION") or 0.02) * num_gpus
+    od_ratio = float(cfg.get("BID_OD_RATIO") or 0.82)
+    od_spread = float(cfg.get("BID_OD_SPREAD") or 0.06) * num_gpus
 
-    # Try strict fast-boot criteria first (CUDA >= 13.0 for cu130 PyTorch + fast NVMe + fast network),
-    # then relax disk_bw / inet_down smoothly if market supply is tight.
     tiers = [(min_inet, min_disk)]
     if min_disk > 0:
         tiers.append((min_inet, 0))
-    if min_inet > 1000:
-        tiers.append((1000, 0))
+    if min_inet > 800:
+        tiers.append((800, 0))
 
     for inet_req, disk_req in tiers:
-        disk_clause = f"disk_bw>={disk_req}" if disk_req > 0 else ""
-        q = (f"gpu_name={cfg['GPU']} num_gpus=1 rentable=true verified=true direct_port_count>=1 "
-             f"inet_down>={inet_req} {disk_clause} reliability>{cfg['MIN_RELIABILITY']} "
-             f"disk_space>={cfg['DISK_GB']} cpu_ram>={cfg['MIN_RAM_GB']} cuda_vers>=13.0 "
-             f"dph<={cfg['MAX_PRICE']} {cfg['EXTRA_QUERY']}").strip()
-        offers = vast("search", "offers", q, "-o", "dph") or []
-        offers = [o for o in offers if (o.get("inet_down_cost") or 0) <= max_bw]
-        if offers:
-            offers.sort(key=lambda o: offer_rank_key(o, cfg, fast_hosts))
-            return offers
+        od_raw = _search_raw_offers(cfg, "on-demand", num_gpus, max_od_total, inet_req, disk_req)
+        od_raw = [o for o in od_raw if o.get("id") not in taken and o.get("machine_id") not in bad]
+        idle_machine_ids = {o.get("machine_id") for o in od_raw if o.get("machine_id") is not None}
+
+        od_deals = []
+        for o in od_raw:
+            dph = float(o.get("dph_total") or 99.0)
+            od_deals.append({
+                "offer": o,
+                "mode": "on-demand",
+                "price_total": round(dph, 4),
+                "price_per_gpu": round(dph / num_gpus, 4),
+                "idle_now": True,
+                "eff_per_gpu": round(_offer_effective_rate(o, cfg, fast_hosts, price_override=dph), 4),
+                "boot_dl_cost": round(_boot_dl_cost(o, cfg), 3),
+                "reason": "on-demand (zero interruption)",
+            })
+        od_deals.sort(key=lambda d: offer_rank_key(d["offer"], cfg, fast_hosts, price_override=d["price_total"]))
+
+        if not want_bid:
+            if od_deals:
+                return od_deals
+            continue
+
+        bid_raw = _search_raw_offers(cfg, "bid", num_gpus, max_bid_total, inet_req, disk_req)
+        bid_raw = [o for o in bid_raw if o.get("id") not in taken and o.get("machine_id") not in bad]
+        best_od_total = od_deals[0]["price_total"] if od_deals else 999.0
+
+        bid_deals = []
+        for o in bid_raw:
+            idle_now = o.get("machine_id") in idle_machine_ids
+            if not idle_now and not allow_occupied:
+                continue  # CRITICAL: prevents instant "Outbid" on GPUs occupied by someone else!
+            min_b = float(o.get("min_bid") or o.get("dph_total") or 99.0)
+            # Add a tiny $0.02/GPU cushion above floor so casual floor bidders don't knock us off
+            target_bid = min(max_bid_total, round(min_b + cushion_total, 4))
+            if target_bid < min_b:
+                continue
+            # Smart Arbitrage: if this bid is already >= 82% of (or within $0.06/GPU of) the cheapest clean On-Demand,
+            # prefer the clean On-Demand deal instead (zero preemption risk for pennies!)
+            if od_deals and (target_bid >= od_ratio * best_od_total or (best_od_total - target_bid) <= od_spread):
+                continue
+            bid_deals.append({
+                "offer": o,
+                "mode": "bid",
+                "price_total": target_bid,
+                "price_per_gpu": round(target_bid / num_gpus, 4),
+                "idle_now": idle_now,
+                "eff_per_gpu": round(_offer_effective_rate(o, cfg, fast_hosts, price_override=target_bid), 4),
+                "boot_dl_cost": round(_boot_dl_cost(o, cfg), 3),
+                "reason": f"IDLE safe-bid (floor ${min_b / num_gpus:.3f} + ${cushion_total / num_gpus:.2f})" if idle_now else "occupied bid",
+            })
+        bid_deals.sort(key=lambda d: (0 if d["idle_now"] else 1, *offer_rank_key(d["offer"], cfg, fast_hosts, price_override=d["price_total"])))
+
+        # Return smart-bids first, followed by best on-demand fallbacks (so if bids are close to OD, OD wins cleanly!)
+        combined = bid_deals + od_deals
+        if combined:
+            return combined
     return []
 
 
-def create(cfg, offer_id):
-    env = ["-p 8188:8188", "-e OPEN_BUTTON_PORT=8188",
-           f"-e COMFY_USER={cfg['COMFY_USER']}", f"-e COMFY_PASSWORD={cfg['COMFY_PASSWORD']}",
-           f"-e MIN_MBPS={cfg['MIN_MBPS']}", f"-e IDLE_MINUTES={cfg['IDLE_MINUTES']}"]
+def _env_dict(cfg: dict) -> dict[str, str]:
+    env = {
+        "-p 8188:8188": "1",
+        "OPEN_BUTTON_PORT": "8188",
+        "COMFY_USER": cfg["COMFY_USER"],
+        "COMFY_PASSWORD": cfg["COMFY_PASSWORD"],
+        "MIN_MBPS": str(cfg["MIN_MBPS"]),
+        "IDLE_MINUTES": str(cfg["IDLE_MINUTES"]),
+    }
     for k in [*sorted(x for x in cfg if re.fullmatch(r"HF_TOKENS?(_?\d+)?", x)),
               "EXTRA_NODES", "CIVITAI_TOKEN", "EXTRA_MODELS", "H3_PRESET", "WORKERS_PER_GPU", "H3_START", "SKIP_MODELS"]:
         if cfg.get(k):
-            env.append(f"-e {k}={cfg[k]}")
-    env += [f"-e {k}={v}" for k, v in cfg.items() if k.startswith("RCLONE_") and v]
-    r = vast("create", "instance", str(offer_id), "--image", cfg["DOCKER_IMAGE"],
-             "--disk", str(cfg["DISK_GB"]), "--env", " ".join(env),
-             "--onstart-cmd", "bash /opt/h3/start.sh", "--ssh", "--direct", "--label", LABEL)
+            env[k] = str(cfg[k])
+    for k, v in cfg.items():
+        if k.startswith("RCLONE_") and v:
+            env[k] = str(v)
+    return env
+
+
+def create(cfg: dict, offer_id: int, *, bid_price: float | None = None):
+    env_map = _env_dict(cfg)
+    if _use_rest(cfg):
+        payload: dict = {
+            "client_id": "me",
+            "image": cfg["DOCKER_IMAGE"],
+            "disk": int(float(cfg["DISK_GB"])),
+            "runtype": "ssh_direct",
+            "onstart": "bash /opt/h3/start.sh",
+            "label": LABEL,
+            "env": env_map,
+        }
+        if bid_price is not None:
+            payload["price"] = round(float(bid_price), 4)
+        r = vast_rest(cfg, "PUT", f"/asks/{offer_id}/", payload)
+    else:
+        env_cli = []
+        for k, v in env_map.items():
+            if k.startswith("-p "):
+                env_cli.append(k)
+            else:
+                env_cli.append(f"-e {k}={v}")
+        args = ["create", "instance", str(offer_id), "--image", cfg["DOCKER_IMAGE"],
+                "--disk", str(cfg["DISK_GB"]), "--env", " ".join(env_cli),
+                "--onstart-cmd", "bash /opt/h3/start.sh", "--ssh", "--direct", "--label", LABEL]
+        if bid_price is not None:
+            args += ["--bid", f"{float(bid_price):.4f}"]
+        r = vast_cli(*args)
     if not r or not r.get("success"):
         raise RuntimeError(f"create failed: {r}")
     return r["new_contract"]
@@ -240,15 +503,37 @@ class Fleet:
         self.taken_offers = set()
 
 
-def wait_ready(cfg, iid, tag):
-    """returns (url, None, pull_s, boot_s) on success or (None, reason, pull_s, boot_s) on failure"""
+def wait_ready(cfg, iid, tag, *, bid_price: float | None = None, max_bid_total: float | None = None, num_gpus: int = 1):
+    """Wait for pull + Studio boot, with LIVE anti-outbid auto-bump & instant dud detection."""
     t0 = time.time(); last_msg = ""
-    # phase 1: container pull + start (3s polling instead of 15s for snappy handoff)
+    cur_bid = float(bid_price) if bid_price is not None else None
+    bump_step = float(cfg.get("BID_BUMP_STEP") or 0.02) * num_gpus
+    bumps = 0
+    outbid_since = None
+
+    # Phase 1: container pull + start (with instant outbid guard!)
     while True:
-        inst = show_instance(iid)
+        inst = show_instance(cfg, iid)
         if inst is None:
             return None, "instance disappeared", time.time() - t0, 0.0
         st = inst.get("actual_status") or inst.get("status") or "?"
+        if is_outbid(inst):
+            if outbid_since is None:
+                outbid_since = time.time()
+            # Try bumping bid within user's hard max_bid cap; otherwise abort fast so zero storage fees accumulate!
+            if cur_bid is not None and max_bid_total is not None and bumps < 3 and (cur_bid + bump_step) <= max_bid_total + 1e-6:
+                cur_bid = round(cur_bid + bump_step, 4)
+                bumps += 1
+                log(tag, f"outbid detected during boot — bumping bid #{bumps} -> ${cur_bid:.3f}/hr (cap ${max_bid_total:.3f})")
+                change_bid(cfg, iid, cur_bid)
+                outbid_since = time.time()
+                time.sleep(8)
+                continue
+            if time.time() - outbid_since >= OUTBID_GRACE_S or cur_bid is None or (max_bid_total is not None and cur_bid + bump_step > max_bid_total):
+                return None, f"outbid above --max-bid (${(max_bid_total or 0)/num_gpus:.3f}/GPU) — switching to next idle host", time.time() - t0, 0.0
+        else:
+            outbid_since = None
+
         if st == "running" and endpoint(inst):
             break
         if st in ("exited", "offline", "unknown") and time.time() - t0 > 90:
@@ -276,15 +561,24 @@ def wait_ready(cfg, iid, tag):
         except Exception:
             s = None
         if s is None:
-            if show_instance(iid) is None:
+            inst2 = show_instance(cfg, iid)
+            if inst2 is None:
                 return None, "instance gone (self-destroyed: likely failed the speed check)", pull_s, time.time() - t1
+            if is_outbid(inst2):
+                if cur_bid is not None and max_bid_total is not None and bumps < 3 and (cur_bid + bump_step) <= max_bid_total + 1e-6:
+                    cur_bid = round(cur_bid + bump_step, 4)
+                    bumps += 1
+                    log(tag, f"outbid during model download — bumping bid #{bumps} -> ${cur_bid:.3f}/hr")
+                    change_bid(cfg, iid, cur_bid)
+                    time.sleep(8)
+                    continue
+                return None, "outbid during model download", pull_s, time.time() - t1
             if time.time() - last_ok > UNREACHABLE_LIMIT:
                 return None, "port 8188 never became reachable", pull_s, time.time() - t1
             continue
         phase = s.get("phase")
         if phase in ("slow", "error"):
             return None, s.get("message", phase), pull_s, time.time() - t1
-        # (the instance judges its own speed — best stretch of its first 2 minutes — and reports phase "slow")
         if phase == "ready":
             try:
                 get_json(url + "/system_stats", cfg)
@@ -297,41 +591,48 @@ def wait_ready(cfg, iid, tag):
             return None, "boot took too long", pull_s, time.time() - t1
 
 
-def provision(cfg, fleet, n, results):
-    tag = f"gpu{n}"
+def provision(cfg, fleet, n, results, *, num_gpus: int = 1, want_bid: bool = False, allow_occupied: bool = False):
+    tag = f"pod{n}"
+    max_bid_total = float(cfg.get("MAX_BID") or 0.35) * num_gpus
     for attempt in range(1, int(cfg["MAX_ATTEMPTS"]) + 1):
         with PICK_LOCK:
             try:
-                offers = search_offers(cfg)
+                deals = search_best_deals(
+                    cfg, num_gpus=num_gpus, want_bid=want_bid, allow_occupied=allow_occupied,
+                    bad_machines=fleet.bad_machines, taken_offers=fleet.taken_offers,
+                )
             except RuntimeError as e:
                 log(tag, f"search failed: {e}"); time.sleep(15); continue
-            offers = [o for o in offers if o["id"] not in fleet.taken_offers
-                      and o.get("machine_id") not in fleet.bad_machines]
-            if not offers:
-                log(tag, "no matching offers right now — raise MAX_PRICE or lower MIN_INET_MBIT. Retrying in 45s")
-                time.sleep(45); continue
-            o = offers[0]
+            if not deals:
+                log(tag, "no matching good deals right now — raise --max-bid / MAX_PRICE or lower MIN_INET_MBIT. Retrying in 30s")
+                time.sleep(30); continue
+            deal = deals[0]
+            o = deal["offer"]
             fleet.taken_offers.add(o["id"])
             cached = str(o.get("machine_id") or "") in load_fast_hosts()
-        log(tag, f"try {attempt}: renting offer {o['id']} ${o.get('dph_total', 0):.3f}/hr, "
-                 f"{o.get('inet_down', 0):.0f} Mbit, {o.get('disk_bw', 0):.0f} MB/s disk, "
-                 f"{o.get('geolocation', '?')}{' [CACHED HOST]' if cached else ''}")
+        bid_p = deal["price_total"] if deal["mode"] == "bid" else None
+        log(tag, f"try {attempt}: [{deal['mode'].upper()}] offer {o['id']} ({num_gpus}x {cfg['GPU']}) "
+                 f"${deal['price_per_gpu']:.3f}/GPU-hr (${deal['price_total']:.3f}/hr total, dl=${deal['boot_dl_cost']:.2f}), "
+                 f"{o.get('inet_down', 0):.0f} Mbit, {o.get('disk_bw', 0):.0f} MB/s NVMe, "
+                 f"{o.get('geolocation', '?')} · {deal['reason']}{' [CACHED HOST]' if cached else ''}")
         try:
-            iid = create(cfg, o["id"])
+            iid = create(cfg, o["id"], bid_price=bid_p)
         except RuntimeError as e:
-            log(tag, f"{e} — trying another"); continue
+            log(tag, f"{e} — trying next deal"); continue
         tag_i = f"{tag}#{iid}"
-        url, why, pull_s, boot_s = wait_ready(cfg, iid, tag_i)
+        url, why, pull_s, boot_s = wait_ready(
+            cfg, iid, tag_i, bid_price=bid_p, max_bid_total=max_bid_total if bid_p is not None else None, num_gpus=num_gpus
+        )
         if url:
             record_fast_host(o.get("machine_id"), cfg, pull_s, boot_s, o)
             log(tag_i, f"READY in {pull_s + boot_s:.0f}s (pull {pull_s:.0f}s + boot {boot_s:.0f}s) -> {url} (user: {cfg['COMFY_USER']})")
-            results[n] = {"id": iid, "url": url}
+            results[n] = {"id": iid, "url": url, "mode": deal["mode"], "bid": bid_p, "num_gpus": num_gpus}
             return
-        log(tag_i, f"DUD: {why} — replacing")
+        log(tag_i, f"DUD: {why} — destroying & replacing")
         fleet.bad_machines.add(o.get("machine_id"))
         drop_fast_host(o.get("machine_id"))
-        if show_instance(iid) is not None:
-            destroy(iid, "(dud)")
+        if show_instance(cfg, iid) is not None:
+            destroy(cfg, iid, "(dud/outbid)")
     log(tag, f"gave up after {cfg['MAX_ATTEMPTS']} hosts")
 
 
@@ -372,9 +673,9 @@ def sync_instance(cfg, iid, url):
     return n
 
 
-def running_targets():
+def running_targets(cfg):
     out = []
-    for i in my_instances():
+    for i in my_instances(cfg):
         url = endpoint(i)
         if url and (i.get("actual_status") == "running"):
             out.append((i["id"], url))
@@ -383,11 +684,27 @@ def running_targets():
 
 def mirror_loop(cfg, targets):
     print(f"\nMirroring outputs to {OUT_ROOT} every 20s.  Press Ctrl+C to stop.\n", flush=True)
+    max_bid_per_gpu = float(cfg.get("MAX_BID") or 0.35)
+    bump_per_gpu = float(cfg.get("BID_BUMP_STEP") or 0.02)
     try:
         while targets:
             for iid, url in list(targets):
-                if show_instance(iid) is None:
+                inst = show_instance(cfg, iid)
+                if inst is None:
                     log(f"#{iid}", "instance is gone (idle auto-destroy or manual)"); targets.remove((iid, url))
+                    continue
+                if is_outbid(inst):
+                    ng = max(1, int(inst.get("num_gpus") or 1))
+                    cur = float(inst.get("dph_base") or inst.get("dph_total") or 0.0)
+                    cap = max_bid_per_gpu * ng
+                    nxt = round(cur + bump_per_gpu * ng, 4)
+                    if nxt <= cap + 1e-6:
+                        log(f"#{iid}", f"OUTBID while running! Auto-bumping bid -> ${nxt:.3f}/hr (cap ${cap:.3f})")
+                        change_bid(cfg, iid, nxt)
+                    else:
+                        log(f"#{iid}", f"OUTBID above cap ${cap:.3f}/hr — destroying to stop storage billing (finished outputs already saved!)")
+                        destroy(cfg, iid, "(outbid)")
+                        targets.remove((iid, url))
                     continue
                 sync_instance(cfg, iid, url)
             time.sleep(20)
@@ -399,17 +716,46 @@ def mirror_loop(cfg, targets):
         ans = input(f"Destroy {len(targets)} instance(s) now and stop billing? [Y/n] ").strip().lower()
         if ans in ("", "y", "yes"):
             for iid, _ in targets:
-                destroy(iid)
+                destroy(cfg, iid)
         else:
             print(f"Left running. They self-destroy after {cfg['IDLE_MINUTES']} idle minutes, "
                   f"or run:  python h3.py down")
 
 
 # ---------------------------------------------------------------- commands
-def cmd_up(cfg, count):
+def cmd_scout(cfg, *, num_gpus: int = 1, want_bid: bool = True, allow_occupied: bool = False):
+    """Preview the best live Vast.ai deals ($0, rents nothing)."""
+    deals = search_best_deals(cfg, num_gpus=num_gpus, want_bid=want_bid, allow_occupied=allow_occupied)
+    if not deals:
+        print(f"No {num_gpus}x {cfg['GPU']} deals matched (CUDA>=13.0, MAX_BID=${cfg['MAX_BID']}/GPU, MAX_PRICE=${cfg['MAX_PRICE']}/GPU, <=${cfg['MAX_BW_COST_PER_TB']}/TB dl).")
+        return
+    print(f"\nTOP LIVE {num_gpus}x {cfg['GPU']} DEALS (CUDA >= 13.0, low bandwidth fee, ranked by true all-in $/GPU-hr):")
+    print(f"{'#':>2}  {'MODE':9}  {'$/GPU-hr':>8}  {'TOTAL/hr':>8}  {'BOOT DL':>7}  {'NET':>7}  {'NVME':>7}  {'REL':>5}  {'IDLE':4}  NOTES")
+    print("-" * 105)
+    for idx, d in enumerate(deals[:10], 1):
+        o = d["offer"]
+        print(
+            f"{idx:2d}  {d['mode'].upper():9}  ${d['price_per_gpu']:7.3f}  ${d['price_total']:7.3f}  "
+            f"${d['boot_dl_cost']:6.2f}  {float(o.get('inet_down') or 0):5.0f}Mb  {float(o.get('disk_bw') or 0):5.0f}MB  "
+            f"{float(o.get('reliability2') or 0):5.3f}  {'YES' if d['idle_now'] else 'NO':4}  "
+            f"offer={o['id']} · {o.get('geolocation', '?')} · {d['reason']}"
+        )
+    best = deals[0]
+    print(f"\nBEST PICK: {best['mode'].upper()} offer {best['offer']['id']} @ ${best['price_per_gpu']:.3f}/GPU-hr "
+          f"(effective ${best['eff_per_gpu']:.3f}/GPU-hr after download + speed bonus).")
+
+
+def cmd_up(cfg, count, *, num_gpus: int = 1, want_bid: bool = False, allow_occupied: bool = False):
     fleet, results = Fleet(), {}
-    threads = [threading.Thread(target=provision, args=(cfg, fleet, n, results), daemon=True)
-               for n in range(1, count + 1)]
+    threads = [
+        threading.Thread(
+            target=provision,
+            args=(cfg, fleet, n, results),
+            kwargs={"num_gpus": num_gpus, "want_bid": want_bid, "allow_occupied": allow_occupied},
+            daemon=True,
+        )
+        for n in range(1, count + 1)
+    ]
     for t in threads:
         t.start(); time.sleep(2)
     try:
@@ -418,25 +764,27 @@ def cmd_up(cfg, count):
                 t.join(1)
     except KeyboardInterrupt:
         print("\nCancelled — destroying anything that was rented…")
-        for i in my_instances():
-            destroy(i["id"])
+        for i in my_instances(cfg):
+            destroy(cfg, i["id"])
         return
     if not results:
         sys.exit("No GPU came up. Check the messages above.")
-    print("\n" + "=" * 70)
+    print("\n" + "=" * 76)
     for n, r in sorted(results.items()):
-        print(f"  GPU {n}:  {r['url']}      login: {cfg['COMFY_USER']} / (your COMFY_PASSWORD)")
-    print("=" * 70)
+        print(f"  POD {n} ({r['num_gpus']}x {cfg['GPU']} · {r['mode'].upper()}):  {r['url']}   login: {cfg['COMFY_USER']}")
+    print("=" * 76)
     mirror_loop(cfg, [(r["id"], r["url"]) for r in results.values()])
 
 
 def cmd_status(cfg):
-    inst = my_instances()
+    inst = my_instances(cfg)
     if not inst:
         print("No H3 instances running (nothing is billing)."); return
     for i in inst:
         url = endpoint(i); extra = ""
-        if url:
+        if is_outbid(i):
+            extra = "OUTBID (stopped — run `python h3.py down` or bump bid!)"
+        elif url:
             try:
                 s = get_json(url + "/h3-status", cfg, timeout=8)
                 extra = s.get("message", "")
@@ -448,30 +796,47 @@ def cmd_status(cfg):
 
 
 def cmd_down(cfg):
-    inst = my_instances()
+    inst = my_instances(cfg)
     if not inst:
         print("Nothing to destroy."); return
     for i in inst:
         url = endpoint(i)
         if url:
             sync_instance(cfg, i["id"], url)
-        destroy(i["id"])
+        destroy(cfg, i["id"])
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["up", "status", "watch", "sync", "down"])
-    ap.add_argument("--count", type=int, default=1, help="how many GPUs to rent (up)")
+    ap.add_argument("command", choices=["scout", "up", "status", "watch", "sync", "down"])
+    ap.add_argument("--count", type=int, default=1, help="how many separate pods to rent (up)")
+    ap.add_argument("--gpus", type=int, default=0, help="GPUs per pod (e.g. 1 for A/B test, 4 or 8 for full waves)")
+    ap.add_argument("--bid", action="store_true", help="smart low-bid on IDLE hosts (auto-upgrades to on-demand if close)")
+    ap.add_argument("--max-bid", type=float, default=None, help="hard max $/GPU-hr cap for --bid (default from config.env: 0.35)")
+    ap.add_argument("--max-price", type=float, default=None, help="hard max $/GPU-hr cap for on-demand")
+    ap.add_argument("--preset", default="", help="override H3_PRESET on rented pod (e.g. video, real, anime_fast)")
+    ap.add_argument("--allow-occupied", action="store_true", help="allow bidding on already-occupied interruptible hosts")
     a = ap.parse_args()
-    cfg = load_config()
-    if a.command == "up":
-        cmd_up(cfg, max(1, a.count))
+
+    cfg = load_config(require_launch_secrets=(a.command == "up"))
+    if a.max_bid is not None:
+        cfg["MAX_BID"] = str(a.max_bid)
+    if a.max_price is not None:
+        cfg["MAX_PRICE"] = str(a.max_price)
+    if a.preset:
+        cfg["H3_PRESET"] = a.preset.strip()
+    num_gpus = max(1, int(a.gpus or cfg.get("NUM_GPUS") or 1))
+
+    if a.command == "scout":
+        cmd_scout(cfg, num_gpus=num_gpus, want_bid=True if a.bid else True, allow_occupied=a.allow_occupied)
+    elif a.command == "up":
+        cmd_up(cfg, max(1, a.count), num_gpus=num_gpus, want_bid=a.bid, allow_occupied=a.allow_occupied)
     elif a.command == "status":
         cmd_status(cfg)
     elif a.command == "watch":
-        mirror_loop(cfg, running_targets())
+        mirror_loop(cfg, running_targets(cfg))
     elif a.command == "sync":
-        for iid, url in running_targets():
+        for iid, url in running_targets(cfg):
             sync_instance(cfg, iid, url)
     elif a.command == "down":
         cmd_down(cfg)
