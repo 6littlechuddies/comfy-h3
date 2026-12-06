@@ -15854,22 +15854,25 @@ def _ab_stage1_frame0_graph(
     clip = add("CLIPLoader", {"clip_name": k_clip, "type": "krea2", "device": "default"})
     vae = add("VAELoader", {"vae_name": k_vae})
     im_a = add("LoadImage", {"image": frame0_inp}, "Source Frame 0")
+    sc_a = add("ImageScaleToTotalPixels", {"image": [im_a, 0], "upscale_method": "lanczos", "megapixels": 0.95, "resolution_steps": 16})
+    lat_a = add("VAEEncode", {"pixels": [sc_a, 0], "vae": [vae, 0]})
     im_b = add("LoadImage", {"image": char_ref_inp}, "Target Character Ref")
-    prompt = f"In Image A, replace the woman with the exact adult woman from Image B ({char_desc}), preserving her exact face, eyes, hair, skin tone, and body proportions from Image B while matching the exact pose, framing, lighting, and room background of Image A. Natural candid photography."
-    cond = add(
-        "Krea2IdentityEdit",
+    sc_b = add("ImageScaleToTotalPixels", {"image": [im_b, 0], "upscale_method": "lanczos", "megapixels": 0.75, "resolution_steps": 16})
+    lat_b = add("VAEEncode", {"pixels": [sc_b, 0], "vae": [vae, 0]})
+    patched = add(
+        "Krea2EditModelPatch",
         {
-            "model": model, "clip": [clip, 0], "vae": [vae, 0], "image_a": [im_a, 0], "image_b": [im_b, 0],
-            "prompt": prompt, "resolution": 1024, "ref_boost": 1.5,
-            "ref_position_a": "aligned (trained)", "ref_position": "beside (right of target)",
+            "model": model, "source_latent": [lat_a, 0], "ref_boost": 1.6, "ref_boost_a": 1.0,
+            "fit_mode": "fit", "vae": [vae, 0], "source_image": [sc_a, 0], "target_latent": [lat_a, 0],
+            "source_latent_b": [lat_b, 0], "source_image_b": [sc_b, 0],
+            "ref_position": "beside (right of target)", "ref_position_a": "aligned (trained)",
         },
         "Krea 2 Frame-0 Swap",
     )
-    noise = add("RandomNoise", {"noise_seed": int(seed)})
-    guider = add("BasicGuider", {"model": [cond, 0], "conditioning": [cond, 1]})
-    samp = add("KSamplerSelect", {"sampler_name": "euler"})
-    sig = add("BasicScheduler", {"model": [cond, 0], "scheduler": "simple", "steps": 8, "denoise": 1.0})
-    out = add("SamplerCustomAdvanced", {"noise": [noise, 0], "guider": [guider, 0], "sampler": [samp, 0], "sigmas": [sig, 0], "latent_image": [cond, 2]})
+    prompt = f"In Image A, replace the woman with the exact adult woman from Image B ({char_desc}), preserving her exact face, eyes, hair, skin tone, and body proportions from Image B while matching the exact pose, framing, lighting, and room background of Image A. Natural candid photography."
+    pos = add("Krea2EditGroundedEncode", {"clip": [clip, 0], "prompt": prompt, "grounding_px": 768, "system_prompt": "", "image": [sc_a, 0], "image_b": [sc_b, 0]})
+    neg = add("Krea2EditGroundedEncode", {"clip": [clip, 0], "prompt": "", "grounding_px": 768, "system_prompt": "", "image": [sc_a, 0], "image_b": [sc_b, 0]})
+    out = add("KSampler", {"model": [patched, 0], "seed": int(seed), "steps": 8, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "positive": [pos, 0], "negative": [neg, 0], "latent_image": [lat_a, 0], "denoise": 1.0})
     dec = add("VAEDecode", {"samples": [out, 0], "vae": [vae, 0]})
     add("SaveImage", {"images": [dec, 0], "filename_prefix": prefix}, "result")
     return g
@@ -16233,7 +16236,7 @@ async def _ab_request_groups(session: aiohttp.ClientSession, groups: list[str], 
             await asyncio.sleep(2)
             continue
         by_id = {g.get("id"): g for g in (dl.get("groups") or []) if isinstance(g, dict)}
-        pending = [g for g in groups if g in by_id and not by_id[g].get("done")]
+        pending = [g for g in groups if g in by_id and by_id[g].get("state") not in ("done", "error") and not by_id[g].get("done")]
         if not pending:
             _wave_log(run, f"All missing model groups ready: {', '.join(groups)}")
             return
@@ -16268,8 +16271,17 @@ async def _ab_run_task(run: dict):
             # Auto-download missing groups ONLY when user checked auto_download
             if run.get("auto_download", True):
                 need: list[str] = []
-                if any(a.get("requires_viggle") for a in arms_to_run) and not models_ok.get("viggle_swap"):
-                    need.append("viggle")
+                if not models_ok.get("fl2va") or not models_ok.get("vae_fp16") or not models_ok.get("h3_clip"):
+                    need.append("video")
+                if not models_ok.get("realism_lora"):
+                    need.append("hreal")
+                if any(a.get("requires_viggle") for a in arms_to_run):
+                    if not models_ok.get("viggle_swap"):
+                        need.append("viggle")
+                    if not _wave_resolve_asset("krea2_identity_edit_v2.safetensors", env.get("loras") or {}):
+                        need.append("kedit2")
+                    if not _wave_resolve_asset("qwen3VL4BAbliteratedComfyui_v10_full_fp8.safetensors", env.get("clips") or {}):
+                        need.append("krea_te")
                 if any(a.get("requires_flashvsr") for a in arms_to_run) and not models_ok.get("flashvsr_turbo"):
                     need.append("flashvsr")
                 if not models_ok.get("mmaudio_nsfw"):
@@ -16294,14 +16306,6 @@ async def _ab_run_task(run: dict):
             dna_b = _wave_classify_dna(char_b) if char_b else dna_a
             char_b_desc = ", ".join(filter(None, ["adult woman", dna_b.get("ethnicity"), dna_b.get("hair"), dna_b.get("keep_always")])) or f"adult woman {run.get('swap_char_name') or run['char_name']}"
 
-            # Resolve & stage swap target's cover photo once
-            picked_b = _h3_wave_pick_anchor_and_refmod(char_b, (run.get("_waves") or [{}])[0])
-            if not picked_b.get("anchor"):
-                raise RuntimeError("No front/cover picture found for swap target character")
-            await _cloud_ensure_ref(picked_b["anchor"])
-            char_b_inp = await asyncio.to_thread(_wave_to_input_local, picked_b["anchor"])
-            char_b_path = os.path.join(INPUT, *char_b_inp.split("/"))
-
             custom_vid_inp = str(run.get("source_video_inp") or "").strip()
             catalog = _load_h3_video_waves()
             waves_by_id = {w["id"]: w for w in (catalog.get("waves") or [])}
@@ -16320,6 +16324,14 @@ async def _ab_run_task(run: dict):
                 is_explicit = str(wave.get("rating") or "explicit").lower() != "suggestive"
                 seed = int(run.get("seed") or 4205090) + w_idx * 101
                 w_entry["seed"] = seed
+
+                # Pick wave-matched anchor for swap target B too (nude anchor for explicit waves, clothed cover for suggestive hover!)
+                picked_b = _h3_wave_pick_anchor_and_refmod(char_b, wave, shot=shot)
+                if not picked_b.get("anchor"):
+                    raise RuntimeError("No front/cover picture found for swap target character")
+                await _cloud_ensure_ref(picked_b["anchor"])
+                char_b_inp = await asyncio.to_thread(_wave_to_input_local, picked_b["anchor"])
+                char_b_path = os.path.join(INPUT, *char_b_inp.split("/"))
 
                 picked_a = _h3_wave_pick_anchor_and_refmod(char_a, wave, shot=shot)
                 if not picked_a.get("anchor"):
