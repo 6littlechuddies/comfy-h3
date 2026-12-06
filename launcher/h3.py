@@ -14,13 +14,14 @@ h3.py — one-command ComfyUI + MiniMax H3 on Vast.ai (with Smart Low-Bid & Anti
 Works with pure Python stdlib via Vast REST API v0 (no `pip install vastai` needed — just set VAST_API_KEY
 in config.env, env var, or ~/.vast_api_key), OR falls back to the `vastai` CLI if installed.
 """
-import argparse, base64, json, os, re, shutil, subprocess, sys, threading, time
+import argparse, base64, json, os, re, shutil, subprocess, sys, threading, time, webbrowser
 import urllib.error, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LABEL = "h3-kit"
 OUT_ROOT = os.path.join(HERE, "outputs")
 FAST_HOSTS_FILE = os.path.join(HERE, ".fast_hosts.json")
+LAST_RENTAL_FILE = os.path.join(os.path.expanduser("~"), ".h3", "last_rental.json")
 VAST_API_BASE = "https://console.vast.ai/api/v0"
 PRINT_LOCK = threading.Lock()
 PICK_LOCK = threading.Lock()
@@ -745,7 +746,51 @@ def cmd_scout(cfg, *, num_gpus: int = 1, want_bid: bool = True, allow_occupied: 
           f"(effective ${best['eff_per_gpu']:.3f}/GPU-hr after download + speed bonus).")
 
 
-def cmd_up(cfg, count, *, num_gpus: int = 1, want_bid: bool = False, allow_occupied: bool = False):
+def save_last_rental(url: str, iid, cfg: dict):
+    """Remember the active rental URL locally so Studio/CLI tools auto-connect without copy/pasting IP:port."""
+    try:
+        u = str(url or "").strip().rstrip("/")
+        if u.startswith("https://"):
+            u = "http://" + u[len("https://"):]
+        if not u:
+            return
+        os.makedirs(os.path.dirname(LAST_RENTAL_FILE), exist_ok=True)
+        payload = {
+            "id": iid,
+            "url": u,
+            "studio_url": f"{u}/studio/",
+            "user": cfg.get("COMFY_USER") or "admin",
+            "password": cfg.get("COMFY_PASSWORD") or "123",
+            "updated_at": time.time(),
+        }
+        tmp = LAST_RENTAL_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2)
+        os.replace(tmp, LAST_RENTAL_FILE)
+    except OSError:
+        pass
+
+
+def get_active_rental(cfg: dict) -> tuple[int | None, str | None]:
+    """Return (instance_id, http_url) of the currently running H3 rental from Vast API or ~/.h3/last_rental.json."""
+    try:
+        for i in my_instances(cfg):
+            u = endpoint(i)
+            if u and not is_outbid(i):
+                save_last_rental(u, i.get("id"), cfg)
+                return i.get("id"), u
+    except Exception:
+        pass
+    try:
+        d = json.load(open(LAST_RENTAL_FILE, encoding="utf-8"))
+        if isinstance(d, dict) and d.get("url"):
+            return d.get("id"), str(d["url"]).rstrip("/")
+    except (OSError, ValueError):
+        pass
+    return None, None
+
+
+def cmd_up(cfg, count, *, num_gpus: int = 1, want_bid: bool = False, allow_occupied: bool = False, open_browser: bool = True):
     fleet, results = Fleet(), {}
     threads = [
         threading.Thread(
@@ -770,10 +815,45 @@ def cmd_up(cfg, count, *, num_gpus: int = 1, want_bid: bool = False, allow_occup
     if not results:
         sys.exit("No GPU came up. Check the messages above.")
     print("\n" + "=" * 76)
+    first_r = None
     for n, r in sorted(results.items()):
-        print(f"  POD {n} ({r['num_gpus']}x {cfg['GPU']} · {r['mode'].upper()}):  {r['url']}   login: {cfg['COMFY_USER']}")
+        if first_r is None:
+            first_r = r
+        save_last_rental(r["url"], r["id"], cfg)
+        print(f"  POD {n} ({r['num_gpus']}x {cfg['GPU']} · {r['mode'].upper()}):  {r['url']}/studio/   login: {cfg['COMFY_USER']}")
     print("=" * 76)
+    if open_browser and first_r:
+        try:
+            webbrowser.open(f"{first_r['url']}/studio/")
+            print(f"Opened Studio in your browser -> {first_r['url']}/studio/ (saved to {LAST_RENTAL_FILE})")
+        except Exception:
+            pass
     mirror_loop(cfg, [(r["id"], r["url"]) for r in results.values()])
+
+
+def cmd_open(cfg):
+    _, url = get_active_rental(cfg)
+    if not url:
+        sys.exit("No running H3 rental found. Start one first with:  python launcher/h3.py up --bid")
+    studio = f"{url}/studio/"
+    print(f"Opening Studio -> {studio}")
+    webbrowser.open(studio)
+
+
+def cmd_ab(cfg, extra_args: list[str]):
+    _, url = get_active_rental(cfg)
+    if not url:
+        sys.exit("No running H3 rental found. Start one first with:  python launcher/h3.py up --bid")
+    bench = os.path.join(os.path.dirname(HERE), "scripts", "viggle_vs_h3_ab_benchmark.py")
+    cmd = [
+        sys.executable, bench,
+        "--url", url,
+        "--user", cfg.get("COMFY_USER") or "admin",
+        "--password", cfg.get("COMFY_PASSWORD") or "123",
+        *extra_args,
+    ]
+    print(f"Auto-connected to {url} -> running 6-Arm A/B Benchmark...")
+    raise SystemExit(subprocess.call(cmd))
 
 
 def cmd_status(cfg):
@@ -808,7 +888,7 @@ def cmd_down(cfg):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["scout", "up", "status", "watch", "sync", "down"])
+    ap.add_argument("command", choices=["scout", "up", "status", "watch", "sync", "down", "open", "ab"])
     ap.add_argument("--count", type=int, default=1, help="how many separate pods to rent (up)")
     ap.add_argument("--gpus", type=int, default=0, help="GPUs per pod (e.g. 1 for A/B test, 4 or 8 for full waves)")
     ap.add_argument("--bid", action="store_true", help="smart low-bid on IDLE hosts (auto-upgrades to on-demand if close)")
@@ -816,7 +896,8 @@ def main():
     ap.add_argument("--max-price", type=float, default=None, help="hard max $/GPU-hr cap for on-demand")
     ap.add_argument("--preset", default="", help="override H3_PRESET on rented pod (e.g. video, real, anime_fast)")
     ap.add_argument("--allow-occupied", action="store_true", help="allow bidding on already-occupied interruptible hosts")
-    a = ap.parse_args()
+    ap.add_argument("--no-open", action="store_true", help="do not auto-open Studio in browser when up finishes")
+    a, unknown = ap.parse_known_args()
 
     cfg = load_config(require_launch_secrets=(a.command == "up"))
     if a.max_bid is not None:
@@ -830,7 +911,7 @@ def main():
     if a.command == "scout":
         cmd_scout(cfg, num_gpus=num_gpus, want_bid=True if a.bid else True, allow_occupied=a.allow_occupied)
     elif a.command == "up":
-        cmd_up(cfg, max(1, a.count), num_gpus=num_gpus, want_bid=a.bid, allow_occupied=a.allow_occupied)
+        cmd_up(cfg, max(1, a.count), num_gpus=num_gpus, want_bid=a.bid, allow_occupied=a.allow_occupied, open_browser=not a.no_open)
     elif a.command == "status":
         cmd_status(cfg)
     elif a.command == "watch":
@@ -840,6 +921,10 @@ def main():
             sync_instance(cfg, iid, url)
     elif a.command == "down":
         cmd_down(cfg)
+    elif a.command == "open":
+        cmd_open(cfg)
+    elif a.command == "ab":
+        cmd_ab(cfg, unknown)
 
 
 if __name__ == "__main__":

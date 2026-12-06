@@ -1826,10 +1826,24 @@ def run_live(args: argparse.Namespace) -> int:
     return 0
 
 
+def _auto_discover_rental() -> tuple[str, str, str]:
+    """Read last active rental from ~/.h3/last_rental.json so users never copy/paste IP:port."""
+    p = Path.home() / ".h3" / "last_rental.json"
+    if p.exists():
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(d, dict) and d.get("url"):
+                return str(d["url"]).rstrip("/"), str(d.get("user") or "admin"), str(d.get("password") or "123")
+        except Exception:
+            pass
+    return "", "admin", "123"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="6-Arm Viggle Remake vs MiniMax H3 + FlashVSR+ 2x A/B Benchmark")
     ap.add_argument("--dry-run", action="store_true", help="Offline $0/hr verification of all ComfyUI graphs + HTML scorecard")
-    ap.add_argument("--url", default="", help="Vast.ai H3 Studio rental URL (ALWAYS http://<ip>:<port>)")
+    ap.add_argument("--url", default="", help="Vast.ai H3 Studio rental URL (or 'auto' to auto-connect to active rental)")
+    ap.add_argument("--auto", action="store_true", help="Auto-discover your running Vast.ai rental URL without copy/pasting")
     ap.add_argument("--user", default="admin")
     ap.add_argument("--password", default="123")
     ap.add_argument("--char", default="Tiva", help="Primary character for Arms 1-3 (and master <Video 1>)")
@@ -1843,6 +1857,15 @@ def main() -> int:
     ap.add_argument("--out", default=str(DEFAULT_OUT), help="Output directory for clips, zoom strips, and JSON")
     ap.add_argument("--html-out", default="", help="Optional explicit path for HTML scorecard output")
     args = ap.parse_args()
+    if args.auto or args.url.strip().lower() == "auto":
+        u, usr, pwd = _auto_discover_rental()
+        if not u:
+            raise SystemExit("No saved active rental found in ~/.h3/last_rental.json. Run `python launcher/h3.py up --bid` or open the A/B Benchmark panel inside Studio.")
+        args.url = u
+        if args.user == "admin":
+            args.user = usr
+        if args.password == "123":
+            args.password = pwd
     if args.dry_run or not args.url:
         return run_dry_run(args)
     return run_live(args)

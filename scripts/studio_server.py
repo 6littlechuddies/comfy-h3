@@ -14594,6 +14594,7 @@ async def _h3_wave_comfy_info(session: aiohttp.ClientSession) -> dict:
         "has_sigma_shift": False,
         "has_mmaudio": False,
         "has_flashvsr": False,
+        "has_viggle": False,
     }
 
     async def _fetch_combo(node: str, field: str, dst: dict[str, str]):
@@ -14631,6 +14632,7 @@ async def _h3_wave_comfy_info(session: aiohttp.ClientSession) -> dict:
         _check_node("MiniMaxH3SigmaShift", "has_sigma_shift"),
         _check_node("MMAudioSampler", "has_mmaudio"),
         _check_node("FlashVSR_SM_Decoder", "has_flashvsr"),
+        _check_node("RemakeConditioning", "has_viggle"),
     )
 
     unets = base.get("unets") or {}
@@ -14682,6 +14684,8 @@ async def _h3_wave_comfy_info(session: aiohttp.ClientSession) -> dict:
             "mmaudio_nsfw": bool(flags["has_mmaudio"] and has_mm_utils and _wave_resolve_asset(_H3_MMAUDIO_NSFW, mmaudio_models)),
             "mmaudio_base": bool(flags["has_mmaudio"] and has_mm_utils and _wave_resolve_asset(_H3_MMAUDIO_BASE, mmaudio_models)),
             "flashvsr_turbo": bool(flags["has_flashvsr"] and has_fvsr_weights),
+            "viggle_swap": bool(flags["has_viggle"] and _wave_resolve_asset("viggle_remake_swap_pruned_int8_convrot.safetensors", unets)),
+            "qwen21": bool(_wave_resolve_asset("qwen_image_2.1_int8_convrot.safetensors", unets)),
         },
     }
 
@@ -15582,6 +15586,1054 @@ async def h3_waves_cancel(req):
     return web.json_response(_wave_public(r))
 
 
+# ==============================================================================
+# STANDALONE 6-ARM A/B BENCHMARK & OBJECTIVE METRICS PANEL (/studio-api/ab-bench)
+# On-demand only (never auto-runs at boot) — zero URL copy-paste, runs locally on rental!
+# ==============================================================================
+AB_BENCH_RUNS: dict[str, dict] = {}
+_AB_RUNS_FILE = os.path.join(STATE, "ab_bench_runs.json")
+_AB_ULTRA_BASELINE_SEC = 185.0
+
+_AB_ARMS: list[dict] = [
+    {
+        "id": "arm1_h3_budget",
+        "short": "Arm 1 · H3 Budget 6s",
+        "family": "h3_i2v",
+        "badge": "CHEAPEST I2V",
+        "tagline": "Pure I2V · 576×1024 · 20 steps · EasyCache · FP16 VAE",
+        "output_res": "576×1024",
+        "est_sec_5090": 48.0,
+        "proj_likeness": 84.0,
+        "proj_sharpness": 79.0,
+        "proj_stability": 87.0,
+        "proj_drift": -4.2,
+        "nsfw_grade": "A+ (Native H3 + 12 Deooeo LoRAs)",
+        "opts": {
+            "engine": "budget_clean", "aspect": "9:16", "megapixels": 0.55, "steps": 20, "max_duration_sec": 6,
+            "audio_engine": "mmaudio_nsfw", "voice_mode": "nonverbal", "saliva_foley_boost": True,
+            "refmod_enabled": False, "first_block_cache": True, "fast_attn": True,
+            "use_realism_lora": True, "use_mystic_lora": True, "use_shot_loras": True, "flashvsr_2x": False,
+        },
+    },
+    {
+        "id": "arm2_h3_budget_fvsr",
+        "short": "Arm 2 · H3 Budget + FlashVSR+ 2×",
+        "family": "h3_i2v",
+        "badge": "2K PURE I2V",
+        "tagline": "Arm 1 + FlashVSR+ Turbo 2× → 1152×2048 2K wavelet",
+        "output_res": "1152×2048 (2K)",
+        "est_sec_5090": 64.0,
+        "proj_likeness": 86.0,
+        "proj_sharpness": 94.0,
+        "proj_stability": 89.0,
+        "proj_drift": -3.6,
+        "nsfw_grade": "A+ (Native H3 + 12 Deooeo LoRAs + 2K skin)",
+        "requires_flashvsr": True,
+        "opts": {
+            "engine": "budget_clean", "aspect": "9:16", "megapixels": 0.55, "steps": 20, "max_duration_sec": 6,
+            "audio_engine": "mmaudio_nsfw", "voice_mode": "nonverbal", "saliva_foley_boost": True,
+            "refmod_enabled": False, "first_block_cache": True, "fast_attn": True,
+            "use_realism_lora": True, "use_mystic_lora": True, "use_shot_loras": True, "flashvsr_2x": True,
+        },
+    },
+    {
+        "id": "arm3_h3_fast_hero",
+        "short": "Arm 3 · H3 Fast Hero 8s",
+        "family": "h3_i2v",
+        "badge": "CURRENT BASELINE",
+        "tagline": "Hover-V5 proven · 640×1152 · 8s · 1-ref RefMod lock",
+        "output_res": "640×1152",
+        "est_sec_5090": 98.0,
+        "proj_likeness": 90.0,
+        "proj_sharpness": 85.0,
+        "proj_stability": 91.0,
+        "proj_drift": -2.4,
+        "nsfw_grade": "A+ (Proven Hover-V5 + generates <Video 1> master)",
+        "opts": {
+            "engine": "fast_hero_fl2va", "aspect": "9:16", "megapixels": 0.70, "steps": 20, "max_duration_sec": 8,
+            "audio_engine": "mmaudio_nsfw", "voice_mode": "nonverbal", "saliva_foley_boost": True,
+            "refmod_enabled": True, "refmod_retention": 0.90, "first_block_cache": True, "fast_attn": True,
+            "use_realism_lora": True, "use_mystic_lora": True, "use_shot_loras": True, "flashvsr_2x": False,
+        },
+    },
+    {
+        "id": "arm4_viggle_480",
+        "short": "Arm 4 · Viggle 20B Swap 480p",
+        "family": "viggle_swap",
+        "badge": "FASTEST 6-STEP",
+        "tagline": "Viggle 6-step · 480×832 · Frame-0 pin + <Pic 2> ID ref",
+        "output_res": "480×832",
+        "est_sec_5090": 26.0,
+        "proj_likeness": 92.0,
+        "proj_sharpness": 74.0,
+        "proj_stability": 94.0,
+        "proj_drift": -1.5,
+        "nsfw_grade": "B+ (Uncensored Frame-0 swap + optional H3 Unlocked)",
+        "requires_viggle": True,
+        "viggle": {"short_edge": 480, "flashvsr_2x": False, "keyframe_until": 0.9},
+    },
+    {
+        "id": "arm5_viggle_480_fvsr",
+        "short": "Arm 5 · Viggle 480p + FlashVSR+ 2×",
+        "family": "viggle_swap",
+        "badge": "100× MASS-SCALE CANDIDATE",
+        "tagline": "Viggle 6-step 480p + FlashVSR+ Turbo 2× → 1024×1792 2K",
+        "output_res": "1024×1792 (2K)",
+        "est_sec_5090": 41.0,
+        "proj_likeness": 93.0,
+        "proj_sharpness": 95.0,
+        "proj_stability": 95.0,
+        "proj_drift": -1.3,
+        "nsfw_grade": "A- (Clone 1 master across 50 girls + 2K skin pores)",
+        "requires_viggle": True,
+        "requires_flashvsr": True,
+        "viggle": {"short_edge": 480, "flashvsr_2x": True, "keyframe_until": 0.9},
+    },
+    {
+        "id": "arm6_viggle_736",
+        "short": "Arm 6 · Viggle 20B Swap 736p",
+        "family": "viggle_swap",
+        "badge": "NATIVE 736P HERO",
+        "tagline": "Viggle 6-step · 736×1280 native · compares vs Arm 5",
+        "output_res": "736×1280",
+        "est_sec_5090": 68.0,
+        "proj_likeness": 95.0,
+        "proj_sharpness": 91.0,
+        "proj_stability": 95.0,
+        "proj_drift": -1.1,
+        "nsfw_grade": "A (Best native micro-face detail on distant shots)",
+        "requires_viggle": True,
+        "viggle": {"short_edge": 736, "flashvsr_2x": False, "keyframe_until": 0.9},
+    },
+]
+
+
+def _ab_viggle_frames_floor(seconds: float) -> int:
+    raw = max(5, int(math.floor(seconds * 24.0)))
+    floored = max(5, raw - ((raw - 5) % 17))
+    return max(90, min(345, floored))
+
+
+def _ab_compute_economics(
+    sec_per_clip: float,
+    likeness: float,
+    sharpness: float,
+    stability: float,
+    spot_hr: float = 0.28,
+    ondemand_hr: float = 0.44,
+) -> dict:
+    s = max(1.0, float(sec_per_clip))
+    c1 = 3600.0 / s
+    c8 = c1 * 8.0 * 0.94
+    u_spot = (s / 3600.0) * spot_hr
+    u_od = (s / 3600.0) * ondemand_hr
+    qual = round(0.42 * likeness + 0.36 * sharpness + 0.22 * stability, 1)
+    eff = round(qual / max(0.05, u_spot * 100.0), 1)
+    return {
+        "sec_per_clip": round(s, 1),
+        "speedup_vs_ultra": round(_AB_ULTRA_BASELINE_SEC / s, 2),
+        "clips_per_hr_1gpu": round(c1, 1),
+        "clips_per_hr_8gpu": round(c8, 0),
+        "cost_per_clip_spot": round(u_spot, 5),
+        "cost_500_spot": round(u_spot * 500.0, 2),
+        "cost_3000_spot": round(u_spot * 3000.0, 2),
+        "cost_3000_ondemand": round(u_od * 3000.0, 2),
+        "hours_3000_8gpu": round(3000.0 / max(1.0, c8), 2),
+        "quality_score": qual,
+        "efficiency_index": eff,
+    }
+
+
+def _ab_viggle_prompt(char_desc: str, seconds: float, num_pics: int = 2, is_explicit: bool = False) -> str:
+    pics = [f"<Picture {i + 1}>" for i in range(max(1, min(4, num_pics)))]
+    pic_list = pics[0] if len(pics) == 1 else f"{', '.join(pics[:-1])} and {pics[-1]}"
+    end_ts = f"00:{max(3.75, min(14.375, seconds)):06.3f}"
+    body_clause = (
+        "completely consistent bare skin anatomy, facial features, freckles, hair, and body proportions"
+        if is_explicit
+        else "completely consistent facial structure, eyes, hair, skin texture, body silhouette, and outfit"
+    )
+    ret_pic2 = (
+        "\n<Picture 2> (appears in [Shot 1]): reference - close-up character identity anchor for <Subject 1>. "
+        "Her exact face, eyes, hair color, skin tone, and proportions stay anchored to <Picture 2> even when turning or moving."
+        if num_pics >= 2
+        else ""
+    )
+    return "\n".join([
+        "subject_definitions:",
+        f"<Video 1> is the source video providing the continuous {seconds:.1f} second take, camera motion, framing, lighting, environment, and complete physical performance.",
+        f"<Subject 1> is the {char_desc.strip().rstrip('.')} shown in {pic_list}, defining the exact face, hair, skin texture, and body of the subject in the target video.",
+        "",
+        "summary:",
+        f"[video editing + character replacement] The target video is an edited version of <Video 1> in which the woman becomes <Subject 1>, looking exactly as she does in {pic_list}, matching every movement, hand gesture, head turn, gaze shift, and facial expression while preserving the exact environment, lighting, and camera motion of <Video 1>.",
+        "",
+        "retention_analysis:",
+        f"<Picture 1> (appears in [Shot 1]): reference - the first frame of the target video. Framing, lighting, room geometry, background, and skin tones are taken from <Picture 1>.{ret_pic2}",
+        f"Keep <Subject 1>'s {body_clause} from {pic_list} locked from start to finish.",
+        "",
+        "detailed_description:",
+        f"[Shot 1] 00:00.000 - {end_ts}: <Subject 1> appears in the exact position and framing of the woman in <Video 1>, performing identical physical motion, posture shifts, natural blinking, eye contact, and facial expressions frame by frame with natural unretouched skin detail and realistic hair physics under the scene's lighting.",
+        "",
+        "overall_soundscape:",
+        "Natural room ambience and physical motion foley matching <Video 1>.",
+        "",
+        "non_diegetic_music:",
+        "N/A",
+    ])
+
+
+def _ab_stage1_frame0_graph(
+    frame0_inp: str,
+    char_ref_inp: str,
+    char_desc: str,
+    seed: int,
+    prefix: str,
+    env: dict,
+    *,
+    is_explicit: bool = False,
+) -> dict:
+    """Build Stage 1 Frame-0 swap graph (FinePorn_V + Krea 2 Identity Edit V2 for explicit; Qwen 2.1 Viggle Swap or Krea 2 for clothed)."""
+    g: dict = {}
+    nid = [0]
+
+    def add(cls: str, inputs: dict, title: str | None = None) -> str:
+        nid[0] += 1
+        k = str(nid[0])
+        g[k] = {"class_type": cls, "inputs": inputs, **({"_meta": {"title": title}} if title else {})}
+        return k
+
+    unets = env.get("unets") or {}
+    loras = env.get("loras") or {}
+    clips = env.get("clips") or {}
+    vaes = env.get("vaes") or {}
+    kitchen = bool(env.get("has_fast_attn", False))
+
+    q_unet = _wave_resolve_asset("qwen_image_2.1_int8_convrot.safetensors", unets)
+    q_swap = _wave_resolve_asset("qwen21/viggle-image-swap-v0.1-lora.safetensors", loras)
+    q_turb = _wave_resolve_asset("qwen21/Qwen-Image-2.1-viggle-turbo-v0.3-6step-lora-r128.safetensors", loras)
+    if (not is_explicit) and q_unet and q_swap and q_turb:
+        u = add("UNETLoader", {"unet_name": q_unet, "weight_dtype": "default"}, "Qwen 2.1 INT8")
+        l1 = add("ViggleTurboLora", {"model": [u, 0], "lora_name": q_swap, "strength": 1.0}, "Viggle Image Swap LoRA")
+        l2 = add("ViggleTurboLora", {"model": [l1, 0], "lora_name": q_turb, "strength": 1.0}, "Viggle 6-step Turbo")
+        clip = add("CLIPLoader", {"clip_name": _wave_resolve_asset("qwen3vl_8b_int8_convrot.safetensors", clips) or "qwen3vl_8b_int8_convrot.safetensors", "type": "qwen_image", "device": "default"})
+        vae = add("VAELoader", {"vae_name": _wave_resolve_asset("qwen_image_2.1_vae_bf16.safetensors", vaes) or "qwen_image_2.1_vae_bf16.safetensors"})
+        im1 = add("LoadImage", {"image": frame0_inp}, "Source Frame 0")
+        im2 = add("LoadImage", {"image": char_ref_inp}, "Target Character Ref")
+        prompt = f"Replace the woman in Picture 1 with the exact adult woman from Picture 2 ({char_desc}). Keep the exact pose, framing, camera angle, background, and lighting of Picture 1 unchanged. Natural unretouched skin."
+        pos = add("TextEncodeQwenImageEditPlus", {"clip": [clip, 0], "vae": [vae, 0], "prompt": prompt, "image1": [im1, 0], "image2": [im2, 0]})
+        neg = add("ConditioningZeroOut", {"conditioning": [pos, 0]})
+        lat = add("VAEEncode", {"pixels": [im1, 0], "vae": [vae, 0]})
+        sig = add("ManualSigmas", {"sigmas": "1.0, 0.990476, 0.965243, 0.923077, 0.8, 0.631579, 0.0"})
+        samp = add("KSamplerSelect", {"sampler_name": "euler"})
+        noise = add("RandomNoise", {"noise_seed": int(seed)})
+        guider = add("CFGGuider", {"model": [l2, 0], "positive": [pos, 0], "negative": [neg, 0], "cfg": 1.0})
+        out = add("SamplerCustomAdvanced", {"noise": [noise, 0], "guider": [guider, 0], "sampler": [samp, 0], "sigmas": [sig, 0], "latent_image": [lat, 0]})
+        dec = add("VAEDecode", {"samples": [out, 0], "vae": [vae, 0]})
+        add("SaveImage", {"images": [dec, 0], "filename_prefix": prefix}, "result")
+        return g
+
+    k_unet = (
+        (_wave_resolve_asset("civitai/FinePorn_V_fp8.safetensors", unets) if is_explicit else None)
+        or _wave_resolve_asset("krea2_turbo_fp8_scaled.safetensors", unets)
+        or "krea2_turbo_fp8_scaled.safetensors"
+    )
+    k_edit = _wave_resolve_asset("Krea2/krea2_identity_edit_v2.safetensors", loras) or "Krea2/krea2_identity_edit_v2.safetensors"
+    k_clip = (
+        _wave_resolve_asset("qwen3VL4BAbliteratedComfyui_v10_full_fp8.safetensors", clips)
+        or _wave_resolve_asset("qwen3vl_4b_fp8_scaled.safetensors", clips)
+        or "qwen3VL4BAbliteratedComfyui_v10_full_fp8.safetensors"
+    )
+    k_vae = _wave_resolve_asset("qwen_image_vae.safetensors", vaes) or "qwen_image_vae.safetensors"
+    u = add("UNETLoader", {"unet_name": k_unet, "weight_dtype": "default"}, "Krea 2 Frame-0 Swap UNET")
+    model: list = [u, 0]
+    if kitchen:
+        fa = add("ModelAttentionBackend", {"model": model, "attention": "comfy kitchen attention"}, "Fast Attention")
+        model = [fa, 0]
+    ed = add("LoraLoaderModelOnly", {"model": model, "lora_name": k_edit, "strength_model": 1.0}, "Krea 2 Identity Edit V2")
+    model = [ed, 0]
+    clip = add("CLIPLoader", {"clip_name": k_clip, "type": "krea2", "device": "default"})
+    vae = add("VAELoader", {"vae_name": k_vae})
+    im_a = add("LoadImage", {"image": frame0_inp}, "Source Frame 0")
+    im_b = add("LoadImage", {"image": char_ref_inp}, "Target Character Ref")
+    prompt = f"In Image A, replace the woman with the exact adult woman from Image B ({char_desc}), preserving her exact face, eyes, hair, skin tone, and body proportions from Image B while matching the exact pose, framing, lighting, and room background of Image A. Natural candid photography."
+    cond = add(
+        "Krea2IdentityEdit",
+        {
+            "model": model, "clip": [clip, 0], "vae": [vae, 0], "image_a": [im_a, 0], "image_b": [im_b, 0],
+            "prompt": prompt, "resolution": 1024, "ref_boost": 1.5,
+            "ref_position_a": "aligned (trained)", "ref_position": "beside (right of target)",
+        },
+        "Krea 2 Frame-0 Swap",
+    )
+    noise = add("RandomNoise", {"noise_seed": int(seed)})
+    guider = add("BasicGuider", {"model": [cond, 0], "conditioning": [cond, 1]})
+    samp = add("KSamplerSelect", {"sampler_name": "euler"})
+    sig = add("BasicScheduler", {"model": [cond, 0], "scheduler": "simple", "steps": 8, "denoise": 1.0})
+    out = add("SamplerCustomAdvanced", {"noise": [noise, 0], "guider": [guider, 0], "sampler": [samp, 0], "sigmas": [sig, 0], "latent_image": [cond, 2]})
+    dec = add("VAEDecode", {"samples": [out, 0], "vae": [vae, 0]})
+    add("SaveImage", {"images": [dec, 0], "filename_prefix": prefix}, "result")
+    return g
+
+
+def _ab_viggle_graph(
+    video_inp: str,
+    ref_inps: list[str],
+    prompt: str,
+    seed: int,
+    prefix: str,
+    env: dict,
+    *,
+    seconds: float = 5.9,
+    short_edge: int = 480,
+    portrait: bool = True,
+    keyframe_until: float = 0.9,
+    pins: str = "0",
+    flashvsr_2x: bool = False,
+    is_explicit: bool = False,
+) -> dict:
+    """Build verified ComfyUI graph for Viggle Remake 20B 6-step swap + optional FlashVSR+ 2x."""
+    g: dict = {}
+    nid = [0]
+
+    def add(cls: str, inputs: dict, title: str | None = None) -> str:
+        nid[0] += 1
+        k = str(nid[0])
+        g[k] = {"class_type": cls, "inputs": inputs, **({"_meta": {"title": title}} if title else {})}
+        return k
+
+    unets = env.get("unets") or {}
+    vaes = env.get("vaes") or {}
+    clips = env.get("clips") or {}
+    loras = env.get("loras") or {}
+    fvsr_map = env.get("flashvsr_models") or {}
+
+    v_unet = _wave_resolve_asset("viggle_remake_swap_pruned_int8_convrot.safetensors", unets) or "viggle_remake_swap_pruned_int8_convrot.safetensors"
+    u = add("UNETLoader", {"unet_name": v_unet, "weight_dtype": "default"}, "Viggle Remake 20B Swap (INT8)")
+    model: list = [u, 0]
+    if env.get("has_fast_attn", False):
+        fa = add("ModelAttentionBackend", {"model": model, "attention": "comfy kitchen attention"}, "Fast Attention")
+        model = [fa, 0]
+    if is_explicit:
+        ul = _wave_resolve_asset("civitai/Minimax_H3_Unlocked_V2.safetensors", loras) or _wave_resolve_asset("civitai/M3_Unlocked_V2.safetensors", loras)
+        if ul:
+            lid = add("LoraLoaderModelOnly", {"model": model, "lora_name": ul, "strength_model": 0.45})
+            model = [lid, 0]
+    ku = add("RemakeKeyframeUntil", {"model": model, "keyframe_until": float(keyframe_until)}, f"Release keyframes < {keyframe_until}")
+    model = [ku, 0]
+
+    clip = add("CLIPLoader", {"clip_name": _wave_resolve_asset(_H3_CLIP, clips) or _H3_CLIP, "type": "minimax", "device": "default"})
+    vvae = add("VAELoader", {"vae_name": _wave_resolve_asset(_H3_VAE_FP16, vaes) or _H3_VAE_FP16}, "H3 Video VAE FP16")
+    avae = add("VAELoader", {"vae_name": _wave_resolve_asset(_H3_AUDIO_VAE, vaes) or _H3_AUDIO_VAE}, "H3 Audio VAE")
+
+    frames = _ab_viggle_frames_floor(seconds)
+    se = 736 if int(short_edge) == 736 else 480
+    vid = add(
+        "VHS_LoadVideo",
+        {"video": video_inp, "force_rate": 24, "custom_width": 0, "custom_height": 0, "frame_load_cap": frames, "skip_first_frames": 0, "select_every_nth": 1, "format": "None"},
+        "Master Motion Video (<Video 1>)",
+    )
+    pics = ref_inps[:4]
+    ref_inputs: dict = {}
+    for idx, f in enumerate(pics):
+        ri = add("LoadImage", {"image": f}, f"Ref <Picture {idx + 1}>")
+        ref_inputs[f"ref_{idx + 1}"] = [ri, 0]
+    raw_pins = [int(x) for x in pins.replace(",", " ").split() if x.strip()]
+    if not raw_pins:
+        clean_pins = ""
+    else:
+        padded = [(-1 if p < 0 else min(frames - 1, p)) for p in raw_pins[: len(pics)]]
+        while len(padded) < len(pics):
+            padded.append(-1)
+        clean_pins = ", ".join(str(p) for p in padded)
+    cond = add(
+        "RemakeConditioning",
+        {"clip": [clip, 0], "vae": [vvae, 0], "audio_vae": [avae, 0], "source": [vid, 0], "audio": [vid, 2], "prompt": prompt, **ref_inputs, "pins": clean_pins, "frames": frames, "short_edge": se},
+        "Viggle Remake Conditioning",
+    )
+    noise = add("RemakeNoise", {"positive": [cond, 0], "seed": int(seed)})
+    guider = add("BasicGuider", {"model": model, "conditioning": [cond, 0]})
+    sampler = add("KSamplerSelect", {"sampler_name": "euler"})
+    sigmas = add("ManualSigmas", {"sigmas": "1.0, 0.990476, 0.965243, 0.923077, 0.8, 0.631579, 0.0"}, "Viggle 6-step sigmas")
+    out = add("SamplerCustomAdvanced", {"noise": [noise, 0], "guider": [guider, 0], "sampler": [sampler, 0], "sigmas": [sigmas, 0], "latent_image": [cond, 1]}, "Viggle 6-step Sampler")
+    dec = add("VAEDecode", {"samples": [out, 0], "vae": [vvae, 0]}, "FP16 Video Decode")
+
+    frames_node = dec
+    fvsr_dit = _wave_resolve_asset(_H3_FLASHVSR_DIT, fvsr_map)
+    fvsr_proj = _wave_resolve_asset(_H3_FLASHVSR_LQ_PROJ, fvsr_map)
+    fvsr_prompt = _wave_resolve_asset(_H3_FLASHVSR_PROMPT, fvsr_map)
+    fvsr_tcd = _wave_resolve_asset(_H3_FLASHVSR_TCD, fvsr_map)
+    if flashvsr_2x and env.get("has_flashvsr") and fvsr_dit and fvsr_proj and fvsr_prompt and fvsr_tcd:
+        long_edge = (se * 16 // 9 // 32) * 32
+        bw, bh = (se, long_edge) if portrait else (long_edge, se)
+        fw, fh = _h3_flashvsr_size(bw, bh)
+        fm = add("FlashVSR_SM_Model", {"dit": fvsr_dit, "lq_proj": fvsr_proj, "prompt_embed": fvsr_prompt, "version": "plus_turbo"}, "FlashVSR+ Turbo Model")
+        fs = add(
+            "FlashVSR_SM_Sampler",
+            {"model": [fm, 0], "image": [dec, 0], "width": fw, "height": fh, "seed": int(seed) % 2147483647, "scale": 2, "kv_ratio": 3.5, "local_range": 11, "sparse_ratio": 2.0, "offload": True, "chunk_q": 0, "long_mode": False},
+            "FlashVSR+ Turbo 2x",
+        )
+        fv = add("FlashVSR_SM_Vae", {"vae": "none", "tcd_encoder": fvsr_tcd}, "FlashVSR+ TCDecoder")
+        frames_node = add(
+            "FlashVSR_SM_Decoder",
+            {"latent": [fs, 0], "vae": [fv, 0], "tiled": True, "tile_size": 64, "overlap": 16, "temporal_size": 64, "temporal_overlap": 8, "color_fix": True, "fix_method": "wavelet"},
+            "FlashVSR+ Wavelet Decode",
+        )
+
+    cv = add("CreateVideo", {"images": [frames_node, 0], "fps": 24, "audio": [vid, 2]})
+    add("SaveVideo", {"video": [cv, 0], "filename_prefix": prefix, "format": "auto", "format.codec": "auto"}, "result")
+    return g
+
+
+def _ab_eval_video_metrics(video_path: str, ref_image_path: str | None, zoom_strip_path: str) -> dict:
+    """Zero-extra-dependency (ffmpeg + PIL + numpy, optional cv2 face detect) objective video quality evaluator."""
+    import tempfile
+    import numpy as np
+    from PIL import Image, ImageDraw
+
+    # 1. Probe metadata via ffprobe
+    w, h, fps, dur = 576, 1024, 24.0, 5.9
+    try:
+        pr = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,r_frame_rate,duration", "-of", "json", video_path],
+            capture_output=True, text=True, timeout=20,
+        )
+        if pr.returncode == 0 and pr.stdout.strip():
+            st = (json.loads(pr.stdout).get("streams") or [{}])[0]
+            w = int(st.get("width") or w)
+            h = int(st.get("height") or h)
+            dur = float(st.get("duration") or dur)
+            rfr = str(st.get("r_frame_rate") or "24/1")
+            if "/" in rfr:
+                num, den = rfr.split("/", 1)
+                fps = float(num) / max(1.0, float(den))
+            else:
+                fps = float(rfr)
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 2. Extract 5 main frames + 4 adjacent frames (t - 0.042s) using ffmpeg into temp dir
+    pcts = (0.02, 0.25, 0.50, 0.75, 0.95)
+    sample_imgs: list[Image.Image] = []
+    adj_pairs: list[tuple[np.ndarray, np.ndarray]] = []
+    with tempfile.TemporaryDirectory() as td:
+        for i, pct in enumerate(pcts):
+            ts = max(0.0, min(max(0.05, dur - 0.08), dur * pct))
+            fp = os.path.join(td, f"f_{i}.png")
+            subprocess.run(
+                ["ffmpeg", "-y", "-ss", f"{ts:.3f}", "-i", video_path, "-vframes", "1", fp],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25,
+            )
+            if os.path.isfile(fp):
+                cur_im = Image.open(fp).convert("RGB")
+                sample_imgs.append(cur_im)
+                if i > 0 and ts > 0.05:
+                    fp_p = os.path.join(td, f"p_{i}.png")
+                    subprocess.run(
+                        ["ffmpeg", "-y", "-ss", f"{max(0.0, ts - 1.0 / max(12.0, fps)):.3f}", "-i", video_path, "-vframes", "1", fp_p],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25,
+                    )
+                    if os.path.isfile(fp_p):
+                        p_im = Image.open(fp_p).convert("RGB")
+                        adj_pairs.append((np.asarray(p_im.resize((256, 256)), dtype=np.float32), np.asarray(cur_im.resize((256, 256)), dtype=np.float32)))
+
+    if not sample_imgs:
+        raise RuntimeError(f"ffmpeg extracted 0 frames from {video_path}")
+
+    # Optional cv2 Haar cascade face locator, falling back cleanly to upper-center portrait crop
+    cv2_cascade = None
+    try:
+        import cv2 as _cv2  # type: ignore
+        cpath = _cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+        if os.path.isfile(cpath):
+            cv2_cascade = (_cv2, _cv2.CascadeClassifier(cpath))
+    except Exception:  # noqa: BLE001
+        cv2_cascade = None
+
+    def _face_crop(im: Image.Image) -> tuple[Image.Image, bool]:
+        iw, ih = im.size
+        if cv2_cascade is not None:
+            _cv2, casc = cv2_cascade
+            gray = _cv2.cvtColor(np.asarray(im), _cv2.COLOR_RGB2GRAY)
+            faces = casc.detectMultiScale(gray, scaleFactor=1.12, minNeighbors=4, minSize=(max(32, iw // 14), max(32, ih // 14)))
+            if len(faces) > 0:
+                x, y, fw, fh = max(faces, key=lambda b: b[2] * b[3])
+                pad = int(0.18 * max(fw, fh))
+                box = (max(0, x - pad), max(0, y - pad), min(iw, x + fw + pad), min(ih, y + fh + pad))
+                return im.crop(box).resize((160, 160), Image.Resampling.LANCZOS), True
+        cw = int(iw * 0.42)
+        ch = int(min(ih * 0.35, cw))
+        x0 = max(0, (iw - cw) // 2)
+        y0 = max(0, int(ih * 0.12))
+        return im.crop((x0, y0, min(iw, x0 + cw), min(ih, y0 + ch))).resize((160, 160), Image.Resampling.LANCZOS), False
+
+    def _face_sim(im_a: Image.Image, im_b: Image.Image) -> float:
+        ya = np.asarray(im_a.convert("YCbCr"), dtype=np.float32)
+        yb = np.asarray(im_b.convert("YCbCr"), dtype=np.float32)
+        # 1. Chroma (Cb/Cr) 2D histogram cosine similarity (skin/hair palette lock)
+        ha, _, _ = np.histogram2d(ya[:, :, 1].ravel(), ya[:, :, 2].ravel(), bins=20, range=[[0, 256], [0, 256]])
+        hb, _, _ = np.histogram2d(yb[:, :, 1].ravel(), yb[:, :, 2].ravel(), bins=20, range=[[0, 256], [0, 256]])
+        ha, hb = ha.ravel(), hb.ravel()
+        hist_cos = float(np.dot(ha, hb) / ((np.linalg.norm(ha) * np.linalg.norm(hb)) + 1e-6))
+        # 2. Gradient-magnitude cosine similarity (facial structure)
+        ga = (ya[:, :, 0] - ya[:, :, 0].mean()) / (ya[:, :, 0].std() + 1e-5)
+        gb = (yb[:, :, 0] - yb[:, :, 0].mean()) / (yb[:, :, 0].std() + 1e-5)
+        ma = np.hypot(np.diff(ga, axis=1)[:-1, :], np.diff(ga, axis=0)[:, :-1]).ravel()
+        mb = np.hypot(np.diff(gb, axis=1)[:-1, :], np.diff(gb, axis=0)[:, :-1]).ravel()
+        grad_cos = float(np.dot(ma, mb) / ((np.linalg.norm(ma) * np.linalg.norm(mb)) + 1e-6))
+        # 3. Low-res 24x24 layout cosine
+        sa = np.asarray(im_a.convert("L").resize((24, 24)), dtype=np.float32).ravel()
+        sb = np.asarray(im_b.convert("L").resize((24, 24)), dtype=np.float32).ravel()
+        sa = (sa - sa.mean()) / (sa.std() + 1e-5)
+        sb = (sb - sb.mean()) / (sb.std() + 1e-5)
+        struct_cos = max(0.0, float(np.dot(sa, sb) / ((np.linalg.norm(sa) * np.linalg.norm(sb)) + 1e-6)))
+        return round(max(0.0, min(100.0, (0.35 * hist_cos + 0.40 * grad_cos + 0.25 * struct_cos) * 100.0)), 1)
+
+    def _sharpness(crop: Image.Image) -> tuple[float, float]:
+        arr = np.asarray(crop.convert("YCbCr"), dtype=np.float32)
+        y = arr[:, :, 0]
+        lap = -4.0 * y[1:-1, 1:-1] + y[:-2, 1:-1] + y[2:, 1:-1] + y[1:-1, :-2] + y[1:-1, 2:]
+        lap_var = float(np.var(lap))
+        edge_mean = float(np.mean(np.hypot(np.diff(y, axis=1)[:-1, :], np.diff(y, axis=0)[:, :-1])))
+        # Local chroma blotchiness penalty (high-freq Cb/Cr noise spikes)
+        cb, cr = arr[:, :, 1], arr[:, :, 2]
+        c_lap = np.abs(-4.0 * cb[1:-1, 1:-1] + cb[:-2, 1:-1] + cb[2:, 1:-1] + cb[1:-1, :-2] + cb[1:-1, 2:]) + np.abs(-4.0 * cr[1:-1, 1:-1] + cr[:-2, 1:-1] + cr[2:, 1:-1] + cr[1:-1, :-2] + cr[1:-1, 2:])
+        blotch_pen = max(0.0, (float(np.mean(c_lap)) - 5.5) * 2.4)
+        mp = (w * h) / (1024.0 * 1024.0)
+        res_factor = min(1.18, 0.88 + 0.16 * math.sqrt(max(0.2, mp)))
+        lap_n = min(100.0, (math.log1p(lap_var) / math.log1p(550.0)) * 100.0)
+        ed_n = min(100.0, (edge_mean / 22.0) * 100.0)
+        return round(max(0.0, min(100.0, (0.58 * lap_n + 0.42 * ed_n) * res_factor - blotch_pen)), 1), round(blotch_pen, 1)
+
+    ref_crop = None
+    if ref_image_path and os.path.isfile(ref_image_path):
+        try:
+            ref_crop, _ = _face_crop(Image.open(ref_image_path).convert("RGB"))
+        except Exception:  # noqa: BLE001
+            ref_crop = None
+
+    crops, face_hits, sharps, blotches = [], 0, [], []
+    for im in sample_imgs:
+        fc, hit = _face_crop(im)
+        crops.append(fc)
+        if hit:
+            face_hits += 1
+        sh, bl = _sharpness(fc)
+        sharps.append(sh)
+        blotches.append(bl)
+
+    sims_f0 = [_face_sim(crops[0], c) for c in crops[1:]]
+    sims_ref = [_face_sim(ref_crop, c) for c in crops] if ref_crop is not None else [100.0, *sims_f0]
+    mean_f0 = sum(sims_f0) / max(1, len(sims_f0))
+    mean_ref = sum(sims_ref) / max(1, len(sims_ref))
+    likeness = round(0.55 * mean_f0 + 0.45 * mean_ref, 1)
+    end_drift = round((sims_f0[-1] - sims_f0[0]) if len(sims_f0) >= 2 else 0.0, 1)
+
+    jitters = [float(np.mean(np.abs(a - b))) for a, b in adj_pairs]
+    mean_jit = sum(jitters) / max(1, len(jitters)) if jitters else 4.0
+    stability = round(max(0.0, min(100.0, 100.0 - max(0.0, mean_jit - 3.5) * 2.1)), 1)
+
+    # Save 800x160 2x zoomed face/skin strip PNG directly into ComfyUI output so Studio displays it live
+    os.makedirs(os.path.dirname(zoom_strip_path), exist_ok=True)
+    strip = Image.new("RGB", (160 * len(crops), 160), (14, 18, 26))
+    draw = ImageDraw.Draw(strip)
+    lbls = ("0%", "25%", "50%", "75%", "100%")
+    for i, c in enumerate(crops):
+        strip.paste(c, (i * 160, 0))
+        draw.rectangle([i * 160, 0, i * 160 + 44, 18], fill=(12, 16, 24))
+        draw.text((i * 160 + 6, 3), lbls[min(i, len(lbls) - 1)], fill=(230, 248, 255))
+    strip.save(zoom_strip_path, "PNG")
+
+    return {
+        "width": w,
+        "height": h,
+        "fps": round(fps, 2),
+        "duration_s": round(dur, 2),
+        "likeness_score": likeness,
+        "likeness_vs_f0": round(mean_f0, 1),
+        "likeness_vs_cover": round(mean_ref, 1),
+        "end_drift": end_drift,
+        "sharpness_score": round(sum(sharps) / max(1, len(sharps)), 1),
+        "blotch_penalty": round(sum(blotches) / max(1, len(blotches)), 1),
+        "stability_score": stability,
+        "face_detect_rate": round(100.0 * face_hits / max(1, len(crops)), 0),
+    }
+
+
+def _ab_public(r: dict) -> dict:
+    return {k: v for k, v in r.items() if not k.startswith("_")}
+
+
+def _ab_load_history() -> list[dict]:
+    try:
+        data = json.load(open(_AB_RUNS_FILE, encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _ab_save_history(run: dict) -> None:
+    try:
+        pub = _ab_public(run)
+        hist = [x for x in _ab_load_history() if isinstance(x, dict) and x.get("id") != pub.get("id")]
+        hist.insert(0, pub)
+        os.makedirs(STATE, exist_ok=True)
+        tmp = _AB_RUNS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(hist[:20], fh)
+        os.replace(tmp, _AB_RUNS_FILE)
+    except OSError:
+        pass
+
+
+def _ab_recompute_summary(run: dict) -> None:
+    by_arm: dict[str, list[dict]] = {}
+    for w in run.get("waves") or []:
+        for row in w.get("arms") or []:
+            if row.get("status") == "done":
+                by_arm.setdefault(row["id"], []).append(row)
+    summary = []
+    spot_hr = float(run.get("spot_rate") or 0.28)
+    od_hr = float(run.get("ondemand_rate") or 0.44)
+    for arm in _AB_ARMS:
+        rs = by_arm.get(arm["id"])
+        if not rs:
+            continue
+        avg_s = sum(float(x.get("sec_per_clip") or arm["est_sec_5090"]) for x in rs) / len(rs)
+        avg_l = round(sum(float(x.get("likeness_score") or 0) for x in rs) / len(rs), 1)
+        avg_sh = round(sum(float(x.get("sharpness_score") or 0) for x in rs) / len(rs), 1)
+        avg_st = round(sum(float(x.get("stability_score") or 0) for x in rs) / len(rs), 1)
+        avg_dr = round(sum(float(x.get("end_drift") or 0) for x in rs) / len(rs), 1)
+        econ = _ab_compute_economics(avg_s, avg_l, avg_sh, avg_st, spot_hr, od_hr)
+        summary.append({
+            "id": arm["id"], "short": arm["short"], "family": arm["family"], "badge": arm["badge"],
+            "tagline": arm["tagline"], "output_res": rs[0].get("output_res") or arm["output_res"],
+            "nsfw_grade": arm["nsfw_grade"], "likeness_score": avg_l, "sharpness_score": avg_sh,
+            "stability_score": avg_st, "end_drift": avg_dr, **econ,
+        })
+    run["summary"] = summary
+
+
+async def _ab_request_groups(session: aiohttp.ClientSession, groups: list[str], run: dict) -> None:
+    """Ask the local Studio downloader to fetch missing model groups and wait cleanly with progress updates."""
+    base_local = f"http://127.0.0.1:{PORT}"
+    for gid in groups:
+        try:
+            async with session.post(f"{base_local}/studio-api/downloads/later", json={"group": gid, "later": False, "next": True}, timeout=aiohttp.ClientTimeout(total=15)) as r:
+                if r.status == 200:
+                    _wave_log(run, f"Queued missing model group '{gid}' for immediate download")
+        except Exception as e:  # noqa: BLE001
+            _wave_log(run, f"Note: could not auto-queue '{gid}': {e}")
+    t0 = time.time()
+    while time.time() - t0 < 900:
+        if run.get("cancelled"):
+            raise asyncio.CancelledError("cancelled")
+        try:
+            dl = json.load(open(os.path.join(H3_RUN, "downloads.json"), encoding="utf-8"))
+        except (OSError, ValueError):
+            await asyncio.sleep(2)
+            continue
+        by_id = {g.get("id"): g for g in (dl.get("groups") or []) if isinstance(g, dict)}
+        pending = [g for g in groups if g in by_id and not by_id[g].get("done")]
+        if not pending:
+            _wave_log(run, f"All missing model groups ready: {', '.join(groups)}")
+            return
+        prog = ", ".join(f"{g} {by_id[g].get('pct', 0)}%" for g in pending)
+        run["stage"] = "downloading"
+        run["stage_detail"] = f"Downloading missing models: {prog}"
+        await asyncio.sleep(4)
+
+
+def _ab_first_image(outputs: dict) -> dict | None:
+    for node_out in (outputs or {}).values():
+        if not isinstance(node_out, dict):
+            continue
+        for item in node_out.get("images") or []:
+            if isinstance(item, dict) and str(item.get("filename") or "").lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+                return item
+    return None
+
+
+async def _ab_run_task(run: dict):
+    """Autonomous on-demand 6-Arm A/B Benchmark runner running directly inside Studio (zero URL copy-paste)."""
+    ws: _WaveComfyWS | None = None
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=1800)) as session:
+            ws = _WaveComfyWS(session, f"abb_{run['id']}")
+            ws.start()
+            env = await _h3_wave_comfy_info(session)
+            models_ok = env.get("models") or {}
+            arm_ids = set(run.get("arm_ids") or [a["id"] for a in _AB_ARMS])
+            arms_to_run = [a for a in _AB_ARMS if a["id"] in arm_ids]
+
+            # Auto-download missing groups ONLY when user checked auto_download
+            if run.get("auto_download", True):
+                need: list[str] = []
+                if any(a.get("requires_viggle") for a in arms_to_run) and not models_ok.get("viggle_swap"):
+                    need.append("viggle")
+                if any(a.get("requires_flashvsr") for a in arms_to_run) and not models_ok.get("flashvsr_turbo"):
+                    need.append("flashvsr")
+                if not models_ok.get("mmaudio_nsfw"):
+                    need.append("mmaudio")
+                if not models_ok.get("h3_wave_loras_ready"):
+                    need.append("h3_nsfw_loras")
+                if need:
+                    await _ab_request_groups(session, need, run)
+                    env = await _h3_wave_comfy_info(session)
+                    models_ok = env.get("models") or {}
+
+            try:
+                all_chars = {c["id"]: c for c in json.load(open(CHAR_FILE, encoding="utf-8")) if isinstance(c, dict) and c.get("id")}
+            except (OSError, ValueError):
+                all_chars = {}
+
+            char_a = all_chars.get(run["char_id"])
+            char_b = all_chars.get(run.get("swap_char_id") or run["char_id"]) or char_a
+            if not char_a:
+                raise RuntimeError("Primary character not found in Studio")
+            dna_a = _wave_classify_dna(char_a)
+            dna_b = _wave_classify_dna(char_b) if char_b else dna_a
+            char_b_desc = ", ".join(filter(None, ["adult woman", dna_b.get("ethnicity"), dna_b.get("hair"), dna_b.get("keep_always")])) or f"adult woman {run.get('swap_char_name') or run['char_name']}"
+
+            # Resolve & stage swap target's cover photo once
+            picked_b = _h3_wave_pick_anchor_and_refmod(char_b, (run.get("_waves") or [{}])[0])
+            if not picked_b.get("anchor"):
+                raise RuntimeError("No front/cover picture found for swap target character")
+            await _cloud_ensure_ref(picked_b["anchor"])
+            char_b_inp = await asyncio.to_thread(_wave_to_input_local, picked_b["anchor"])
+            char_b_path = os.path.join(INPUT, *char_b_inp.split("/"))
+
+            custom_vid_inp = str(run.get("source_video_inp") or "").strip()
+            catalog = _load_h3_video_waves()
+            waves_by_id = {w["id"]: w for w in (catalog.get("waves") or [])}
+            run["stage"] = "running"
+
+            for w_idx, w_entry in enumerate(run["waves"]):
+                if run.get("cancelled"):
+                    raise asyncio.CancelledError("cancelled")
+                wave = waves_by_id.get(w_entry["wave_id"])
+                if not wave:
+                    continue
+                shots = wave.get("shots") or []
+                shot = next((s for s in shots if s.get("id") == w_entry.get("shot_id")), None) or next((s for s in shots if s.get("recommended") and s.get("singleGirlReady")), None) or (shots[0] if shots else None)
+                if not shot:
+                    continue
+                is_explicit = str(wave.get("rating") or "explicit").lower() != "suggestive"
+                seed = int(run.get("seed") or 4205090) + w_idx * 101
+                w_entry["seed"] = seed
+
+                picked_a = _h3_wave_pick_anchor_and_refmod(char_a, wave, shot=shot)
+                if not picked_a.get("anchor"):
+                    raise RuntimeError(f"No anchor still found for {run['char_name']}")
+                await _cloud_ensure_ref(picked_a["anchor"])
+                anchor_a_inp = await asyncio.to_thread(_wave_to_input_local, picked_a["anchor"])
+                anchor_a_path = os.path.join(INPUT, *anchor_a_inp.split("/"))
+                refmod_inps: list[str] = []
+                for rr in (picked_a.get("refmod_refs") or [])[:2]:
+                    try:
+                        await _cloud_ensure_ref(rr)
+                        refmod_inps.append(await asyncio.to_thread(_wave_to_input_local, rr))
+                    except Exception:  # noqa: BLE001
+                        pass
+
+                resolved_prompt = _h3_wave_resolve_prompt(shot, dna_a, use_portable=True, motif_lock=True, anchor_ftag=picked_a.get("matched_ftag") or "")
+                master_vid_inp: str | None = custom_vid_inp or None
+                master_f0_swapped_inp: str | None = None
+                slug_w = re.sub(r"[^a-z0-9]+", "_", str(w_entry.get("wave_badge") or "wave").lower()).strip("_")
+
+                async def _prep_stage1(vid_abs_path: str) -> str | None:
+                    f0_local = os.path.join(INPUT, f"ab_{run['id']}_{slug_w}_f0.png")
+                    await asyncio.to_thread(
+                        subprocess.run,
+                        ["ffmpeg", "-y", "-i", vid_abs_path, "-vframes", "1", f0_local],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+                    )
+                    s1_prefix = f"studio/ab_bench/{run['id']}/{slug_w}/stage1_f0"
+                    s1_g = _ab_stage1_frame0_graph(os.path.basename(f0_local), char_b_inp, char_b_desc, seed, s1_prefix, env, is_explicit=is_explicit)
+                    run["stage_detail"] = f"{w_entry['wave_badge']} · Stage 1 Frame-0 Swap ({run['swap_char_name']})"
+                    s1_out = await _wave_queue_and_wait(session, s1_g, run, timeout=600, ws=ws)
+                    s1_img = _ab_first_image(s1_out)
+                    if not s1_img:
+                        return None
+                    return await asyncio.to_thread(_wave_to_input_local, {"filename": s1_img["filename"], "subfolder": s1_img.get("subfolder", ""), "type": s1_img.get("type", "output")})
+
+                if master_vid_inp and any(a["family"] == "viggle_swap" for a in arms_to_run) and models_ok.get("viggle_swap"):
+                    master_f0_swapped_inp = await _prep_stage1(os.path.join(INPUT, *master_vid_inp.split("/")))
+
+                for row in w_entry["arms"]:
+                    if run.get("cancelled"):
+                        raise asyncio.CancelledError("cancelled")
+                    arm = next((a for a in _AB_ARMS if a["id"] == row["id"]), None)
+                    if not arm:
+                        continue
+                    if arm.get("requires_viggle") and not models_ok.get("viggle_swap"):
+                        row.update(status="skipped", error="Viggle Remake 20B not downloaded")
+                        run["done_arms"] += 1
+                        _ab_save_history(run)
+                        continue
+                    if arm.get("requires_flashvsr") and not models_ok.get("flashvsr_turbo"):
+                        row.update(status="skipped", error="FlashVSR+ 2× not downloaded")
+                        run["done_arms"] += 1
+                        _ab_save_history(run)
+                        continue
+
+                    row["status"] = "running"
+                    run["stage_detail"] = f"{w_entry['wave_badge']} · {arm['short']} ({run['done_arms'] + 1}/{run['total_arms']})"
+                    t0 = time.time()
+                    try:
+                        prefix = f"studio/ab_bench/{run['id']}/{slug_w}/{arm['id']}"
+                        if arm["family"] == "h3_i2v":
+                            graph = _h3_wave_build_graph(anchor_a_inp, resolved_prompt, shot, env, arm["opts"], seed, prefix, wave=wave, refmod_inps=refmod_inps)
+                            ref_eval_path = anchor_a_path
+                        else:
+                            if not master_vid_inp or not master_f0_swapped_inp:
+                                row.update(status="skipped", error="Enable Arm 3 (or pick a custom master video) to feed <Video 1>")
+                                run["done_arms"] += 1
+                                _ab_save_history(run)
+                                continue
+                            vg = arm["viggle"]
+                            vp = _ab_viggle_prompt(char_b_desc, seconds=5.9, num_pics=2, is_explicit=is_explicit)
+                            graph = _ab_viggle_graph(
+                                master_vid_inp, [master_f0_swapped_inp, char_b_inp], vp, seed, prefix, env,
+                                seconds=5.9, short_edge=vg["short_edge"], portrait=True, keyframe_until=vg["keyframe_until"],
+                                pins="0", flashvsr_2x=vg["flashvsr_2x"], is_explicit=is_explicit,
+                            )
+                            ref_eval_path = char_b_path
+
+                        outs = await _wave_queue_and_wait(session, graph, run, timeout=1500, ws=ws)
+                        elapsed = round(time.time() - t0, 1)
+                        vid_ref = _h3_wave_first_video(outs)
+                        if not vid_ref:
+                            raise RuntimeError("ComfyUI returned no video file")
+                        clean_vid = {"filename": vid_ref["filename"], "subfolder": vid_ref.get("subfolder", ""), "type": vid_ref.get("type", "output")}
+                        vid_abs = os.path.join(OUTPUT, *(clean_vid["subfolder"].split("/") if clean_vid["subfolder"] else []), clean_vid["filename"])
+
+                        zoom_sub = f"studio/ab_bench/{run['id']}/{slug_w}"
+                        zoom_name = f"{arm['id']}_zoom.png"
+                        zoom_abs = os.path.join(OUTPUT, *zoom_sub.split("/"), zoom_name)
+                        metrics = await asyncio.to_thread(_ab_eval_video_metrics, vid_abs, ref_eval_path, zoom_abs)
+                        econ = _ab_compute_economics(
+                            elapsed, metrics["likeness_score"], metrics["sharpness_score"], metrics["stability_score"],
+                            float(run.get("spot_rate") or 0.28), float(run.get("ondemand_rate") or 0.44),
+                        )
+                        row.update(
+                            status="done",
+                            video=clean_vid,
+                            zoom_strip={"filename": zoom_name, "subfolder": zoom_sub, "type": "output"},
+                            output_res=f"{metrics['width']}×{metrics['height']}",
+                            **metrics,
+                            **econ,
+                        )
+                        _wave_log(run, f"DONE {w_entry['wave_badge']} · {arm['short']} in {elapsed}s | Face={metrics['likeness_score']} Sharp={metrics['sharpness_score']} Stab={metrics['stability_score']}")
+
+                        # Capture Arm 3 as our legal, CCBill-safe <Video 1> master for Arms 4-6 when no custom video was supplied!
+                        if arm["id"] == "arm3_h3_fast_hero" and not master_vid_inp and any(a["family"] == "viggle_swap" for a in arms_to_run) and models_ok.get("viggle_swap"):
+                            master_vid_inp = await asyncio.to_thread(_wave_to_input_local, clean_vid)
+                            master_f0_swapped_inp = await _prep_stage1(vid_abs)
+                    except asyncio.CancelledError:
+                        row["status"] = "cancelled"
+                        raise
+                    except Exception as e:  # noqa: BLE001
+                        row.update(status="error", error=str(e)[:260])
+                        _wave_log(run, f"ERR {w_entry['wave_badge']} · {arm['short']}: {str(e)[:200]}")
+                    run["done_arms"] += 1
+                    _ab_recompute_summary(run)
+                    _ab_save_history(run)
+
+            run["status"] = "done"
+            run["stage"] = "done"
+            run["stage_detail"] = f"Complete · {run['done_arms']}/{run['total_arms']} arms finished"
+            _ab_recompute_summary(run)
+            _ab_save_history(run)
+    except asyncio.CancelledError:
+        run["status"] = "cancelled"
+        run["stage"] = "cancelled"
+        run["stage_detail"] = "Stopped by user"
+        _ab_save_history(run)
+    except Exception as e:  # noqa: BLE001
+        run["status"] = "error"
+        run["stage"] = "error"
+        run["error"] = str(e)[:300]
+        _wave_log(run, f"A/B Benchmark error: {str(e)[:240]}")
+        _ab_save_history(run)
+    finally:
+        if ws is not None:
+            await ws.close()
+        run["ended_at"] = time.time()
+        _ab_save_history(run)
+
+
+async def ab_bench_info(req):
+    """GET /studio-api/ab-bench — Return 6 arm specs, live model readiness, waves, and persisted past runs."""
+    catalog = _load_h3_video_waves()
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+        env = await _h3_wave_comfy_info(session)
+    live_runs = [_ab_public(r) for r in AB_BENCH_RUNS.values()]
+    live_ids = {r["id"] for r in live_runs}
+    saved = [x for x in _ab_load_history() if isinstance(x, dict) and x.get("id") not in live_ids]
+    all_runs = sorted(live_runs + saved, key=lambda r: float(r.get("started_at") or 0), reverse=True)[:20]
+    active = next((r["id"] for r in live_runs if r.get("status") == "running"), None)
+    default_summary = [
+        {
+            "id": a["id"], "short": a["short"], "family": a["family"], "badge": a["badge"],
+            "tagline": a["tagline"], "output_res": a["output_res"], "nsfw_grade": a["nsfw_grade"],
+            "likeness_score": a["proj_likeness"], "sharpness_score": a["proj_sharpness"],
+            "stability_score": a["proj_stability"], "end_drift": a["proj_drift"],
+            **_ab_compute_economics(a["est_sec_5090"], a["proj_likeness"], a["proj_sharpness"], a["proj_stability"]),
+        }
+        for a in _AB_ARMS
+    ]
+    return web.json_response({
+        "arms": [{k: v for k, v in a.items() if k not in ("opts", "viggle")} for a in _AB_ARMS],
+        "projected_summary": default_summary,
+        "waves": [{"id": w["id"], "badge": w["badge"], "name": w["name"], "rating": w.get("rating", "explicit"), "shotCount": w.get("shotCount", 0)} for w in (catalog.get("waves") or [])],
+        "env": {k: env.get(k) for k in ("has_h3_i2v", "has_refmod", "has_easycache", "has_fast_attn", "has_mmaudio", "has_flashvsr", "has_viggle", "models")},
+        "runs": all_runs,
+        "active_id": active,
+    })
+
+
+async def ab_bench_start(req):
+    """POST /studio-api/ab-bench/start — Launch an on-demand 6-Arm A/B Benchmark right on this rental."""
+    if any(r.get("status") == "running" for r in AB_BENCH_RUNS.values()):
+        return web.json_response({"error": "An A/B benchmark is already running — stop it first"}, status=409)
+    d = await req.json()
+    char_id = str(d.get("char_id") or "").strip()
+    swap_char_id = str(d.get("swap_char_id") or char_id).strip()
+    if not char_id:
+        return web.json_response({"error": "Select a primary character first"}, status=400)
+    try:
+        all_chars = {c["id"]: c for c in json.load(open(CHAR_FILE, encoding="utf-8")) if isinstance(c, dict) and c.get("id")}
+    except (OSError, ValueError):
+        all_chars = {}
+    ca = all_chars.get(char_id)
+    cb = all_chars.get(swap_char_id) or ca
+    if not ca:
+        return web.json_response({"error": "Selected character was not found"}, status=400)
+
+    catalog = _load_h3_video_waves()
+    req_waves = [str(x) for x in (d.get("wave_ids") or []) if str(x).strip()]
+    picked_waves = []
+    for wid in req_waves:
+        w = next((x for x in (catalog.get("waves") or []) if x["id"] == wid or x.get("badge", "").lower() == wid.lower()), None)
+        if w:
+            picked_waves.append(w)
+    if not picked_waves:
+        # Default: V10 (Clothed Hover) + V1 (Oral)
+        picked_waves = [w for w in (catalog.get("waves") or []) if w.get("badge") in ("Wave V10", "Wave V1")][:2] or (catalog.get("waves") or [])[:1]
+
+    req_arms = [str(x) for x in (d.get("arm_ids") or []) if str(x).strip()]
+    arm_defs = [a for a in _AB_ARMS if (not req_arms or a["id"] in req_arms)]
+    if not arm_defs:
+        return web.json_response({"error": "Tick at least one pipeline arm to benchmark"}, status=400)
+
+    rid = f"ab_{uuid.uuid4().hex[:8]}"
+    spot_rate = max(0.05, min(5.0, float(d.get("spot_rate") or 0.28)))
+    od_rate = max(0.05, min(5.0, float(d.get("ondemand_rate") or 0.44)))
+    seed = int(d.get("seed") or random.randint(100000, 9999999))
+
+    wave_rows = []
+    for w in picked_waves:
+        shots = w.get("shots") or []
+        sh = next((s for s in shots if s.get("recommended") and s.get("singleGirlReady")), None) or (shots[0] if shots else {})
+        wave_rows.append({
+            "wave_id": w["id"],
+            "wave_badge": w.get("badge", ""),
+            "wave_name": w.get("name", ""),
+            "rating": w.get("rating", "explicit"),
+            "shot_id": sh.get("id", ""),
+            "shot_title": sh.get("title", ""),
+            "seed": seed,
+            "arms": [
+                {
+                    "id": a["id"], "short": a["short"], "family": a["family"], "badge": a["badge"],
+                    "tagline": a["tagline"], "output_res": a["output_res"], "nsfw_grade": a["nsfw_grade"],
+                    "status": "waiting",
+                }
+                for a in arm_defs
+            ],
+        })
+
+    run = {
+        "id": rid,
+        "status": "running",
+        "stage": "starting",
+        "stage_detail": "Starting 6-Arm A/B Benchmark…",
+        "started_at": time.time(),
+        "ended_at": None,
+        "char_id": char_id,
+        "char_name": str((ca.get("site") or {}).get("name") or ca.get("name") or char_id),
+        "swap_char_id": cb["id"],
+        "swap_char_name": str((cb.get("site") or {}).get("name") or cb.get("name") or cb["id"]),
+        "source_video_inp": str(d.get("source_video_inp") or "").strip(),
+        "arm_ids": [a["id"] for a in arm_defs],
+        "auto_download": bool(d.get("auto_download", True)),
+        "spot_rate": spot_rate,
+        "ondemand_rate": od_rate,
+        "seed": seed,
+        "done_arms": 0,
+        "total_arms": len(wave_rows) * len(arm_defs),
+        "waves": wave_rows,
+        "summary": [],
+        "log": [],
+        "cancelled": False,
+        "_waves": picked_waves,
+        "_pids": set(),
+    }
+    AB_BENCH_RUNS[rid] = run
+    _ab_save_history(run)
+    run["_task"] = _spawn(_ab_run_task(run))
+    return web.json_response(_ab_public(run))
+
+
+async def ab_bench_status(req):
+    rid = req.match_info["id"]
+    r = AB_BENCH_RUNS.get(rid)
+    if r:
+        return web.json_response(_ab_public(r))
+    saved = next((x for x in _ab_load_history() if isinstance(x, dict) and x.get("id") == rid), None)
+    if saved:
+        return web.json_response(saved)
+    raise web.HTTPNotFound(text="no such A/B benchmark run")
+
+
+async def ab_bench_cancel(req):
+    rid = req.match_info["id"]
+    r = AB_BENCH_RUNS.get(rid)
+    if not r:
+        raise web.HTTPNotFound(text="no such active A/B benchmark run")
+    r["cancelled"] = True
+    r["status"] = "cancelled"
+    t = r.get("_task")
+    if t and not t.done():
+        t.cancel()
+    pids = list(r.get("_pids") or [])
+    async def _abort():
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as s:
+                if pids:
+                    await s.post(f"{COMFY}/queue", json={"delete": pids})
+                await s.post(f"{COMFY}/interrupt", json={})
+        except Exception:  # noqa: BLE001
+            pass
+    _spawn(_abort())
+    _ab_save_history(r)
+    return web.json_response(_ab_public(r))
+
+
+async def ab_bench_export_json(req):
+    """GET /studio-api/ab-bench/{id}/export — Download complete JSON metrics report for a run."""
+    rid = req.match_info["id"]
+    r = AB_BENCH_RUNS.get(rid)
+    pub = _ab_public(r) if r else next((x for x in _ab_load_history() if isinstance(x, dict) and x.get("id") == rid), None)
+    if not pub:
+        raise web.HTTPNotFound(text="no such A/B benchmark run")
+    return web.Response(
+        text=json.dumps(pub, indent=2),
+        content_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="ab_benchmark_{rid}.json"'},
+    )
+
+
 def main():
     app = web.Application(client_max_size=2 * 1024 ** 3, middlewares=[show_errors])
     app.on_startup.append(on_start)
@@ -15602,6 +16654,8 @@ def main():
         web.post("/studio-api/waves/{id}/pause", waves_pause), web.post("/studio-api/waves/{id}/resume", waves_resume), web.post("/studio-api/waves/{id}/cancel", waves_cancel),
         web.get("/studio-api/h3-waves", h3_waves_list), web.post("/studio-api/h3-waves/preview", h3_waves_preview), web.post("/studio-api/h3-waves/start", h3_waves_start),
         web.get("/studio-api/h3-waves/{id}", h3_waves_status), web.post("/studio-api/h3-waves/{id}/pause", h3_waves_pause), web.post("/studio-api/h3-waves/{id}/resume", h3_waves_resume), web.post("/studio-api/h3-waves/{id}/cancel", h3_waves_cancel),
+        web.get("/studio-api/ab-bench", ab_bench_info), web.post("/studio-api/ab-bench/start", ab_bench_start),
+        web.get("/studio-api/ab-bench/{id}", ab_bench_status), web.post("/studio-api/ab-bench/{id}/cancel", ab_bench_cancel), web.get("/studio-api/ab-bench/{id}/export", ab_bench_export_json),
         web.get("/studio-api/qa-queue", qa_queue_get), web.post("/studio-api/qa-queue/add", qa_queue_add), web.post("/studio-api/qa-queue/sync-urgf", qa_queue_sync_urgf),
         web.patch("/studio-api/qa-queue", qa_queue_patch), web.delete("/studio-api/qa-queue/{id}", qa_queue_delete), web.post("/studio-api/qa-queue/clear-done", qa_queue_clear_done),
         web.post("/studio-api/qa-queue/run", qa_queue_run), web.post("/studio-api/qa-queue/approve", qa_queue_approve),

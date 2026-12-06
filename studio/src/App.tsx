@@ -35,6 +35,7 @@ import { CosplaysHost } from "./components/Cosplays";
 import { LivePackHost } from "./components/LivePack";
 import { StorageHost, openStorage } from "./components/Storage";
 import { SpeedHost, openSpeed } from "./components/SpeedPanel";
+import { openAbBench } from "./components/AbBenchPanel";
 import { setHistoryProject } from "./lib/promptHistory";
 import { useImport } from "./lib/importer";
 import { LoraBrowser, openLoraBrowser } from "./components/LoraBrowser";
@@ -322,7 +323,7 @@ function Header({ tab, setTab }: { tab: Tab; setTab: (t: Tab) => void }) {
 const MORE_USE_KEY = "h3.moremenu.use";
 const moreUses = (): Record<string, number> => { try { return JSON.parse(localStorage.getItem(MORE_USE_KEY) || "{}"); } catch { return {}; } };
 const noteMoreUse = (k: string) => { try { const u = moreUses(); u[k] = (u[k] ?? MORE_PRIOR[k] ?? 0) + 1; localStorage.setItem(MORE_USE_KEY, JSON.stringify(u)); } catch { /* private mode */ } };
-const MORE_PRIOR: Record<string, number> = { storage: 6, site: 6, civit: 5, loras: 4, report: 4, speed: 3, drive: 3, saveend: 3, anon: 2, check: 2, outputs: 2, alerts: 1, civkey: 1, claude: 1, secure: 1, comfy: 0.5, terminal: 0.5 };
+const MORE_PRIOR: Record<string, number> = { abbench: 7, storage: 6, site: 6, civit: 5, loras: 4, report: 4, speed: 3, drive: 3, saveend: 3, anon: 2, check: 2, outputs: 2, alerts: 1, civkey: 1, claude: 1, secure: 1, comfy: 0.5, terminal: 0.5 };
 
 function MoreMenu() {
   const [open, setOpen] = useState(false);
@@ -345,6 +346,7 @@ function MoreMenu() {
   const [showAll, setAll] = useState(false);
   // every entry, keyed; shown most-used first (your clicks, counted here) — the rest fold under "More"
   const MORE_ITEMS = (): [string, React.ReactNode][] => [
+    ["abbench", <button className={item} onClick={() => openAbBench()}><Icon name="film" size={15} className="text-accent" /><span className="flex flex-col"><span>A/B Benchmark (6 Arms)</span><span className="text-[12px] text-dim">Compare H3 vs Viggle + FlashVSR+ 2× · speed &amp; skin metrics</span></span></button>],
     ["speed", <button className={item} onClick={() => openSpeed()}><Icon name="sparkle" size={15} className="text-muted" /><span className="flex flex-col"><span>Speed-ups</span><span className="text-[12px] text-dim">Turbo steps, faster attention, warm-up · all on</span></span></button>],
     ["storage", <button className={item} onClick={() => openStorage()}><Icon name="layers" size={15} className="text-muted" /><span className="flex flex-col"><span>Storage &amp; clean-up</span><span className="text-[12px] text-dim">What's using space · delete old results</span></span></button>],
     ["outputs", <a className={item} href="/outputs/" target="_blank" rel="noreferrer"><Icon name="folder" size={15} className="text-muted" />All output files<Icon name="external" size={13} className="ml-auto text-dim" /></a>],
@@ -735,6 +737,7 @@ function commandsFor(setTab: (t: Tab) => void): Command[] {
     { id: "act:keys", group: "Actions", title: "Keyboard shortcuts", icon: "keyboard", keys: "?", run: () => useShortcuts.setState({ open: true }) },
     { id: "act:outputs", group: "Actions", title: "Open all outputs", hint: "every file this rental made", icon: "folder", run: () => window.open("/outputs/", "_blank") },
     { id: "act:civitkey", group: "Actions", title: "CivitAI key", hint: "paste it once — needed for many LoRAs", icon: "lock", run: () => { askCivitKey(); } },
+    { id: "act:abbench", group: "Actions", title: "A/B Benchmark (6 Arms — Viggle vs H3 + FlashVSR+ 2×)", hint: "standalone on-demand panel · live videos, 2× skin zoom & cost calculator", icon: "film", run: () => openAbBench() },
     { id: "act:check", group: "Actions", title: "Check everything", hint: "a tiny job through every downloaded model — pass / fail with errors", icon: "check", run: () => openSelfCheck() },
     { id: "act:civitimg", group: "Actions", title: "My CivitAI collections", hint: "saved posts → Animate / Create / your character", icon: "link", run: () => openImageImport("", "collections") },
     { id: "act:civitlink", group: "Actions", title: "Read a CivitAI image link", hint: "prompt, settings, LoRAs, workflow", icon: "link", run: () => openImageImport("", "link") },
