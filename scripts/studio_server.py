@@ -8,7 +8,7 @@
   GET     /studio-api/finish/<id>    job progress + result
   GET     /studio-api/cost           what this rental has cost so far (via the Vast API)
 """
-import asyncio, hashlib, html, json, os, random, re, shutil, subprocess, tarfile, time, uuid
+import asyncio, hashlib, html, json, math, os, random, re, shutil, subprocess, tarfile, time, uuid
 import aiohttp
 from urllib.parse import urlparse, quote, unquote
 from aiohttp import web
@@ -11189,10 +11189,16 @@ def _wave_build_shot_graph(
         unet = fineporn_unet
         p2_unet = fineporn_unet
         rb = 1.24 if (expr and expr.get("p1_loras")) else 1.28
+        if is_rear or "rev_cowgirl" in ftag or "doggy" in ftag or "naked_rear" in ftag:
+            rb = min(rb, 1.04)
         p2_den = 0.14
-        if recipe == "pov_cowgirl" or ("cowgirl" in ftag and recipe == "pov"):
+        if (recipe == "pov_cowgirl" or ("cowgirl" in ftag and recipe == "pov")) and not is_rear and "rev_cowgirl" not in ftag:
             add_lora(p1_loras, "cowgirl", 0.82)
             add_lora(p1_loras, "nsfw_helper", 0.35)
+            add_lora(p1_loras, "wet", 0.25)
+        elif "rev_cowgirl" in ftag:
+            add_lora(p1_loras, "snofs", 0.42)
+            add_lora(p1_loras, "nsfw_helper", 0.30)
             add_lora(p1_loras, "wet", 0.25)
         elif recipe in ("pov", "pov_doggy"):
             add_lora(p1_loras, "snofs", 0.42 if is_rear else 0.36)
@@ -11237,7 +11243,14 @@ def _wave_build_shot_graph(
     elif mode == "sfw_keep":
         dress_clause = "dressed in her exact outfit from the reference picture"
     elif mode == "cosplay_kink":
-        dress_clause = f"wearing {dna.get('costume_kink') or 'her signature outfit unzipped and pulled aside exposing bare breasts and bare wet pussy'} with bare hands"
+        if is_rear or "rev_cowgirl" in ftag or "doggy" in ftag or "naked_rear" in ftag:
+            dress_clause = (
+                "photographed strictly from directly behind showing her back, shoulder blades, arched spine, "
+                "and the back of her signature cosplay top with her lower skirt, shorts, or suit pulled down below her hips "
+                "exposing her bare round buttocks and rear view, torso turned completely away from the camera with her head glancing naturally in three-quarter profile over one shoulder"
+            )
+        else:
+            dress_clause = f"wearing {dna.get('costume_kink') or 'her signature outfit unzipped and pulled aside exposing bare breasts and bare wet pussy'} with bare hands"
     else:
         dress_clause = "completely naked bare skin with bare arms and bare hands" if "topless" not in ftag else "topless bare breasts as described with bare arms and bare hands"
 
@@ -11246,9 +11259,12 @@ def _wave_build_shot_graph(
     head = gp or "Crisp authentic candid modern iPhone 15 photograph filling the frame edge to edge"
     body_text = f"{resolved_prompt.strip()} {gs}".strip() if gs else resolved_prompt.strip()
     expr_trig = f"{expr['trig']} " if (expr and expr.get("trig") and expr["trig"].split(",")[0] not in body_text) else ""
+    pen_clause = ""
+    if recipe in ("pov", "pov_cowgirl", "pov_doggy", "cuck_clean") and not any(k in ftag for k in ("oral", "titjob", "footjob", "spank", "keyholder", "spit")):
+        pen_clause = " Deep unobstructed internal penetration with her hips and groin completely bare so his thick straight erect cock visibly enters straight inside her stretched wet pussy/ass cleanly (natural two-person body geometry)."
     wrapped = (
         f"{expr_trig}{head} of {eth_woman} from the reference picture, "
-        f"keeping her exact face, eyes, makeup, {dna['hair']}, exact natural even skin tone{motif_clause}, and sculpted as a {bdesc}, {dress_clause}: {body_text} "
+        f"keeping her exact face, eyes, makeup, {dna['hair']}, exact natural even skin tone{motif_clause}, and sculpted as a {bdesc}, {dress_clause}: {body_text}{pen_clause} "
         f"Calm low-noise background, accurate neutral room white balance, natural unretouched matte skin pores matching her reference complexion, natural bare hands and anatomy. Everyone is an adult."
     )
 
@@ -14005,6 +14021,2619 @@ async def qa_queue_run(req):
     return web.json_response({"ok": True, "run": _wave_public(run), "queued_items": run["total_chars"]})
 
 
+# ==============================================================================
+# MINIMAX H3 VIDEO ACTION WAVES (10 Action Waves · 125 Shots · Cosplay Motif & RefMod Lock)
+# ==============================================================================
+def _h3_waves_file_path() -> str:
+    here = os.path.dirname(os.path.abspath(__file__))
+    for cand in (
+        os.path.join(here, "prompts", "h3_video_waves_data.json"),
+        os.path.join(os.path.dirname(here), "prompts", "h3_video_waves_data.json"),
+        os.path.join(here, "h3_video_waves_data.json"),
+    ):
+        if os.path.isfile(cand):
+            return cand
+    return os.path.join(here, "prompts", "h3_video_waves_data.json")
+
+
+_H3_WAVES_FILE = _h3_waves_file_path()
+_H3_WAVES_CACHE: dict | None = None
+_H3_WAVES_MTIME: float = 0.0
+H3_WAVE_RUNS: dict[str, dict] = {}
+
+_H3_FL2VA_UNET = "minimax_h3_fl2va_pruned_int8_convrot.safetensors"
+_H3_EROS_UNET = "h3ErosMax_beta6_int8.safetensors"
+_H3_CLIP = "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
+_H3_VAE_FP16 = "minimax_h3_video_vae_fp16.safetensors"
+_H3_VAE_INT8 = "minimax_h3_video_vae_int8_convrot.safetensors"
+_H3_AUDIO_VAE = "minimax_h3_audio_vae_fp32.safetensors"
+_H3_REALISM_LORA = "minimax/h3-realism-people-t2v-i2v-r2v.safetensors"
+_H3_MYSTIC_LORA = "civitai/MysticXXX_MMH3-V4.safetensors"
+_H3_MOTION_BOOSTER_LORA = "civitai/H3_Motion_BoosterV2.safetensors"
+_H3_SCRAPED_WAVE_LORAS = (
+    "civitai/MysticXXX_MMH3-V4.safetensors",
+    "civitai/H3_Motion_BoosterV2.safetensors",
+    "civitai/deepthroat_v02.safetensors",
+    "civitai/HMCumshot_V1.0.safetensors",
+    "civitai/Minimax_H3_Unlocked_V2.safetensors",
+    "civitai/breastplayjiggle_h3_v2.safetensors",
+    "civitai/ass_jiggle_H3_i2v_v1.0.safetensors",
+    "civitai/MinimaxH3-Blowjob-512_000000510.safetensors",
+    "civitai/riding_pose_H3_i2v_v1.0.safetensors",
+    "civitai/HMNSFW-AIO-V2.5.safetensors",
+    "civitai/SynthPussy_MinimaxH3_v1.safetensors",
+    "civitai/MessyBlowjob_v1_H3.safetensors",
+)
+_H3_LORA_ALIASES: dict[str, tuple[str, ...]] = {
+    "minimax_h3_unlocked_v2.safetensors": ("civitai/M3_Unlocked_V2.safetensors", "M3_Unlocked_V2.safetensors"),
+    "m3_unlocked_v2.safetensors": ("civitai/Minimax_H3_Unlocked_V2.safetensors", "Minimax_H3_Unlocked_V2.safetensors"),
+}
+
+_H3_MMAUDIO_NSFW = "mmaudio_large_44k_nsfw_gold_8.5k_final_fp16.safetensors"
+_H3_MMAUDIO_BASE = "mmaudio_large_44k_v2_fp16.safetensors"
+_H3_MMAUDIO_VAE = "mmaudio_vae_44k_fp16.safetensors"
+_H3_MMAUDIO_SYNCH = "mmaudio_synchformer_fp16.safetensors"
+_H3_MMAUDIO_CLIP = "apple_DFN5B-CLIP-ViT-H-14-384_fp16.safetensors"
+
+_H3_FLASHVSR_DIT = "turbo_dit_plus.safetensors"
+_H3_FLASHVSR_LQ_PROJ = "lq_proj_in_plus_turbo.safetensors"
+_H3_FLASHVSR_PROMPT = "posi_prompt_plus.pth"
+_H3_FLASHVSR_TCD = "TCDecoder_plus.ckpt"
+
+
+def _h3_flashvsr_size(width: int, height: int) -> tuple[int, int]:
+    """Snap (width, height) to nearest multiples of 64 for FlashVSR_SM_Sampler with minimal aspect distortion."""
+    w, h = max(128, int(round(width))), max(128, int(round(height)))
+    if w % 64 == 0 and h % 64 == 0:
+        return w, h
+    target = w / max(1.0, float(h))
+    ws = [max(128, (w // 64) * 64), max(128, ((w + 63) // 64) * 64)]
+    hs = [max(128, (h // 64) * 64), max(128, ((h + 63) // 64) * 64)]
+    best = (ws[-1], hs[-1])
+    best_score = 1e9
+    for cw in ws:
+        for ch in hs:
+            err = abs((cw / ch) - target) / target + (0.02 if (cw < w or ch < h) else 0.0)
+            if err < best_score:
+                best_score = err
+                best = (cw, ch)
+    return best
+_H3_MMAUDIO_NEG = (
+    "music, background music, non-diegetic music, diegetic music, song, singing, melody, instruments, "
+    "guitar, piano, drums, percussion, bass beat, electronic beat, techno, edm, synth, soundtrack, score, "
+    "club track, radio, crunching, carrot crunching, crackle, static, metallic, distortion, gravel, "
+    "chewing, speech, talking, words, shouting, crowd, harsh echo"
+)
+
+_H3_MMAUDIO_WAVE_PROMPTS: dict[str, tuple[str, str]] = {
+    # (foley_core, nonverbal_vocals)
+    "oral_deepthroat": (
+        "close-mic realistic wet oral foley, thick sloppy slurping, muffled wet throat gurgling and choked glugging at deep thrust bottom, sticky saliva suction on withdrawal, soft wet chin-against-skin taps, quiet room tone",
+        "soft muffled breathy moans and wet gasping inhales through parted lips",
+    ),
+    "cumshot_finish": (
+        "close-mic intimate wet foley, rhythmic slick skin strokes, wet splash and dripping liquid droplets on warm skin, soft swallowed gulps, quiet room ambience",
+        "soft breathy whimpers, hitched gasps, and quiet trembling exhales of pleasure",
+    ),
+    "doggy_rear_anal": (
+        "close-mic realistic physical foley, rhythmic flesh-on-flesh skin slaps synced to hip impact, wet glistening squelching, subtle mattress springs and rumpled sheets friction, quiet room tone",
+        "rhythmic breathy moans, sharp gasps on deep impact, and heavy panting inhales",
+    ),
+    "cowgirl_riding": (
+        "close-mic realistic physical foley, rhythmic thigh-and-hip skin slaps on each bounce, wet slippery friction and soft squelching, subtle bed frame creaks and sheet rustle, quiet room ambience",
+        "steady breathy moans, soft rhythmic whimpers, and warm exhales synced to hip motion",
+    ),
+    "missionary_press": (
+        "close-mic intimate foley, rhythmic deep skin-on-skin pelvic slaps, wet friction sounds, rumpled bed sheets shifting softly, quiet bedroom room tone",
+        "soft hitched breathy moans, sharp gasping inhales, and tender panting",
+    ),
+    "titjob_breast_play": (
+        "close-mic intimate wet skin foley, slick glistening skin-on-skin sliding and soft wet squelching between breasts, gentle chest movement rustle, quiet room ambience",
+        "soft playful breathy sighs, light panting, and quiet intimate moans",
+    ),
+    "handjob_cock_tease": (
+        "close-mic wet stroking foley, slick lubricated palm-on-skin sliding, sticky wet saliva squelch on every stroke, quiet indoor room tone",
+        "soft teasing breathy sighs and quiet close-mic breathing",
+    ),
+    "solo_masturbation": (
+        "close-mic intimate wet foley, rhythmic slick fingers rubbing wet skin, subtle wet squelching, soft sheet rustle, quiet private room ambience",
+        "soft trembling breathy moans, hitched inhales, and quiet pleasure sighs",
+    ),
+    "strip_flash_undress": (
+        "realistic indoor foley, soft clothing fabric sliding and rustling off skin, subtle elastic snap, gentle footsteps on floor, quiet natural room ambience",
+        "soft playful breathy exhale and light natural breathing",
+    ),
+    "dance_walk_selfie_tease": (
+        "clean natural indoor foley, soft rhythmic footsteps, subtle fabric movement and hair swish, quiet calm indoor room tone",
+        "soft natural breathing",
+    ),
+}
+
+_H3_SPOKEN_DIALOGUE_RE = re.compile(
+    r"<d>[\s\S]*?</d>|"
+    r"(?:she\s+)?(?:speaks?|says?|whispers?|asks?|teases?|mutters?|exclaims?|murmurs?)\s*(?:softly\s+|playfully\s+|breathlessly\s+|in\s+a\s+[^,.:;\n]*\s*)?[:,-]?\s*[\"“][^\"”]{2,260}[\"”]",
+    re.I,
+)
+_H3_SALIVA_ACTIONS = {"oral_deepthroat", "cumshot_finish", "titjob_breast_play", "handjob_cock_tease", "doggy_rear_anal"}
+
+
+def _h3_wave_mmaudio_prompt(wave: dict | None, shot: dict | None, opts: dict) -> tuple[str, str]:
+    """Build wave-tuned 44.1 kHz MMAudio positive + anti-crunch negative prompt."""
+    ak = str((wave or {}).get("actionKey") or (shot or {}).get("actionKey") or "oral_deepthroat").lower()
+    foley, vocals = _H3_MMAUDIO_WAVE_PROMPTS.get(ak, _H3_MMAUDIO_WAVE_PROMPTS["oral_deepthroat"])
+    voice_mode = str(opts.get("voice_mode") or "nonverbal").strip().lower()
+    saliva_boost = bool(opts.get("saliva_foley_boost", ak in _H3_SALIVA_ACTIONS))
+    parts = [foley]
+    if saliva_boost and ak in ("oral_deepthroat", "cumshot_finish", "handjob_cock_tease", "titjob_breast_play"):
+        parts.append("extra wet dripping saliva strands, sloppy wet gurgling and sticky suction acoustics")
+    if voice_mode != "foley_only":
+        parts.append(vocals)
+    pos = ", ".join(p.strip(" ,") for p in parts if p)
+    neg = _H3_MMAUDIO_NEG if voice_mode != "foley_only" else f"{_H3_MMAUDIO_NEG}, vocals, voice, moaning, groaning, sighing"
+    return pos, neg
+
+
+def _load_h3_video_waves() -> dict:
+    """Load & cache the 10 segmented MiniMax H3 video action waves (auto-reloads on file mtime change)."""
+    global _H3_WAVES_CACHE, _H3_WAVES_MTIME
+    try:
+        mt = os.path.getmtime(_H3_WAVES_FILE)
+        if _H3_WAVES_CACHE is not None and mt == _H3_WAVES_MTIME:
+            return _H3_WAVES_CACHE
+        with open(_H3_WAVES_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and isinstance(data.get("waves"), list):
+            _H3_WAVES_CACHE = data
+            _H3_WAVES_MTIME = mt
+            return data
+    except (OSError, ValueError):
+        pass
+    return {
+        "schemaVersion": "h3-video-waves-v2-motif-locked",
+        "totalWaves": 0,
+        "totalShots": 0,
+        "totalSingleGirlReady": 0,
+        "totalRecommendedFlagship": 0,
+        "waves": [],
+    }
+
+
+def _h3_wave_frames(seconds: float) -> int:
+    """24 fps snapped UP to MiniMax H3's 17k + 5 frame grid (matches studio/src/lib/models.ts:h3Frames)."""
+    sec = max(3.0, min(20.0, float(seconds or 10)))
+    l = max(5, int(round(sec * 24.0)))
+    return l + ((((5 - (l % 17)) % 17) + 17) % 17)
+
+
+def _h3_wave_size(aspect: str, mp: float) -> tuple[int, int]:
+    """Compute multiple-of-32 (width, height) for a given aspect ratio and megapixel target."""
+    try:
+        a_s, b_s = str(aspect or "9:16").split(":", 1)
+        a, b = max(1.0, float(a_s)), max(1.0, float(b_s))
+    except (ValueError, TypeError):
+        a, b = 9.0, 16.0
+    px = max(0.35, min(2.0, float(mp or 1.25))) * 1024.0 * 1024.0
+    h = math.sqrt((px * b) / a)
+    w = (h * a) / b
+    q = lambda v: max(256, int(round(v / 32.0)) * 32)
+    return q(w), q(h)
+
+
+def _h3_wave_resolve_prompt(
+    shot: dict,
+    char_dna: dict | None = None,
+    *,
+    use_portable: bool = True,
+    motif_lock: bool = True,
+    env_mode: str = "match_anchor",
+    voice_mode: str = "nonverbal",
+    saliva_foley_boost: bool | None = None,
+    multi_angle_cut: bool = False,
+    partner_skin: str = "auto",
+    anchor_ftag: str = "",
+    global_prefix: str = "",
+    global_suffix: str = "",
+) -> str:
+    """Resolve a de-identified H3 Video Action Wave shot prompt with cosplay motifs, env lock, non-verbal audio & saliva physics."""
+    dna = char_dna or {}
+    ak = str(shot.get("actionKey") or "").lower()
+    raw = str(
+        (shot.get("portablePrompt") if use_portable else None)
+        or shot.get("portablePrompt")
+        or shot.get("readyPrompt")
+        or shot.get("prompt")
+        or ""
+    ).strip()
+
+    eth = str(dna.get("ethnicity") or "").strip()
+    hair_raw = str(dna.get("hair") or "").strip()
+    keep_always = str(dna.get("keep_always") or "").strip()
+    has_custom_hair = bool(hair_raw and "from the reference picture" not in hair_raw.lower())
+
+    eth_tok = f"{eth} adult woman, " if (motif_lock and eth) else ""
+    hair_tok = f"{hair_raw}, " if (motif_lock and has_custom_hair) else ""
+    if motif_lock and keep_always:
+        motif_tok = f"cosplay motifs ({keep_always}) "
+        motif_short_tok = f"({keep_always}) "
+    elif motif_lock:
+        motif_tok = "cosplay motifs and accessories "
+        motif_short_tok = ""
+    else:
+        motif_tok = "accessories "
+        motif_short_tok = ""
+
+    ps = str(partner_skin or "auto").strip().lower()
+    af = str(anchor_ftag or "").strip().lower()
+    if ps == "bbc" or (ps == "auto" and ("_bbc" in af or "bbc" in af)):
+        partner_tok = "Her male partner has deep rich dark-brown Black skin tone and matching proportions from <Picture 1>."
+    elif ps == "white" or (ps == "auto" and "_white" in af):
+        partner_tok = "Her male partner has natural fair-to-light white skin tone and matching proportions from <Picture 1>."
+    else:
+        partner_tok = "Preserve the male partner's exact skin tone and proportions from <Picture 1>."
+
+    em = str(env_mode or "match_anchor").strip().lower()
+    char_room = str(dna.get("room") or "").strip()
+    if em == "char_world" and char_room:
+        env_tok = f"staying strictly inside {char_room}, preserving the exact lighting and backdrop from <Picture 1>"
+    else:
+        env_tok = "staying strictly inside the exact environment, backdrop, surfaces, and natural lighting already established in <Picture 1> without altering the room or lighting"
+
+    out = (
+        raw.replace("{ethnicity_lock}", eth_tok)
+        .replace("{hair_lock}", hair_tok)
+        .replace("{motif_lock}", motif_tok)
+        .replace("{motif_short}", motif_short_tok)
+        .replace("{env_lock}", env_tok)
+        .replace("{partner_lock}", partner_tok)
+    )
+
+    # Voice / spoken dialogue hygiene: strip foreign <d>[English] ...</d> lines on nonverbal/foley_only modes
+    vm = str(voice_mode or "nonverbal").strip().lower()
+    if vm in ("nonverbal", "foley_only"):
+        rep_voc = (
+            "lets out a soft natural breathy moan and hitched exhale"
+            if vm == "nonverbal"
+            else "breathes softly in sync with the motion"
+        )
+        out = _H3_SPOKEN_DIALOGUE_RE.sub(rep_voc, out)
+
+    # Wave V10 Hover-V5 Realism Guard: scrub H3 failure-mode triggers on clothed/tease clips
+    if ak == "dance_walk_selfie_tease":
+        for bad_rx, good_rep in (
+            (r"\b(?:jiggle|jiggling|bounce|bouncing|shimmy|shimmying)\b", "natural subtle weight shift"),
+            (r"\benergetic\b", "smooth confident"),
+            (r"\bbiting\s+her\s+(?:lower\s+)?lip\b", "relaxed softly parted lips"),
+        ):
+            out = re.sub(bad_rx, good_rep, out, flags=re.I)
+
+    # Optional Saliva & Wet Gurgling physics boost (visual translucent strands + close-mic wet acoustics)
+    want_saliva = (ak in _H3_SALIVA_ACTIONS) if saliva_foley_boost is None else bool(saliva_foley_boost)
+    if want_saliva and ak in ("oral_deepthroat", "cumshot_finish", "handjob_cock_tease", "titjob_breast_play"):
+        saliva_clause = (
+            "Wet liquid physics: thick glistening clear saliva pools at the corners of her lips and stretches into glossy "
+            "translucent strands from her lower lip and chin down along the wet skin on every motion, catching natural "
+            "specular highlights with realistic close-mic wet slurping and muffled wet throat gurgling."
+        )
+        m_snd = re.search(r"\n+\s*overall_soundscape\s*:", out, flags=re.I)
+        if m_snd:
+            out = out[: m_snd.start()].rstrip() + f"\n\n{saliva_clause}\n\n" + out[m_snd.start():].lstrip()
+        else:
+            out = f"{out}\n\n{saliva_clause}"
+
+    # Optional 2-Angle Cut injection for single-camera shots (H3 preserves <Picture 1> + RefMod across [Shot 2]!)
+    if multi_angle_cut and not re.search(r"\[Shot 2\]|SHOT 2:", out, flags=re.I):
+        cut_clause = (
+            "[Shot 2] Midpoint seamless angle cut to a tighter close-up side-three-quarter angle capturing her expressive face, "
+            f"cosplay {motif_short_tok}and glistening wet contact physics in sharp handheld detail while keeping her exact identity and room lighting from <Picture 1>."
+        )
+        m_snd = re.search(r"\n+\s*overall_soundscape\s*:", out, flags=re.I)
+        if m_snd:
+            out = out[: m_snd.start()].rstrip() + f"\n\n{cut_clause}\n\n" + out[m_snd.start():].lstrip()
+        else:
+            out = f"{out}\n\n{cut_clause}"
+
+    gp = str(global_prefix or "").strip()
+    gs = str(global_suffix or "").strip()
+    if gp:
+        if "[Shot 1]" in out:
+            out = out.replace("[Shot 1] ", f"[Shot 1] {gp} ", 1)
+        else:
+            out = f"{gp} {out}"
+    if gs:
+        m_snd = re.search(r"\n+\s*overall_soundscape\s*:", out, flags=re.I)
+        if m_snd:
+            out = out[: m_snd.start()].rstrip() + f"\n\n{gs}\n\n" + out[m_snd.start():].lstrip()
+        else:
+            out = f"{out}\n\n{gs}"
+
+    # Normalize spacing, strip any negative-word "No music" / "no BGM" leaks (zero-negative H3 hygiene!),
+    # and enforce zero music anywhere — only the structured footer `non_diegetic_music: N/A` at the end.
+    out = re.sub(r"\*{0,2}non_diegetic_music\*{0,2}\s*:[\s\S]*$", "", out, flags=re.I).strip()
+    out = re.sub(r"(?i)\bNo\s+music\s+or\s+non-diegetic\s+sound\.?", "", out)
+    out = re.sub(r"(?i),?\s*no\s+music,?\s*no\s+BGM(?:,\s*no\s+extra\s+effects)?\.?", "", out)
+    out = re.sub(r"(?i),?\s*no\s+BGM,?\s*no\s+(?:music|artificial\s+sound\s+effects|extra\s+effects)\.?", "", out)
+    out = re.sub(r"(?i)[,;.]?\s*\bno\s+(?:music|bgm)\b\.?", ".", out)
+    out = re.sub(r"\.{2,}", ".", out)
+    out = re.sub(r"[ \t]{2,}", " ", out)
+    out = re.sub(r"\s+([.,;:])", r"\1", out)
+    out = out.rstrip() + "\n\nnon_diegetic_music: N/A"
+    return out
+
+
+def _h3_wave_ref_exists(ref: dict | None) -> bool:
+    if not isinstance(ref, dict) or not ref.get("filename"):
+        return False
+    t = str(ref.get("type") or "output")
+    sub = str(ref.get("subfolder") or "")
+    fn = str(ref.get("filename") or "")
+    try:
+        base = folder(t)
+        p = safe_join(base, sub, fn) if sub else safe_join(base, fn)
+        return os.path.isfile(p)
+    except web.HTTPException:
+        return False
+
+
+def _h3_wave_shot_preferred_ftags(wave: dict, shot: dict | None) -> list[str]:
+    """Refine wave anchor ftag priority for specific sub-actions (rev-cowgirl vs cowgirl, creampie vs facial, anal vs doggy, flash vs undress)."""
+    base = [str(x).lower() for x in (wave.get("anchorFtags") or [])]
+    if not isinstance(shot, dict):
+        return base
+    ak = str(wave.get("actionKey") or "").lower()
+    blob = f"{shot.get('title', '')} {shot.get('ftag', '')} {shot.get('portablePrompt', '')[:260]}".lower()
+    front: list[str] = []
+    if ak == "cowgirl_riding":
+        if any(k in blob for k in ("reverse cowgirl", "rev cowgirl", "facing away", "rear view")):
+            front = ["pov_1_rev_cowgirl_white", "pov_2_rev_cowgirl_bbc"]
+        else:
+            front = ["pov_3_cowgirl_white", "pov_4_cowgirl_bbc", "cuck_3_cowgirl_white", "cuck_4_cowgirl_bbc"]
+    elif ak == "cumshot_finish":
+        if any(k in blob for k in ("creampie", "inside", "pussy", "rear", "ass", "glaze")):
+            front = ["finish_3_doggy_creampie", "finish_4_missionary_creampie", "anal_6_rear_cum_glaze"]
+        elif any(k in blob for k in ("tongue", "mouth", "facial", "chin", "face", "swallow")):
+            front = ["oral_5_finish_white", "oral_6_finish_bbc", "finish_2_cum_tongue_facial", "finish_1_tongue_target", "finish_5_cuckold_white", "finish_6_cuckold_bbc"]
+    elif ak == "doggy_rear_anal":
+        if any(k in blob for k in ("anal", "buttplug", "plug", "asshole")):
+            front = ["anal_4_anal_pov_white", "anal_5_anal_pov_bbc", "anal_1_jeweled_plug_tease"]
+        elif any(k in blob for k in ("prone", "flat on stomach")):
+            front = ["rough_6_prone_pin_white", "rough_7_prone_pin_bbc", "pov_7_doggy_white", "pov_8_doggy_bbc"]
+        elif any(k in blob for k in ("hairpull", "hair pull", "spank")):
+            front = ["rough_4_hairpull_doggy_white", "rough_5_hairpull_doggy_bbc", "pov_7_doggy_white", "pov_8_doggy_bbc"]
+    elif ak == "titjob_breast_play":
+        if any(k in blob for k in ("titjob", "paizuri", "between her breasts", "penis", "cock", "shaft")):
+            front = ["oral_3_titjob_white", "oral_4_titjob_bbc"]
+        else:
+            front = ["boobs_1_topless_lift", "boobs_4_kneeling_boobs", "cosplay_6_accessories_only_topless"]
+    elif ak == "strip_flash_undress":
+        if any(k in blob for k in ("flash", "lift", "yank", "pull down", "drop")):
+            front = ["public_1_fitting_room_lift", "public_2_stall_mirror_flash", "strip_3_topless_pull", "strip_1_outfit_tease"]
+        else:
+            front = ["strip_1_outfit_tease", "strip_2_bra_panties", "strip_3_topless_pull", "selfie_2_damp_towel_kiss"]
+    elif ak == "oral_deepthroat":
+        if any(k in blob for k in ("sloppy", "spit", "drool", "saliva")):
+            front = ["spit_3_sloppy_oral_white", "spit_4_sloppy_oral_bbc", "oral_1_deepthroat_white", "oral_2_deepthroat_bbc"]
+    if not front:
+        return base
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for x in [*front, *base]:
+        if x not in seen:
+            seen.add(x)
+            ordered.append(x)
+    return ordered
+
+
+def _h3_wave_pick_anchor_and_refmod(
+    c: dict,
+    wave: dict,
+    *,
+    shot: dict | None = None,
+    partner_skin: str = "auto",
+    anchor_override: dict | None = None,
+) -> dict:
+    """Resolve the best Cosplay-50 Wave A–F action still anchor (<Picture 1>) + single-subject RefMod identity/motif refs."""
+    disp = str((c.get("site") or {}).get("name") or c.get("name") or c.get("id") or "her").strip()
+    slug = re.sub(r"[^a-z0-9]+", "_", disp.lower()).strip("_")[:32] or str(c.get("id") or "char")
+    views = c.get("views") or {}
+    cover_ref = next(
+        (r for r in (views.get("front"), c.get("cover"), views.get("face")) if isinstance(r, dict) and r.get("filename")),
+        None,
+    )
+
+    anchor_ftags = _h3_wave_shot_preferred_ftags(wave, shot)
+    anchor_sets = {str(x).lower() for x in (wave.get("anchorSetKeys") or [])}
+    action_key = str(wave.get("actionKey") or "").lower()
+    ps = str(partner_skin or "auto").strip().lower()
+
+    anchor = None
+    anchor_source = "missing"
+    matched_ftag = ""
+
+    if isinstance(anchor_override, dict) and anchor_override.get("filename"):
+        anchor = anchor_override
+        anchor_source = "override"
+        matched_ftag = str(anchor_override.get("ftag") or "override")
+    elif action_key == "dance_walk_selfie_tease" and cover_ref:
+        # Wave V10 hover/tease starts natively from her exact live cover / front portrait
+        anchor = cover_ref
+        anchor_source = "live_cover"
+        matched_ftag = "live_cover"
+    else:
+        # 1) Search character's Studio site sets (Cosplay-50 Waves A–F generated stills)
+        best_score = -1
+        best_ref = None
+        best_ftag = ""
+        for st in ((c.get("site") or {}).get("sets") or []):
+            if not isinstance(st, dict):
+                continue
+            sk = str(st.get("set_key") or "").lower()
+            set_hit = sk in anchor_sets
+            for it in (st.get("items") or []):
+                if not isinstance(it, dict) or not it.get("filename"):
+                    continue
+                slot = str(it.get("studio_slot_id") or it.get("shot_role") or "").lower()
+                fn_low = str(it.get("filename") or "").lower()
+                sub_low = str(it.get("subfolder") or "").lower()
+                tags = {str(t).lower() for t in (it.get("tags") or [])}
+                score = 0
+                matched = slot
+                for idx_f, ft in enumerate(anchor_ftags):
+                    if ft == slot or (ft and ft in fn_low):
+                        score = max(score, 120 - idx_f * 2)
+                        matched = ft
+                        break
+                if score == 0 and set_hit:
+                    score = 30
+                    matched = slot or sk
+                if score > 0:
+                    # Prefer newest Cosplay-50 packs_v10 outputs over legacy packs
+                    if "packs_v10" in sub_low:
+                        score += 12
+                    if ps == "bbc" and ("bbc" in matched or "bbc" in fn_low or "bbc" in tags):
+                        score += 28
+                    elif ps == "white" and ("white" in matched or "white" in fn_low) and "bbc" not in tags:
+                        score += 28
+                    elif ps == "bbc" and "white" in matched:
+                        score -= 12
+                    elif ps == "white" and ("bbc" in matched or "bbc" in tags):
+                        score -= 12
+                    if _h3_wave_ref_exists(it):
+                        score += 15
+                    if score > best_score:
+                        best_score = score
+                        best_ref = {"filename": it["filename"], "subfolder": it.get("subfolder", ""), "type": it.get("type", "output")}
+                        best_ftag = matched
+        if best_ref:
+            anchor = best_ref
+            anchor_source = "wave_set_still"
+            matched_ftag = best_ftag
+        else:
+            # 2) Fallback: scan output/studio/packs_v10/<slug> and packs/<slug> on disk
+            for sub_base in (f"studio/packs_v10/{slug}", f"studio/packs/{slug}"):
+                d_path = os.path.join(OUTPUT, *sub_base.split("/"))
+                if not os.path.isdir(d_path):
+                    continue
+                files = sorted(f for f in os.listdir(d_path) if f.lower().endswith((".png", ".jpg", ".jpeg", ".webp")))
+                for ft in anchor_ftags:
+                    if ps == "bbc" and "_white" in ft:
+                        continue
+                    if ps == "white" and "_bbc" in ft:
+                        continue
+                    hit = next((f for f in files if ft in f.lower()), None)
+                    if hit:
+                        anchor = {"filename": hit, "subfolder": sub_base, "type": "output"}
+                        anchor_source = "packs_disk"
+                        matched_ftag = ft
+                        break
+                if anchor:
+                    break
+        if not anchor and cover_ref:
+            anchor = cover_ref
+            anchor_source = "cover_fallback"
+            matched_ftag = "cover_fallback"
+
+    # Collect clean single-subject RefMod identity & cosplay motif references (NEVER multi-panel sheets!)
+    refmod_refs: list[dict] = []
+    seen_keys: set[tuple[str, str, str]] = set()
+
+    def _add_refmod(r: dict | None, role: str):
+        if not isinstance(r, dict) or not r.get("filename"):
+            return
+        k = (str(r.get("type") or "output"), str(r.get("subfolder") or ""), str(r.get("filename") or ""))
+        if k in seen_keys:
+            return
+        seen_keys.add(k)
+        refmod_refs.append({**r, "role": role})
+
+    # 1) Character cover / front portrait (primary face + cosplay motifs)
+    if cover_ref:
+        _add_refmod(cover_ref, "cover")
+    # 2) Permanent clothed cutout (handles both exact .png and ComfyUI _00001_.png in cosplay50_cutouts_v2)
+    for cut_sub in ("studio/cosplay50_cutouts_v2", "studio/cosplay50_cutouts"):
+        d_cut = os.path.join(OUTPUT, *cut_sub.split("/"))
+        if not os.path.isdir(d_cut):
+            continue
+        c_files = sorted(os.listdir(d_cut), reverse=True)
+        for pref in (f"sexy_clothed_{slug}", f"live_clothed_{slug}", f"clothed_{slug}", f"{slug}_clothed"):
+            hit = next((f for f in c_files if f.lower().startswith(pref) and f.lower().endswith(".png")), None)
+            if hit:
+                _add_refmod({"filename": hit, "subfolder": cut_sub, "type": "output"}, "clothed_cutout")
+                break
+        if len(refmod_refs) >= 2:
+            break
+    if len(refmod_refs) < 2:
+        hit_cut, _ = _wave_find_cached_cutouts(slug, False, False)
+        if hit_cut:
+            _add_refmod(hit_cut, "cached_cutout")
+    # 3) If we still have < 2 refs and views.face is separate, include it
+    if len(refmod_refs) < 2 and isinstance(views.get("face"), dict) and views["face"].get("filename"):
+        _add_refmod(views["face"], "face")
+
+    return {
+        "slug": slug,
+        "name": disp,
+        "anchor": anchor,
+        "anchor_source": anchor_source,
+        "matched_ftag": matched_ftag,
+        "refmod_refs": refmod_refs[:3],
+    }
+
+
+async def _h3_wave_comfy_info(session: aiohttp.ClientSession) -> dict:
+    """Probe ComfyUI for H3 video models, VAEs, CLIP, LoRAs, EasyCache, RefMod, FirstBlockCache, MMAudio & FlashVSR+ nodes."""
+    base = await _wave_comfy_info(session)
+    vaes: dict[str, str] = {}
+    clips: dict[str, str] = {}
+    mmaudio_models: dict[str, str] = {}
+    flashvsr_models: dict[str, str] = {}
+    flags = {
+        "has_h3_i2v": False,
+        "has_refmod": False,
+        "has_fbc": False,
+        "has_easycache": False,
+        "has_sigma_shift": False,
+        "has_mmaudio": False,
+        "has_flashvsr": False,
+        "has_viggle": False,
+    }
+
+    async def _fetch_combo(node: str, field: str, dst: dict[str, str]):
+        try:
+            async with session.get(f"{COMFY}/object_info/{node}", timeout=aiohttp.ClientTimeout(total=10)) as r:
+                if r.status == 200:
+                    d = await r.json()
+                    raw = d.get(node, {}).get("input", {}).get("required", {}).get(field)
+                    for x in _wave_combo_options(raw):
+                        dst[str(x).replace("\\", "/").lower()] = str(x).replace("\\", "/")
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def _check_node(node: str, key: str):
+        try:
+            async with session.get(f"{COMFY}/object_info/{node}", timeout=aiohttp.ClientTimeout(total=8)) as r:
+                if r.status == 200:
+                    d = await r.json()
+                    flags[key] = node in (d or {})
+        except Exception:  # noqa: BLE001
+            pass
+
+    await asyncio.gather(
+        _fetch_combo("VAELoader", "vae_name", vaes),
+        _fetch_combo("CLIPLoader", "clip_name", clips),
+        _fetch_combo("MMAudioModelLoader", "mmaudio_model", mmaudio_models),
+        _fetch_combo("FlashVSR_SM_Model", "dit", flashvsr_models),
+        _fetch_combo("FlashVSR_SM_Model", "lq_proj", flashvsr_models),
+        _fetch_combo("FlashVSR_SM_Model", "prompt_embed", flashvsr_models),
+        _fetch_combo("FlashVSR_SM_Vae", "tcd_encoder", flashvsr_models),
+        _check_node("MiniMaxH3ImageToVideo", "has_h3_i2v"),
+        _check_node("MiniMaxH3RefModExtract", "has_refmod"),
+        _check_node("ApplyMiniMaxH3FirstBlockCache", "has_fbc"),
+        _check_node("EasyCache", "has_easycache"),
+        _check_node("MiniMaxH3SigmaShift", "has_sigma_shift"),
+        _check_node("MMAudioSampler", "has_mmaudio"),
+        _check_node("FlashVSR_SM_Decoder", "has_flashvsr"),
+        _check_node("RemakeConditioning", "has_viggle"),
+    )
+
+    unets = base.get("unets") or {}
+    loras = base.get("loras") or {}
+
+    def _resolve_h3_lora(raw_name: str) -> str | None:
+        hit = _wave_resolve_asset(raw_name, loras)
+        if hit:
+            return hit
+        b = raw_name.replace("\\", "/").split("/")[-1].lower()
+        for alt in _H3_LORA_ALIASES.get(b, ()):
+            hit = _wave_resolve_asset(alt, loras)
+            if hit:
+                return hit
+        return None
+
+    installed_wave_loras = [lr.split("/")[-1] for lr in _H3_SCRAPED_WAVE_LORAS if _resolve_h3_lora(lr)]
+    has_mm_utils = bool(
+        _wave_resolve_asset(_H3_MMAUDIO_VAE, mmaudio_models)
+        and _wave_resolve_asset(_H3_MMAUDIO_SYNCH, mmaudio_models)
+        and _wave_resolve_asset(_H3_MMAUDIO_CLIP, mmaudio_models)
+    )
+    has_fvsr_weights = bool(
+        _wave_resolve_asset(_H3_FLASHVSR_DIT, flashvsr_models)
+        and _wave_resolve_asset(_H3_FLASHVSR_LQ_PROJ, flashvsr_models)
+        and _wave_resolve_asset(_H3_FLASHVSR_PROMPT, flashvsr_models)
+        and _wave_resolve_asset(_H3_FLASHVSR_TCD, flashvsr_models)
+    )
+    return {
+        **base,
+        "vaes": vaes,
+        "clips": clips,
+        "mmaudio_models": mmaudio_models,
+        "flashvsr_models": flashvsr_models,
+        "installed_wave_loras": installed_wave_loras,
+        **flags,
+        "models": {
+            "fl2va": bool(_wave_resolve_asset(_H3_FL2VA_UNET, unets)),
+            "eros": bool(_wave_resolve_asset(_H3_EROS_UNET, unets)),
+            "vae_fp16": bool(_wave_resolve_asset(_H3_VAE_FP16, vaes)),
+            "vae_int8": bool(_wave_resolve_asset(_H3_VAE_INT8, vaes)),
+            "audio_vae": bool(_wave_resolve_asset(_H3_AUDIO_VAE, vaes)),
+            "h3_clip": bool(_wave_resolve_asset(_H3_CLIP, clips)),
+            "realism_lora": bool(_wave_resolve_asset(_H3_REALISM_LORA, loras)),
+            "mystic_lora": bool(_wave_resolve_asset(_H3_MYSTIC_LORA, loras)),
+            "h3_wave_loras_installed": len(installed_wave_loras),
+            "h3_wave_loras_total": len(_H3_SCRAPED_WAVE_LORAS),
+            "h3_wave_loras_ready": len(installed_wave_loras) >= len(_H3_SCRAPED_WAVE_LORAS),
+            "mmaudio_nsfw": bool(flags["has_mmaudio"] and has_mm_utils and _wave_resolve_asset(_H3_MMAUDIO_NSFW, mmaudio_models)),
+            "mmaudio_base": bool(flags["has_mmaudio"] and has_mm_utils and _wave_resolve_asset(_H3_MMAUDIO_BASE, mmaudio_models)),
+            "flashvsr_turbo": bool(flags["has_flashvsr"] and has_fvsr_weights),
+            "viggle_swap": bool(flags["has_viggle"] and _wave_resolve_asset("viggle_remake_swap_pruned_int8_convrot.safetensors", unets)),
+            "qwen21": bool(_wave_resolve_asset("qwen_image_2.1_int8_convrot.safetensors", unets)),
+        },
+    }
+
+
+def _h3_wave_first_video(outputs: dict) -> dict | None:
+    """Extract the saved video file entry from ComfyUI SaveVideo outputs."""
+    for node_out in (outputs or {}).values():
+        if not isinstance(node_out, dict):
+            continue
+        for key in ("videos", "gifs", "images"):
+            arr = node_out.get(key) or []
+            for item in arr:
+                if not isinstance(item, dict) or not item.get("filename"):
+                    continue
+                fn = str(item.get("filename") or "").lower()
+                if key in ("videos", "gifs") or fn.endswith((".mp4", ".webm", ".mov", ".mkv", ".gif")):
+                    return item
+    return None
+
+
+def _h3_wave_build_graph(
+    anchor_inp: str,
+    prompt: str,
+    shot: dict,
+    env: dict,
+    opts: dict,
+    seed: int,
+    prefix: str,
+    *,
+    wave: dict | None = None,
+    refmod_inps: list[str] | None = None,
+    last_frame_inp: str | None = None,
+) -> dict:
+    """Build verified MiniMax H3 ComfyUI graph (Budget Clean 0.55MP/6s | Fast Hero 0.70MP/8s | Ultra Hero 1.25MP/10s | Eros Max β6) with RefMod + MMAudio 44kHz V2A."""
+    engine = str(opts.get("engine") or "fast_hero_fl2va").strip().lower()
+    is_eros = engine in ("fast_eros", "eros", "eros_max")
+    is_budget = engine in ("budget_clean", "budget", "clean_6s")
+    is_fast_hero = engine in ("fast_hero_fl2va", "fast_hero", "hover_v5")
+    unets = env.get("unets") or {}
+    vaes = env.get("vaes") or {}
+    clips = env.get("clips") or {}
+    loras_map = env.get("loras") or {}
+    mmaudio_map = env.get("mmaudio_models") or {}
+
+    if is_eros:
+        unet = _wave_resolve_asset(_H3_EROS_UNET, unets) or _wave_resolve_asset(_H3_FL2VA_UNET, unets) or _H3_EROS_UNET
+        is_eros = "eros" in unet.lower()
+    else:
+        unet = _wave_resolve_asset(_H3_FL2VA_UNET, unets) or _H3_FL2VA_UNET
+
+    clip_name = _wave_resolve_asset(_H3_CLIP, clips) or _H3_CLIP
+    # ALWAYS prefer full FP16 Video VAE (Global Rule: never INT8 VAE when FP16 is present!)
+    vae_name = _wave_resolve_asset(_H3_VAE_FP16, vaes) or _wave_resolve_asset(_H3_VAE_INT8, vaes) or _H3_VAE_FP16
+    audio_vae_name = _wave_resolve_asset(_H3_AUDIO_VAE, vaes) or _H3_AUDIO_VAE
+
+    dur_override = opts.get("duration_sec")
+    dur_sec = float(dur_override) if dur_override else float(shot.get("durationSec") or 10)
+    # Anti-OOM & anti-drift duration cap (default: 6s on Budget Clean / Eros, 8s on Fast Hero, 10s on Ultra Hero; 0 = uncapped source)
+    max_dur = opts.get("max_duration_sec")
+    if max_dur is None and not dur_override:
+        max_dur = 6 if (is_budget or is_eros) else (8 if is_fast_hero else 10)
+    if max_dur is not None and float(max_dur) > 0:
+        dur_sec = min(dur_sec, float(max_dur))
+    length = _h3_wave_frames(dur_sec)
+
+    aspect = str(opts.get("aspect") or "9:16")
+    default_mp = 0.60 if is_eros else (0.55 if is_budget else (0.70 if is_fast_hero else 1.25))
+    mp = float(opts.get("megapixels") or default_mp)
+    width, height = _h3_wave_size(aspect, mp)
+
+    if opts.get("steps"):
+        steps = max(8, min(45, int(opts["steps"])))
+    else:
+        steps = 12 if is_eros else (20 if (is_fast_hero or is_budget) else 25)
+    sampler_name = str(opts.get("sampler") or ("er_sde" if is_eros else "res_multistep"))
+    scheduler_name = str(opts.get("scheduler") or "simple")
+
+    # Resolve effective audio engine (gracefully falls back to h3_native if MMAudio isn't downloaded on rental yet)
+    req_audio = str(opts.get("audio_engine") or "mmaudio_nsfw").strip().lower()
+    mm_vae = _wave_resolve_asset(_H3_MMAUDIO_VAE, mmaudio_map)
+    mm_syn = _wave_resolve_asset(_H3_MMAUDIO_SYNCH, mmaudio_map)
+    mm_clip = _wave_resolve_asset(_H3_MMAUDIO_CLIP, mmaudio_map)
+    mm_nsfw = _wave_resolve_asset(_H3_MMAUDIO_NSFW, mmaudio_map)
+    mm_base = _wave_resolve_asset(_H3_MMAUDIO_BASE, mmaudio_map)
+    mm_ready = bool(env.get("has_mmaudio") and mm_vae and mm_syn and mm_clip)
+    if req_audio == "muted_hover":
+        eff_audio = "muted_hover"
+    elif req_audio == "mmaudio_nsfw" and mm_ready and (mm_nsfw or mm_base):
+        eff_audio = "mmaudio_nsfw"
+    elif req_audio == "mmaudio_base" and mm_ready and (mm_base or mm_nsfw):
+        eff_audio = "mmaudio_base"
+    else:
+        eff_audio = "h3_native"
+
+    g: dict = {}
+    nid = [0]
+
+    def add(cls: str, inputs: dict, title: str | None = None) -> str:
+        nid[0] += 1
+        k = str(nid[0])
+        g[k] = {"class_type": cls, "inputs": inputs, **({"_meta": {"title": title}} if title else {})}
+        return k
+
+    u_id = add("UNETLoader", {"unet_name": unet, "weight_dtype": "default"}, "H3 UNET")
+    model: list = [u_id, 0]
+
+    # Attach installed H3 LoRAs matching Deooeo's scraped workflows per wave (skip missing files gracefully; keep Wave V10 clean!)
+    added_loras: set[str] = set()
+    loaded_triggers: list[str] = []
+
+    def _try_lora(raw_name: str, strength: float, trigger: str = ""):
+        nonlocal model
+        if not raw_name or abs(strength) < 0.01:
+            return
+        hit = _wave_resolve_asset(raw_name, loras_map)
+        if not hit:
+            b = raw_name.replace("\\", "/").split("/")[-1].lower()
+            for alt in _H3_LORA_ALIASES.get(b, ()):
+                hit = _wave_resolve_asset(alt, loras_map)
+                if hit:
+                    break
+        if not hit and not loras_map and raw_name in (_H3_REALISM_LORA, _H3_MYSTIC_LORA):
+            hit = raw_name
+        if hit and hit not in added_loras:
+            added_loras.add(hit)
+            lid = add("LoraLoaderModelOnly", {"model": model, "lora_name": hit, "strength_model": round(float(strength), 3)})
+            model = [lid, 0]
+            if trigger and trigger not in loaded_triggers:
+                loaded_triggers.append(trigger)
+
+    ak = str((wave or {}).get("actionKey") or shot.get("actionKey") or "").lower()
+    is_tease_v10 = ak == "dance_walk_selfie_tease"
+    recipe_key = "fastRecipe" if is_eros else "heroRecipe"
+    wave_loras = ((wave or {}).get(recipe_key) or {}).get("loras") or []
+
+    # Respect calibrated per-wave h3-realism-people weight (0.45-0.55 on heavy explicit waves to stay <= 2.20 total; 0.75 on clean Wave V10)
+    if opts.get("use_realism_lora", True):
+        wave_real = next((lr for lr in wave_loras if isinstance(lr, dict) and "h3-realism-people" in str(lr.get("name") or "").lower()), None)
+        real_str = float(wave_real.get("strength") or (0.50 if is_eros else 0.75)) if wave_real else (0.50 if is_eros else 0.75)
+        _try_lora(_H3_REALISM_LORA, real_str)
+
+    is_explicit = str(shot.get("rating") or "explicit").lower() != "suggestive" and not is_tease_v10
+    if opts.get("use_shot_loras", True) and not is_tease_v10:
+        for lr in wave_loras:
+            if not isinstance(lr, dict) or not lr.get("name"):
+                continue
+            nm_l = str(lr["name"])
+            if "h3-realism-people" in nm_l.lower():
+                continue
+            if "mysticxxx" in nm_l.lower() and not opts.get("use_mystic_lora", True):
+                continue
+            _try_lora(nm_l, min(0.90, float(lr.get("strength") or 0.55)), str(lr.get("trigger") or ""))
+        # Wave V1 saliva/drool boost LoRA (MessyBlowjob_v1_H3 @ 0.35, total <= 2.20) when Saliva & Wet Gurgling Boost is enabled
+        saliva_extra = (wave or {}).get("salivaExtraLora")
+        want_saliva = (ak in _H3_SALIVA_ACTIONS) if opts.get("saliva_foley_boost") is None else bool(opts.get("saliva_foley_boost"))
+        if not is_eros and want_saliva and isinstance(saliva_extra, dict) and saliva_extra.get("name"):
+            _try_lora(str(saliva_extra["name"]), min(0.50, float(saliva_extra.get("strength") or 0.35)), str(saliva_extra.get("trigger") or ""))
+        if not is_eros:
+            for lr in (shot.get("recommendedLoras") or [])[:2]:
+                if isinstance(lr, dict) and lr.get("name"):
+                    _try_lora(str(lr["name"]), min(0.85, float(lr.get("strength") or 0.55)), str(lr.get("trigger") or ""))
+                elif isinstance(lr, str) and lr.strip():
+                    _try_lora(lr.strip(), 0.55)
+    # Fallback MysticXXX damper ONLY for unmapped custom waves without an explicit calibrated heroRecipe.loras (never inflate calibrated V3/V4/V5/V7 past 2.20!)
+    if not is_eros and is_explicit and not wave_loras and opts.get("use_mystic_lora", True):
+        if not any("mysticxxx" in x.lower() for x in added_loras):
+            _try_lora(_H3_MYSTIC_LORA, 0.30)
+
+    # Inject active LoRA trigger words (e.g. `dynv2` when H3_Motion_BoosterV2 is actually loaded) right after `r34l1sm, `
+    eff_prompt = prompt
+    for trig in loaded_triggers:
+        if trig and trig.lower() != "r34l1sm" and not re.search(rf"\b{re.escape(trig)}\b", eff_prompt, flags=re.I):
+            if re.match(r"^r34l1sm,\s*", eff_prompt, flags=re.I):
+                eff_prompt = re.sub(r"^(r34l1sm,\s*)", rf"\1{trig}, ", eff_prompt, count=1, flags=re.I)
+            else:
+                eff_prompt = f"{trig}, {eff_prompt}"
+
+    # Sigma shift: Eros Max 10/3, or clean baseline 12/3 when using H3 Native Audio to avoid crunchy audio shift drift
+    if is_eros and env.get("has_sigma_shift", True):
+        sh_id = add("MiniMaxH3SigmaShift", {"model": model, "shift_video": 10, "shift_audio": 3}, "Eros Max 10/3 Shift")
+        model = [sh_id, 0]
+    elif eff_audio == "h3_native" and env.get("has_sigma_shift", False):
+        sh_id = add("MiniMaxH3SigmaShift", {"model": model, "shift_video": 12, "shift_audio": 3}, "Clean Audio Shift 12/3")
+        model = [sh_id, 0]
+
+    # Speedup Cache: Adaptive EasyCache (0.12 on fast-motion V1-V5 to prevent wet-skin smear; 0.15 Hover-V5 on V6-V10) OR First-Block Cache
+    _high_motion_wave = ak in ("oral_deepthroat", "cumshot_finish", "doggy_rear_anal", "cowgirl_riding", "missionary_press")
+    ec_thresh = 0.12 if _high_motion_wave else 0.15
+    ec_start = 0.25 if _high_motion_wave else 0.20
+    ec_end = 0.88 if _high_motion_wave else 0.90
+    cache_mode = str(opts.get("cache_mode") or ("auto" if opts.get("first_block_cache", True) else "off")).strip().lower()
+    if cache_mode != "off" and not is_eros:
+        prefer_easy = cache_mode == "easycache" or (cache_mode == "auto" and (is_fast_hero or is_budget) and env.get("has_easycache"))
+        if prefer_easy and env.get("has_easycache"):
+            ec_id = add(
+                "EasyCache",
+                {"model": model, "reuse_threshold": ec_thresh, "start_percent": ec_start, "end_percent": ec_end, "verbose": False},
+                f"Adaptive EasyCache ({ec_thresh:.2f})",
+            )
+            model = [ec_id, 0]
+        elif env.get("has_fbc"):
+            fbc_id = add(
+                "ApplyMiniMaxH3FirstBlockCache",
+                {
+                    "model": model,
+                    "start_percent": 0.1,
+                    "end_percent": 0.95,
+                    "threshold": 0.1,
+                    "max_consecutive_hits": 2,
+                    "temporal_guard": False,
+                    "mode": "H3 Fast — 0.10 / max 2",
+                },
+                "H3 First-Block Cache",
+            )
+            model = [fbc_id, 0]
+        elif env.get("has_easycache"):
+            ec_id = add(
+                "EasyCache",
+                {"model": model, "reuse_threshold": ec_thresh, "start_percent": ec_start, "end_percent": ec_end, "verbose": False},
+                f"EasyCache ({ec_thresh:.2f})",
+            )
+            model = [ec_id, 0]
+
+    # Comfy Kitchen INT8 attention on RTX 5090 / CUDA 13
+    if opts.get("fast_attn", True) and env.get("has_fast_attn", False):
+        fa_id = add("ModelAttentionBackend", {"model": model, "attention": "comfy kitchen attention"}, "Fast Attention")
+        model = [fa_id, 0]
+
+    clip_id = add("CLIPLoader", {"clip_name": clip_name, "type": "minimax", "device": "default"}, "H3 Qwen3-VL TE")
+    vae_id = add("VAELoader", {"vae_name": vae_name}, "H3 Video VAE FP16")
+    avae_id = add("VAELoader", {"vae_name": audio_vae_name}, "H3 Audio VAE") if eff_audio == "h3_native" else None
+
+    first_id = add("LoadImage", {"image": anchor_inp}, "Anchor Frame (<Picture 1>)")
+    i2v_inputs: dict = {
+        "clip": [clip_id, 0],
+        "vae": [vae_id, 0],
+        "prompt": eff_prompt,
+        "width": width,
+        "height": height,
+        "length": length,
+        "first_frame": [first_id, 0],
+    }
+    if last_frame_inp:
+        if last_frame_inp == anchor_inp:
+            i2v_inputs["last_frame"] = [first_id, 0]
+        else:
+            last_id = add("LoadImage", {"image": last_frame_inp}, "End Frame")
+            i2v_inputs["last_frame"] = [last_id, 0]
+    elif opts.get("loop_back_to_first"):
+        i2v_inputs["last_frame"] = [first_id, 0]
+
+    cond_id = add("MiniMaxH3ImageToVideo", i2v_inputs, "H3 ImageToVideo")
+    pos: list = [cond_id, 0]
+
+    # Hardware Cosplay Face & Motif Identity Lock via MiniMaxH3RefModExtract + MiniMaxH3RefModApply
+    # Lean 1-ref 768px on Fast Hero / Budget Clean / Eros (~15-20% faster than 2x 1024px since <Picture 1> is already her Cosplay-50 still);
+    # Budget Clean defaults RefMod OFF unless explicitly enabled or multi-angle cut is active.
+    is_lean_refmod = is_fast_hero or is_budget or is_eros
+    default_refmod_on = (not is_budget) or bool(opts.get("multi_angle_cut")) or bool(shot.get("isMultiAngle"))
+    use_refmod = bool(opts.get("refmod_enabled", default_refmod_on)) and bool(refmod_inps) and bool(env.get("has_refmod", False))
+    if use_refmod:
+        copies = max(1, min(3, int(opts.get("refmod_copies") or 1)))
+        retention = max(0.40, min(1.0, float(opts.get("refmod_retention") or 0.90)))
+        ref_res = int(opts.get("refmod_resolution") or (768 if is_lean_refmod else 1024))
+        max_refs = max(1, min(6, int(opts.get("refmod_max_refs") or (1 if is_lean_refmod else 2))))
+        ex_inputs: dict = {
+            "name": "her",
+            "mode": "Full Reference",
+            "concept_type": "identity",
+            "background_retention": 0,
+            "vae": [vae_id, 0],
+            "ref_resolution": ref_res,
+            "pool_h": 16,
+            "pool_w": 16,
+            "latent_frames": 16,
+            "identity": 0,
+            "merge": False,
+            "motion_only": False,
+            "multiplier": copies,
+            "max_tokens": 0,
+            "description": "",
+            "save": False,
+        }
+        for idx_r, rf in enumerate((refmod_inps or [])[:max_refs]):
+            r_load = add("LoadImage", {"image": rf}, f"RefMod Cosplay Ref {idx_r + 1}")
+            ex_inputs[f"refs_image.ref_image_{idx_r}"] = [r_load, 0]
+        mods_id = add("MiniMaxH3RefModExtract", ex_inputs, "Cosplay Face & Motif Lock (RefMod)")
+        apply_id = add(
+            "MiniMaxH3RefModApply",
+            {
+                "conditioning": pos,
+                "mods": [mods_id, 0],
+                "override": False,
+                "retention": round(retention, 3),
+                "curve_direction": "constant",
+                "scramble_seed": -1,
+                "curve_shape": "linear",
+                "curve_value": 1,
+            },
+            "Apply Cosplay Identity Lock",
+        )
+        pos = [apply_id, 0]
+
+    samp_id = add("KSamplerSelect", {"sampler_name": sampler_name})
+    noise_id = add("RandomNoise", {"noise_seed": int(seed)})
+    guider_id = add("BasicGuider", {"model": model, "conditioning": pos})
+    sigmas_id = add("BasicScheduler", {"model": model, "scheduler": scheduler_name, "steps": steps, "denoise": 1})
+    out_id = add(
+        "SamplerCustomAdvanced",
+        {
+            "noise": [noise_id, 0],
+            "guider": [guider_id, 0],
+            "sampler": [samp_id, 0],
+            "sigmas": [sigmas_id, 0],
+            "latent_image": [cond_id, 1],
+        },
+        "H3 Sampler",
+    )
+
+    if opts.get("low_mem_decode"):
+        frames_id = add("VAEDecodeTiled", {"samples": [out_id, 0], "vae": [vae_id, 0], "tile_size": 512, "overlap": 64, "temporal_size": 64, "temporal_overlap": 8})
+    else:
+        frames_id = add("VAEDecode", {"samples": [out_id, 0], "vae": [vae_id, 0]})
+
+    # Optional FlashVSR+ Turbo 2x diffusion video super-resolution (upscales 576p/640p to crisp 2K with wavelet color-fix;
+    # MMAudio stays fed by base frames_id so V2A foley stays fast while CreateVideo outputs full 2x frames)
+    video_frames_id = frames_id
+    fvsr_map = env.get("flashvsr_models") or {}
+    fvsr_dit = _wave_resolve_asset(_H3_FLASHVSR_DIT, fvsr_map)
+    fvsr_proj = _wave_resolve_asset(_H3_FLASHVSR_LQ_PROJ, fvsr_map)
+    fvsr_prompt = _wave_resolve_asset(_H3_FLASHVSR_PROMPT, fvsr_map)
+    fvsr_tcd = _wave_resolve_asset(_H3_FLASHVSR_TCD, fvsr_map)
+    if opts.get("flashvsr_2x") and env.get("has_flashvsr") and fvsr_dit and fvsr_proj and fvsr_prompt and fvsr_tcd:
+        fw, fh = _h3_flashvsr_size(width, height)
+        fm_id = add(
+            "FlashVSR_SM_Model",
+            {"dit": fvsr_dit, "lq_proj": fvsr_proj, "prompt_embed": fvsr_prompt, "version": "plus_turbo"},
+            "FlashVSR+ Turbo Model",
+        )
+        fs_id = add(
+            "FlashVSR_SM_Sampler",
+            {
+                "model": [fm_id, 0],
+                "image": [frames_id, 0],
+                "width": fw,
+                "height": fh,
+                "seed": int(seed) % 2147483647,
+                "scale": 2,
+                "kv_ratio": 3.5,
+                "local_range": 11,
+                "sparse_ratio": 2.0,
+                "offload": True,
+                "chunk_q": 0,
+                "long_mode": False,
+            },
+            "FlashVSR+ Turbo 2x",
+        )
+        fv_id = add("FlashVSR_SM_Vae", {"vae": "none", "tcd_encoder": fvsr_tcd}, "FlashVSR+ TCDecoder")
+        video_frames_id = add(
+            "FlashVSR_SM_Decoder",
+            {
+                "latent": [fs_id, 0],
+                "vae": [fv_id, 0],
+                "tiled": True,
+                "tile_size": 64,
+                "overlap": 16,
+                "temporal_size": 64,
+                "temporal_overlap": 8,
+                "color_fix": True,
+                "fix_method": "wavelet",
+            },
+            "FlashVSR+ Wavelet Decode",
+        )
+
+    create_inputs: dict = {"images": [video_frames_id, 0], "fps": 24}
+    if eff_audio in ("mmaudio_nsfw", "mmaudio_base"):
+        mm_ckpt = (mm_nsfw or mm_base) if eff_audio == "mmaudio_nsfw" else (mm_base or mm_nsfw)
+        mm_pos, mm_neg = _h3_wave_mmaudio_prompt(wave, shot, opts)
+        mm_mod = add("MMAudioModelLoader", {"mmaudio_model": mm_ckpt, "base_precision": "fp16"}, "MMAudio 44kHz Model")
+        mm_feat = add(
+            "MMAudioFeatureUtilsLoader",
+            {
+                "vae_model": mm_vae,
+                "synchformer_model": mm_syn,
+                "clip_model": mm_clip,
+                "mode": "44k",
+                "precision": "fp16",
+            },
+            "MMAudio 44kHz FeatureUtils",
+        )
+        mm_samp = add(
+            "MMAudioSampler",
+            {
+                "mmaudio_model": [mm_mod, 0],
+                "feature_utils": [mm_feat, 0],
+                "duration": round(length / 24.0, 2),
+                "steps": 25,
+                "cfg": 4.5,
+                "seed": int(seed) % 2147483647,
+                "prompt": mm_pos,
+                "negative_prompt": mm_neg,
+                "mask_away_clip": False,
+                "force_offload": True,
+                "images": [frames_id, 0],
+            },
+            "MMAudio 44kHz V2A Foley",
+        )
+        create_inputs["audio"] = [mm_samp, 0]
+    elif eff_audio == "h3_native" and avae_id is not None:
+        audio_id = add("VAEDecodeAudio", {"samples": [out_id, 0], "vae": [avae_id, 0]})
+        create_inputs["audio"] = [audio_id, 0]
+    # eff_audio == "muted_hover": intentionally omits audio (Hover V5 speed — zero VAEDecodeAudio!)
+
+    vid_id = add("CreateVideo", create_inputs)
+    add("SaveVideo", {"video": [vid_id, 0], "filename_prefix": prefix, "format": "auto", "format.codec": "auto"}, "result")
+    return g
+
+
+async def _h3_wave_run_task(run: dict):
+    """Autonomous multi-GPU runner for MiniMax H3 Video Action Waves."""
+    ws: _WaveComfyWS | None = None
+    try:
+        opts = run.get("options") or {}
+        wave = run.get("_wave") or {}
+        shots = run.get("shots") or []
+        gpus = max(1, int(run.get("gpus") or _wave_detect_gpus()))
+        run["gpus"] = gpus
+        # Hover-V5 zero-idle efficiency: prequeue 2x GPU depth so cards stay 100% saturated between clips
+        gpu_sem = asyncio.Semaphore(gpus * 2)
+
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=1800)) as session:
+            ws = _WaveComfyWS(session, f"h3v_{run['id']}")
+            ws.start()
+            env = await _h3_wave_comfy_info(session)
+            run["stage"] = "rendering"
+
+            eng_key = str(opts.get("engine") or "fast_hero_fl2va").lower()
+            engine_lbl = (
+                "Eros Max β6"
+                if eng_key in ("fast_eros", "eros", "eros_max")
+                else ("Budget Clean 6s" if eng_key in ("budget_clean", "budget", "clean_6s")
+                      else ("Fast Hero 20st" if eng_key in ("fast_hero_fl2va", "fast_hero") else "Ultra Hero FL2VA"))
+            )
+            max_dur_b = opts.get("max_duration_sec")
+            badges = [engine_lbl, f"2× Prequeue ({gpus} GPU)"]
+            if max_dur_b and float(max_dur_b) > 0:
+                badges.append(f"Cap {int(float(max_dur_b))}s")
+            if env.get("models", {}).get("vae_fp16"):
+                badges.append("FP16 VAE")
+            if opts.get("refmod_enabled", eng_key not in ("budget_clean", "budget", "clean_6s")) and env.get("has_refmod"):
+                badges.append(f"RefMod {int(round(float(opts.get('refmod_retention') or 0.9) * 100))}%")
+            req_aud = str(opts.get("audio_engine") or "mmaudio_nsfw").lower()
+            if req_aud == "muted_hover":
+                badges.append("Muted Hover")
+            elif req_aud == "mmaudio_nsfw" and env.get("models", {}).get("mmaudio_nsfw"):
+                badges.append("MMAudio NSFW 44kHz")
+            elif req_aud == "mmaudio_base" and env.get("models", {}).get("mmaudio_base"):
+                badges.append("MMAudio 44kHz")
+            else:
+                badges.append("H3 Native Audio")
+            if opts.get("first_block_cache", True) and (env.get("has_easycache") or env.get("has_fbc")):
+                is_hm = str(wave.get("actionKey") or "").lower() in ("oral_deepthroat", "cumshot_finish", "doggy_rear_anal", "cowgirl_riding", "missionary_press")
+                ec_lbl = "EasyCache 0.12" if is_hm else "EasyCache 0.15"
+                badges.append(ec_lbl if ((eng_key.startswith("fast_hero") or eng_key == "budget_clean") and env.get("has_easycache")) else ("First-Block Cache" if env.get("has_fbc") else ec_lbl))
+            if opts.get("fast_attn", True) and env.get("has_fast_attn"):
+                badges.append("Kitchen INT8 Attn")
+            if opts.get("flashvsr_2x") and env.get("models", {}).get("flashvsr_turbo"):
+                badges.append("FlashVSR+ 2×")
+            w_loras_n = int((env.get("models") or {}).get("h3_wave_loras_installed") or 0)
+            w_loras_tot = int((env.get("models") or {}).get("h3_wave_loras_total") or 12)
+            if w_loras_n > 0:
+                badges.append(f"Deooeo LoRAs {w_loras_n}/{w_loras_tot}")
+            badges.append("Zero Music")
+            run["speed_badges"] = badges
+
+            try:
+                all_chars = {c["id"]: c for c in json.load(open(CHAR_FILE, encoding="utf-8")) if isinstance(c, dict) and c.get("id")}
+            except (OSError, ValueError):
+                all_chars = {}
+
+            _wave_log(run, f"LAUNCH H3 VIDEO WAVE '{run['wave_name']}' · {len(run['chars'])} char(s) × {len(shots)} shot(s) on {gpus} GPU(s) ({', '.join(badges)})")
+
+            async def _run_char(entry: dict):
+                cid = entry["id"]
+                disp = entry["name"]
+                c = all_chars.get(cid)
+                if not c:
+                    entry.update(status="error", step="error", error="Character not found")
+                    run["failed_chars"] += 1
+                    return
+                t0 = time.time()
+                entry.update(status="running", step="staging", done_shots=0)
+                try:
+                    dna = _wave_classify_dna(c)
+                    partner_skin = str(opts.get("partner_skin") or "auto")
+                    anchor_ov = entry.get("anchor_override")
+                    picked_base = _h3_wave_pick_anchor_and_refmod(c, wave, partner_skin=partner_skin, anchor_override=anchor_ov)
+                    if not picked_base["anchor"]:
+                        raise RuntimeError("No anchor still or cover picture found for character")
+
+                    refmod_inps: list[str] = []
+                    if opts.get("refmod_enabled", True) and env.get("has_refmod"):
+                        for r_ref in picked_base["refmod_refs"]:
+                            try:
+                                await _cloud_ensure_ref(r_ref)
+                                refmod_inps.append(await asyncio.to_thread(_wave_to_input_local, r_ref))
+                            except Exception:  # noqa: BLE001
+                                pass
+
+                    # Cache staged anchor filenames per distinct still so shots with different sub-poses (e.g. cowgirl vs rev_cowgirl)
+                    # automatically grab their exact matching Cosplay-50 Wave A–F still without duplicate staging!
+                    anchor_inp_cache: dict[tuple[str, str, str], str] = {}
+                    anchor_lock = asyncio.Lock()
+
+                    async def _stage_anchor(ref_d: dict) -> str:
+                        key = (str(ref_d.get("type") or "output"), str(ref_d.get("subfolder") or ""), str(ref_d.get("filename") or ""))
+                        async with anchor_lock:
+                            if key in anchor_inp_cache:
+                                return anchor_inp_cache[key]
+                            await _cloud_ensure_ref(ref_d)
+                            inp_n = await asyncio.to_thread(_wave_to_input_local, ref_d)
+                            anchor_inp_cache[key] = inp_n
+                            return inp_n
+
+                    slug = picked_base["slug"]
+                    action_key = str(wave.get("actionKey") or run.get("wave_id") or "h3_wave")
+                    _wave_log(
+                        run,
+                        f"START {disp}: default_anchor={picked_base['anchor_source']} ({picked_base['matched_ftag'] or picked_base['anchor']['filename']}), "
+                        f"refmod={len(refmod_inps)} ref(s), motifs={dna.get('keep_always') or 'auto'}",
+                    )
+
+                    async def _run_shot(idx: int, sh: dict):
+                        await _wave_wait_if_paused(run)
+                        if run.get("cancelled"):
+                            raise asyncio.CancelledError("cancelled")
+                        ftag = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(sh.get("ftag") or f"shot_{idx + 1}")).strip("_")[:48] or f"shot_{idx + 1}"
+                        # Hover-V5 efficiency: skip already-rendered clips on resume
+                        out_sub = f"studio/h3_waves/{slug}/{action_key}"
+                        out_dir = os.path.join(OUTPUT, *out_sub.split("/"))
+                        if opts.get("skip_existing", True) and os.path.isdir(out_dir):
+                            existing = next(
+                                (f for f in sorted(os.listdir(out_dir), reverse=True)
+                                 if f.lower().startswith(f"{disp}_{ftag}".lower()) and f.lower().endswith((".mp4", ".webm", ".mov"))),
+                                None,
+                            )
+                            if existing:
+                                clean_ref = {"filename": existing, "subfolder": out_sub, "type": "output"}
+                                entry["done_shots"] += 1
+                                run["done_shots"] += 1
+                                run["recent_outputs"] = (run.get("recent_outputs") or [])[-23:] + [{
+                                    **clean_ref, "char": disp, "ftag": ftag, "title": str(sh.get("title") or ftag), "action_key": action_key, "media": "video",
+                                }]
+                                _wave_log(run, f"SKIP EXISTING {disp} · {ftag} -> {existing}")
+                                return
+                        picked_sh = _h3_wave_pick_anchor_and_refmod(c, wave, shot=sh, partner_skin=partner_skin, anchor_override=anchor_ov)
+                        anchor_ref = picked_sh["anchor"] or picked_base["anchor"]
+                        anchor_inp = await _stage_anchor(anchor_ref)
+                        resolved = _h3_wave_resolve_prompt(
+                            sh,
+                            dna,
+                            use_portable=bool(opts.get("use_portable", True)),
+                            motif_lock=bool(opts.get("motif_lock", True)),
+                            env_mode=str(opts.get("env_mode") or "match_anchor"),
+                            voice_mode=str(opts.get("voice_mode") or "nonverbal"),
+                            saliva_foley_boost=opts.get("saliva_foley_boost"),
+                            multi_angle_cut=bool(opts.get("multi_angle_cut", False)),
+                            partner_skin=partner_skin,
+                            anchor_ftag=picked_sh["matched_ftag"],
+                            global_prefix=str(run.get("global_prefix") or ""),
+                            global_suffix=str(run.get("global_suffix") or ""),
+                        )
+                        seed = random.randint(1, 2**31 - 1)
+                        prefix = f"studio/h3_waves/{slug}/{action_key}/{disp}_{ftag}"
+                        graph = _h3_wave_build_graph(
+                            anchor_inp, resolved, sh, env, opts, seed, prefix, wave=wave, refmod_inps=refmod_inps
+                        )
+                        async with gpu_sem:
+                            entry["step"] = f"{ftag} ({entry['done_shots'] + 1}/{len(shots)})"
+                            run["stage_detail"] = f"{disp} · {ftag} ({run['done_shots']}/{run['total_shots']})"
+                            outs = await _wave_queue_and_wait(session, graph, run, timeout=1500, ws=ws)
+                        vid_ref = _h3_wave_first_video(outs)
+                        if not vid_ref:
+                            raise RuntimeError(f"{ftag}: ComfyUI returned no video file")
+                        clean_ref = {
+                            "filename": vid_ref["filename"],
+                            "subfolder": vid_ref.get("subfolder", ""),
+                            "type": vid_ref.get("type", "output"),
+                        }
+                        await _wave_tag_catalog(cid, disp, clean_ref, f"{run['wave_name']} · {disp} · {ftag}", resolved)
+                        entry["done_shots"] += 1
+                        run["done_shots"] += 1
+                        run["recent_outputs"] = (run.get("recent_outputs") or [])[-23:] + [{
+                            **clean_ref,
+                            "char": disp,
+                            "ftag": ftag,
+                            "title": str(sh.get("title") or ftag),
+                            "action_key": action_key,
+                            "media": "video",
+                        }]
+                        _wave_log(run, f"CLIP {disp} · {ftag} -> {clean_ref['subfolder']}/{clean_ref['filename']}")
+
+                    await asyncio.gather(*(_run_shot(i, sh) for i, sh in enumerate(shots)))
+                    elapsed = round(time.time() - t0, 1)
+                    entry.update(status="done", step="done", elapsed_s=elapsed)
+                    run["done_chars"] += 1
+                    _wave_log(run, f"DONE {disp}: {len(shots)} video clip(s) in {elapsed}s ({run['done_chars']}/{run['total_chars']})")
+                except asyncio.CancelledError:
+                    entry.update(status="cancelled", step="cancelled")
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    entry.update(status="error", step="error", error=str(e)[:260])
+                    run["failed_chars"] += 1
+                    _wave_log(run, f"FAIL {disp}: {str(e)[:220]}")
+
+            await asyncio.gather(*(_run_char(ent) for ent in run["chars"]))
+
+            if run.get("cancelled"):
+                run["status"] = "cancelled"
+                run["stage"] = "cancelled"
+                run["stage_detail"] = "Cancelled by user"
+            else:
+                run["status"] = "done"
+                run["stage"] = "done"
+                run["stage_detail"] = f"Complete · {run['done_shots']}/{run['total_shots']} video clip(s)"
+                if opts.get("drive_backup", True) and _proton_on() and run["done_shots"] > 0:
+                    _spawn(proton_sync(full=False, force=False, bundles=False))
+                    _wave_log(run, "Triggered incremental Google Drive backup for H3 video wave clips")
+    except asyncio.CancelledError:
+        run["status"] = "cancelled"
+        run["stage"] = "cancelled"
+    except Exception as e:  # noqa: BLE001
+        run["status"] = "error"
+        run["stage"] = "error"
+        run["error"] = str(e)[:300]
+        _wave_log(run, f"H3 Wave error: {str(e)[:260]}")
+    finally:
+        if ws is not None:
+            await ws.close()
+        run["ended_at"] = time.time()
+
+
+async def h3_waves_list(req):
+    """GET /studio-api/h3-waves — Return all 10 H3 Video Action Waves + rental H3 capabilities + recent runs."""
+    catalog = _load_h3_video_waves()
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as s:
+            env = await _h3_wave_comfy_info(s)
+    except Exception:  # noqa: BLE001
+        env = {"has_h3_i2v": False, "has_refmod": False, "has_fbc": False, "has_sigma_shift": False, "has_fast_attn": False, "models": {}}
+    runs = sorted(H3_WAVE_RUNS.values(), key=lambda r: -(r.get("started_at") or 0))[:12]
+    active = next((r["id"] for r in runs if r.get("status") in ("running", "paused")), None)
+    return web.json_response({
+        "schemaVersion": catalog.get("schemaVersion"),
+        "totalWaves": catalog.get("totalWaves", 0),
+        "totalShots": catalog.get("totalShots", 0),
+        "totalSingleGirlReady": catalog.get("totalSingleGirlReady", 0),
+        "totalRecommendedFlagship": catalog.get("totalRecommendedFlagship", 0),
+        "motifAndFaceLock": catalog.get("motifAndFaceLock") or {},
+        "waves": catalog.get("waves") or [],
+        "runs": [_wave_public(r, brief=True) for r in runs],
+        "active_id": active,
+        "gpus": _wave_detect_gpus(),
+        "env": {
+            "has_h3_i2v": bool(env.get("has_h3_i2v")),
+            "has_refmod": bool(env.get("has_refmod")),
+            "has_fbc": bool(env.get("has_fbc")),
+            "has_easycache": bool(env.get("has_easycache")),
+            "has_sigma_shift": bool(env.get("has_sigma_shift")),
+            "has_fast_attn": bool(env.get("has_fast_attn")),
+            "has_mmaudio": bool(env.get("has_mmaudio")),
+            "models": env.get("models") or {},
+        },
+    })
+
+
+async def h3_waves_preview(req):
+    """POST /studio-api/h3-waves/preview — Resolve cosplay motifs, anchor still, and RefMod refs for a char + wave + shot."""
+    d = await req.json()
+    catalog = _load_h3_video_waves()
+    wave_id = str(d.get("wave_id") or "")
+    shot_id = str(d.get("shot_id") or "")
+    char_id = str(d.get("char_id") or "")
+    partner_skin = str(d.get("partner_skin") or "auto")
+    env_mode = str(d.get("env_mode") or "match_anchor")
+    voice_mode = str(d.get("voice_mode") or "nonverbal")
+    saliva_boost = d.get("saliva_foley_boost")
+    multi_angle_cut = bool(d.get("multi_angle_cut", False))
+    use_portable = bool(d.get("use_portable", True))
+    motif_lock = bool(d.get("motif_lock", True))
+
+    wave = next((w for w in (catalog.get("waves") or []) if w.get("id") == wave_id or w.get("actionKey") == wave_id), None)
+    if not wave:
+        return web.json_response({"error": f"Unknown H3 video wave: {wave_id}"}, status=404)
+    shots = wave.get("shots") or []
+    shot = next((s for s in shots if s.get("id") == shot_id or s.get("ftag") == shot_id), None) or (shots[0] if shots else None)
+    if not shot:
+        return web.json_response({"error": "No shots in wave"}, status=404)
+
+    c = None
+    if char_id:
+        try:
+            all_chars = {x["id"]: x for x in json.load(open(CHAR_FILE, encoding="utf-8")) if isinstance(x, dict) and x.get("id")}
+            c = all_chars.get(char_id)
+        except (OSError, ValueError):
+            c = None
+
+    dna = _wave_classify_dna(c) if c else {}
+    picked = _h3_wave_pick_anchor_and_refmod(c, wave, shot=shot, partner_skin=partner_skin) if c else {
+        "slug": "", "name": "", "anchor": None, "anchor_source": "none", "matched_ftag": "", "refmod_refs": []
+    }
+    resolved = _h3_wave_resolve_prompt(
+        shot,
+        dna,
+        use_portable=use_portable,
+        motif_lock=motif_lock,
+        env_mode=env_mode,
+        voice_mode=voice_mode,
+        saliva_foley_boost=saliva_boost,
+        multi_angle_cut=multi_angle_cut,
+        partner_skin=partner_skin,
+        anchor_ftag=picked["matched_ftag"],
+        global_prefix=str(d.get("global_prefix") or ""),
+        global_suffix=str(d.get("global_suffix") or ""),
+    )
+    mm_pos, mm_neg = _h3_wave_mmaudio_prompt(wave, shot, {"voice_mode": voice_mode, "saliva_foley_boost": saliva_boost})
+    return web.json_response({
+        "wave_id": wave["id"],
+        "shot_id": shot["id"],
+        "ftag": shot.get("ftag"),
+        "title": shot.get("title"),
+        "duration_sec": shot.get("durationSec"),
+        "resolved_prompt": resolved,
+        "mmaudio_prompt": mm_pos,
+        "mmaudio_negative": mm_neg,
+        "char_dna": {
+            "name": dna.get("name", ""),
+            "ethnicity": dna.get("ethnicity", ""),
+            "hair": dna.get("hair", ""),
+            "keep_always": dna.get("keep_always", ""),
+            "costume_kink": dna.get("costume_kink", ""),
+            "room": dna.get("room", ""),
+        },
+        "anchor": picked["anchor"],
+        "anchor_source": picked["anchor_source"],
+        "matched_ftag": picked["matched_ftag"],
+        "refmod_refs": picked["refmod_refs"],
+        "refModDefaults": wave.get("refModDefaults") or {},
+    })
+
+
+async def h3_waves_start(req):
+    """POST /studio-api/h3-waves/start — Launch a multi-GPU MiniMax H3 Video Action Wave run."""
+    if any(r.get("status") in ("running", "paused") for r in H3_WAVE_RUNS.values()):
+        return web.json_response({"error": "An H3 video wave is already running — pause or stop it first"}, status=409)
+    d = await req.json()
+    catalog = _load_h3_video_waves()
+    wave_id = str(d.get("wave_id") or "")
+    wave = next((w for w in (catalog.get("waves") or []) if w.get("id") == wave_id or w.get("actionKey") == wave_id), None)
+    if not wave:
+        return web.json_response({"error": f"Unknown H3 video wave: {wave_id}"}, status=400)
+
+    char_ids = [str(x) for x in (d.get("char_ids") or []) if str(x).strip()]
+    if not char_ids:
+        return web.json_response({"error": "Pick at least one character to animate"}, status=400)
+
+    req_shots = d.get("shots")
+    if isinstance(req_shots, list) and req_shots:
+        shots = [s for s in req_shots if isinstance(s, dict) and (s.get("portablePrompt") or s.get("readyPrompt") or s.get("prompt"))]
+    else:
+        shot_ids = {str(x) for x in (d.get("shot_ids") or []) if str(x).strip()}
+        if shot_ids:
+            shots = [s for s in (wave.get("shots") or []) if s.get("id") in shot_ids or s.get("ftag") in shot_ids]
+        else:
+            shots = [s for s in (wave.get("shots") or []) if s.get("recommended")] or (wave.get("shots") or [])[:4]
+    if not shots:
+        return web.json_response({"error": "Select at least one H3 video shot before launching"}, status=400)
+
+    global_prefix = str(d.get("global_prefix") or "")
+    global_suffix = str(d.get("global_suffix") or "")
+    for txt in [global_prefix, global_suffix, *(str(s.get("portablePrompt") or s.get("readyPrompt") or s.get("prompt") or "") for s in shots)]:
+        m = _WAVE_MINOR_RE.search(txt)
+        if m:
+            return web.json_response({"error": f"Blocked: prompt contains disallowed minor/school word “{m.group(0)}” — adults 21+ only"}, status=400)
+
+    try:
+        all_chars = {c["id"]: c for c in json.load(open(CHAR_FILE, encoding="utf-8")) if isinstance(c, dict) and c.get("id")}
+    except (OSError, ValueError):
+        all_chars = {}
+
+    anchor_overrides = d.get("anchor_overrides") if isinstance(d.get("anchor_overrides"), dict) else {}
+    entries = []
+    for cid in char_ids:
+        c = all_chars.get(cid)
+        if not c:
+            continue
+        disp = str((c.get("site") or {}).get("name") or c.get("name") or cid).strip()
+        entries.append({
+            "id": cid,
+            "name": disp,
+            "status": "waiting",
+            "step": "queued",
+            "done_shots": 0,
+            "total_shots": len(shots),
+            **({"anchor_override": anchor_overrides[cid]} if cid in anchor_overrides else {}),
+        })
+    if not entries:
+        return web.json_response({"error": "No valid Studio characters found for the selected IDs"}, status=400)
+
+    opts = d.get("options") or {}
+    wid = f"h3v_{uuid.uuid4().hex[:8]}"
+    ev = asyncio.Event()
+    ev.set()
+    run = {
+        "id": wid,
+        "wave_id": wave["id"],
+        "wave_name": str(d.get("wave_name") or f"{wave.get('badge', '')} · {wave.get('name', wave['id'])}").strip()[:90],
+        "action_key": wave.get("actionKey", ""),
+        "status": "running",
+        "stage": "starting",
+        "stage_detail": "Starting MiniMax H3 video wave…",
+        "speed_badges": [],
+        "started_at": time.time(),
+        "ended_at": None,
+        "gpus": int(opts.get("gpus") or 0) or _wave_detect_gpus(),
+        "done_chars": 0,
+        "total_chars": len(entries),
+        "failed_chars": 0,
+        "done_shots": 0,
+        "total_shots": len(entries) * len(shots),
+        "chars": entries,
+        "shots": shots,
+        "global_prefix": global_prefix,
+        "global_suffix": global_suffix,
+        "options": opts,
+        "recent_outputs": [],
+        "log": [],
+        "cancelled": False,
+        "_wave": wave,
+        "_resume": ev,
+        "_pids": set(),
+    }
+    H3_WAVE_RUNS[wid] = run
+    run["_task"] = _spawn(_h3_wave_run_task(run))
+    return web.json_response(_wave_public(run))
+
+
+async def h3_waves_status(req):
+    r = H3_WAVE_RUNS.get(req.match_info["id"])
+    if not r:
+        raise web.HTTPNotFound(text="no such H3 wave run")
+    return web.json_response(_wave_public(r))
+
+
+async def h3_waves_pause(req):
+    r = H3_WAVE_RUNS.get(req.match_info["id"])
+    if not r:
+        raise web.HTTPNotFound(text="no such H3 wave run")
+    if r.get("status") == "running":
+        r["_resume"].clear()
+        r["status"] = "paused"
+        _wave_log(r, "Paused by user (active video clips will finish, holding next clips)")
+    return web.json_response(_wave_public(r))
+
+
+async def h3_waves_resume(req):
+    r = H3_WAVE_RUNS.get(req.match_info["id"])
+    if not r:
+        raise web.HTTPNotFound(text="no such H3 wave run")
+    if r.get("status") == "paused":
+        r["status"] = "running"
+        r["_resume"].set()
+        _wave_log(r, "Resumed by user")
+    return web.json_response(_wave_public(r))
+
+
+async def h3_waves_cancel(req):
+    r = H3_WAVE_RUNS.get(req.match_info["id"])
+    if not r:
+        raise web.HTTPNotFound(text="no such H3 wave run")
+    r["cancelled"] = True
+    r["_resume"].set()
+    r["status"] = "cancelled"
+    t = r.get("_task")
+    if t and not t.done():
+        t.cancel()
+    pids = list(r.get("_pids") or [])
+    async def _abort_comfy():
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as s:
+                if pids:
+                    await s.post(f"{COMFY}/queue", json={"delete": pids})
+                await s.post(f"{COMFY}/interrupt", json={})
+        except Exception:  # noqa: BLE001
+            pass
+    _spawn(_abort_comfy())
+    _wave_log(r, f"Stop requested ({len(pids)} active H3 ComfyUI job(s) interrupted)")
+    return web.json_response(_wave_public(r))
+
+
+# ==============================================================================
+# STANDALONE 6-ARM A/B BENCHMARK & OBJECTIVE METRICS PANEL (/studio-api/ab-bench)
+# On-demand only (never auto-runs at boot) — zero URL copy-paste, runs locally on rental!
+# ==============================================================================
+AB_BENCH_RUNS: dict[str, dict] = {}
+_AB_RUNS_FILE = os.path.join(STATE, "ab_bench_runs.json")
+_AB_ULTRA_BASELINE_SEC = 185.0
+
+_AB_ARMS: list[dict] = [
+    {
+        "id": "arm1_h3_budget",
+        "short": "Arm 1 · H3 Budget 6s",
+        "family": "h3_i2v",
+        "badge": "CHEAPEST I2V",
+        "tagline": "Pure I2V · 576×1024 · 20 steps · EasyCache · FP16 VAE",
+        "output_res": "576×1024",
+        "est_sec_5090": 48.0,
+        "proj_likeness": 84.0,
+        "proj_sharpness": 79.0,
+        "proj_stability": 87.0,
+        "proj_drift": -4.2,
+        "nsfw_grade": "A+ (Native H3 + 12 Deooeo LoRAs)",
+        "opts": {
+            "engine": "budget_clean", "aspect": "9:16", "megapixels": 0.55, "steps": 20, "max_duration_sec": 6,
+            "audio_engine": "mmaudio_nsfw", "voice_mode": "nonverbal", "saliva_foley_boost": True,
+            "refmod_enabled": False, "first_block_cache": True, "fast_attn": True,
+            "use_realism_lora": True, "use_mystic_lora": True, "use_shot_loras": True, "flashvsr_2x": False,
+        },
+    },
+    {
+        "id": "arm2_h3_budget_fvsr",
+        "short": "Arm 2 · H3 Budget + FlashVSR+ 2×",
+        "family": "h3_i2v",
+        "badge": "2K PURE I2V",
+        "tagline": "Arm 1 + FlashVSR+ Turbo 2× → 1152×2048 2K wavelet",
+        "output_res": "1152×2048 (2K)",
+        "est_sec_5090": 64.0,
+        "proj_likeness": 86.0,
+        "proj_sharpness": 94.0,
+        "proj_stability": 89.0,
+        "proj_drift": -3.6,
+        "nsfw_grade": "A+ (Native H3 + 12 Deooeo LoRAs + 2K skin)",
+        "requires_flashvsr": True,
+        "opts": {
+            "engine": "budget_clean", "aspect": "9:16", "megapixels": 0.55, "steps": 20, "max_duration_sec": 6,
+            "audio_engine": "mmaudio_nsfw", "voice_mode": "nonverbal", "saliva_foley_boost": True,
+            "refmod_enabled": False, "first_block_cache": True, "fast_attn": True,
+            "use_realism_lora": True, "use_mystic_lora": True, "use_shot_loras": True, "flashvsr_2x": True,
+        },
+    },
+    {
+        "id": "arm3_h3_fast_hero",
+        "short": "Arm 3 · H3 Fast Hero 8s",
+        "family": "h3_i2v",
+        "badge": "CURRENT BASELINE",
+        "tagline": "Hover-V5 proven · 640×1152 · 8s · 1-ref RefMod lock",
+        "output_res": "640×1152",
+        "est_sec_5090": 98.0,
+        "proj_likeness": 90.0,
+        "proj_sharpness": 85.0,
+        "proj_stability": 91.0,
+        "proj_drift": -2.4,
+        "nsfw_grade": "A+ (Proven Hover-V5 + generates <Video 1> master)",
+        "opts": {
+            "engine": "fast_hero_fl2va", "aspect": "9:16", "megapixels": 0.70, "steps": 20, "max_duration_sec": 8,
+            "audio_engine": "mmaudio_nsfw", "voice_mode": "nonverbal", "saliva_foley_boost": True,
+            "refmod_enabled": True, "refmod_retention": 0.90, "first_block_cache": True, "fast_attn": True,
+            "use_realism_lora": True, "use_mystic_lora": True, "use_shot_loras": True, "flashvsr_2x": False,
+        },
+    },
+    {
+        "id": "arm4_viggle_480",
+        "short": "Arm 4 · Viggle 20B Swap 480p",
+        "family": "viggle_swap",
+        "badge": "FASTEST 6-STEP",
+        "tagline": "Viggle 6-step · 480×832 · Frame-0 pin + <Pic 2> ID ref",
+        "output_res": "480×832",
+        "est_sec_5090": 26.0,
+        "proj_likeness": 92.0,
+        "proj_sharpness": 74.0,
+        "proj_stability": 94.0,
+        "proj_drift": -1.5,
+        "nsfw_grade": "B+ (Uncensored Frame-0 swap + optional H3 Unlocked)",
+        "requires_viggle": True,
+        "viggle": {"short_edge": 480, "flashvsr_2x": False, "keyframe_until": 0.9},
+    },
+    {
+        "id": "arm5_viggle_480_fvsr",
+        "short": "Arm 5 · Viggle 480p + FlashVSR+ 2×",
+        "family": "viggle_swap",
+        "badge": "100× MASS-SCALE CANDIDATE",
+        "tagline": "Viggle 6-step 480p + FlashVSR+ Turbo 2× → 1024×1792 2K",
+        "output_res": "1024×1792 (2K)",
+        "est_sec_5090": 41.0,
+        "proj_likeness": 93.0,
+        "proj_sharpness": 95.0,
+        "proj_stability": 95.0,
+        "proj_drift": -1.3,
+        "nsfw_grade": "A- (Clone 1 master across 50 girls + 2K skin pores)",
+        "requires_viggle": True,
+        "requires_flashvsr": True,
+        "viggle": {"short_edge": 480, "flashvsr_2x": True, "keyframe_until": 0.9},
+    },
+    {
+        "id": "arm6_viggle_736",
+        "short": "Arm 6 · Viggle 20B Swap 736p",
+        "family": "viggle_swap",
+        "badge": "NATIVE 736P HERO",
+        "tagline": "Viggle 6-step · 736×1280 native · compares vs Arm 5",
+        "output_res": "736×1280",
+        "est_sec_5090": 68.0,
+        "proj_likeness": 95.0,
+        "proj_sharpness": 91.0,
+        "proj_stability": 95.0,
+        "proj_drift": -1.1,
+        "nsfw_grade": "A (Best native micro-face detail on distant shots)",
+        "requires_viggle": True,
+        "viggle": {"short_edge": 736, "flashvsr_2x": False, "keyframe_until": 0.9},
+    },
+]
+
+
+def _ab_viggle_frames_floor(seconds: float) -> int:
+    raw = max(5, int(math.floor(seconds * 24.0)))
+    floored = max(5, raw - ((raw - 5) % 17))
+    return max(90, min(345, floored))
+
+
+def _ab_compute_economics(
+    sec_per_clip: float,
+    likeness: float,
+    sharpness: float,
+    stability: float,
+    spot_hr: float = 0.28,
+    ondemand_hr: float = 0.44,
+) -> dict:
+    s = max(1.0, float(sec_per_clip))
+    c1 = 3600.0 / s
+    c8 = c1 * 8.0 * 0.94
+    u_spot = (s / 3600.0) * spot_hr
+    u_od = (s / 3600.0) * ondemand_hr
+    qual = round(0.42 * likeness + 0.36 * sharpness + 0.22 * stability, 1)
+    eff = round(qual / max(0.05, u_spot * 100.0), 1)
+    return {
+        "sec_per_clip": round(s, 1),
+        "speedup_vs_ultra": round(_AB_ULTRA_BASELINE_SEC / s, 2),
+        "clips_per_hr_1gpu": round(c1, 1),
+        "clips_per_hr_8gpu": round(c8, 0),
+        "cost_per_clip_spot": round(u_spot, 5),
+        "cost_500_spot": round(u_spot * 500.0, 2),
+        "cost_3000_spot": round(u_spot * 3000.0, 2),
+        "cost_3000_ondemand": round(u_od * 3000.0, 2),
+        "hours_3000_8gpu": round(3000.0 / max(1.0, c8), 2),
+        "quality_score": qual,
+        "efficiency_index": eff,
+    }
+
+
+def _ab_viggle_prompt(char_desc: str, seconds: float, num_pics: int = 2, is_explicit: bool = False) -> str:
+    pics = [f"<Picture {i + 1}>" for i in range(max(1, min(4, num_pics)))]
+    pic_list = pics[0] if len(pics) == 1 else f"{', '.join(pics[:-1])} and {pics[-1]}"
+    end_ts = f"00:{max(3.75, min(14.375, seconds)):06.3f}"
+    body_clause = (
+        "completely consistent bare skin anatomy, facial features, freckles, hair, and body proportions"
+        if is_explicit
+        else "completely consistent facial structure, eyes, hair, skin texture, body silhouette, and outfit"
+    )
+    ret_pic2 = (
+        "\n<Picture 2> (appears in [Shot 1]): reference - close-up character identity anchor for <Subject 1>. "
+        "Her exact face, eyes, hair color, skin tone, and proportions stay anchored to <Picture 2> even when turning or moving."
+        if num_pics >= 2
+        else ""
+    )
+    return "\n".join([
+        "subject_definitions:",
+        f"<Video 1> is the source video providing the continuous {seconds:.1f} second take, camera motion, framing, lighting, environment, and complete physical performance.",
+        f"<Subject 1> is the {char_desc.strip().rstrip('.')} shown in {pic_list}, defining the exact face, hair, skin texture, and body of the subject in the target video.",
+        "",
+        "summary:",
+        f"[video editing + character replacement] The target video is an edited version of <Video 1> in which the woman becomes <Subject 1>, looking exactly as she does in {pic_list}, matching every movement, hand gesture, head turn, gaze shift, and facial expression while preserving the exact environment, lighting, and camera motion of <Video 1>.",
+        "",
+        "retention_analysis:",
+        f"<Picture 1> (appears in [Shot 1]): reference - the first frame of the target video. Framing, lighting, room geometry, background, and skin tones are taken from <Picture 1>.{ret_pic2}",
+        f"Keep <Subject 1>'s {body_clause} from {pic_list} locked from start to finish.",
+        "",
+        "detailed_description:",
+        f"[Shot 1] 00:00.000 - {end_ts}: <Subject 1> appears in the exact position and framing of the woman in <Video 1>, performing identical physical motion, posture shifts, natural blinking, eye contact, and facial expressions frame by frame with natural unretouched skin detail and realistic hair physics under the scene's lighting.",
+        "",
+        "overall_soundscape:",
+        "Natural room ambience and physical motion foley matching <Video 1>.",
+        "",
+        "non_diegetic_music:",
+        "N/A",
+    ])
+
+
+def _ab_stage1_frame0_graph(
+    frame0_inp: str,
+    char_ref_inp: str,
+    char_desc: str,
+    seed: int,
+    prefix: str,
+    env: dict,
+    *,
+    is_explicit: bool = False,
+) -> dict:
+    """Build Stage 1 Frame-0 swap graph (FinePorn_V + Krea 2 Identity Edit V2 for explicit; Qwen 2.1 Viggle Swap or Krea 2 for clothed)."""
+    g: dict = {}
+    nid = [0]
+
+    def add(cls: str, inputs: dict, title: str | None = None) -> str:
+        nid[0] += 1
+        k = str(nid[0])
+        g[k] = {"class_type": cls, "inputs": inputs, **({"_meta": {"title": title}} if title else {})}
+        return k
+
+    unets = env.get("unets") or {}
+    loras = env.get("loras") or {}
+    clips = env.get("clips") or {}
+    vaes = env.get("vaes") or {}
+    kitchen = bool(env.get("has_fast_attn", False))
+
+    q_unet = _wave_resolve_asset("qwen_image_2.1_int8_convrot.safetensors", unets)
+    q_swap = _wave_resolve_asset("qwen21/viggle-image-swap-v0.1-lora.safetensors", loras)
+    q_turb = _wave_resolve_asset("qwen21/Qwen-Image-2.1-viggle-turbo-v0.3-6step-lora-r128.safetensors", loras)
+    if (not is_explicit) and q_unet and q_swap and q_turb:
+        u = add("UNETLoader", {"unet_name": q_unet, "weight_dtype": "default"}, "Qwen 2.1 INT8")
+        l1 = add("ViggleTurboLora", {"model": [u, 0], "lora_name": q_swap, "strength": 1.0}, "Viggle Image Swap LoRA")
+        l2 = add("ViggleTurboLora", {"model": [l1, 0], "lora_name": q_turb, "strength": 1.0}, "Viggle 6-step Turbo")
+        clip = add("CLIPLoader", {"clip_name": _wave_resolve_asset("qwen3vl_8b_int8_convrot.safetensors", clips) or "qwen3vl_8b_int8_convrot.safetensors", "type": "qwen_image", "device": "default"})
+        vae = add("VAELoader", {"vae_name": _wave_resolve_asset("qwen_image_2.1_vae_bf16.safetensors", vaes) or "qwen_image_2.1_vae_bf16.safetensors"})
+        im1 = add("LoadImage", {"image": frame0_inp}, "Source Frame 0")
+        im2 = add("LoadImage", {"image": char_ref_inp}, "Target Character Ref")
+        prompt = f"Replace the woman in Picture 1 with the exact adult woman from Picture 2 ({char_desc}). Keep the exact pose, framing, camera angle, background, and lighting of Picture 1 unchanged. Natural unretouched skin."
+        pos = add("TextEncodeQwenImageEditPlus", {"clip": [clip, 0], "vae": [vae, 0], "prompt": prompt, "image1": [im1, 0], "image2": [im2, 0]})
+        neg = add("ConditioningZeroOut", {"conditioning": [pos, 0]})
+        lat = add("VAEEncode", {"pixels": [im1, 0], "vae": [vae, 0]})
+        sig = add("ManualSigmas", {"sigmas": "1.0, 0.990476, 0.965243, 0.923077, 0.8, 0.631579, 0.0"})
+        samp = add("KSamplerSelect", {"sampler_name": "euler"})
+        noise = add("RandomNoise", {"noise_seed": int(seed)})
+        guider = add("CFGGuider", {"model": [l2, 0], "positive": [pos, 0], "negative": [neg, 0], "cfg": 1.0})
+        out = add("SamplerCustomAdvanced", {"noise": [noise, 0], "guider": [guider, 0], "sampler": [samp, 0], "sigmas": [sig, 0], "latent_image": [lat, 0]})
+        dec = add("VAEDecode", {"samples": [out, 0], "vae": [vae, 0]})
+        add("SaveImage", {"images": [dec, 0], "filename_prefix": prefix}, "result")
+        return g
+
+    k_unet = (
+        (_wave_resolve_asset("civitai/FinePorn_V_fp8.safetensors", unets) if is_explicit else None)
+        or _wave_resolve_asset("krea2_turbo_fp8_scaled.safetensors", unets)
+        or "krea2_turbo_fp8_scaled.safetensors"
+    )
+    k_edit = _wave_resolve_asset("Krea2/krea2_identity_edit_v2.safetensors", loras) or "Krea2/krea2_identity_edit_v2.safetensors"
+    k_clip = (
+        _wave_resolve_asset("qwen3VL4BAbliteratedComfyui_v10_full_fp8.safetensors", clips)
+        or _wave_resolve_asset("qwen3vl_4b_fp8_scaled.safetensors", clips)
+        or "qwen3VL4BAbliteratedComfyui_v10_full_fp8.safetensors"
+    )
+    k_vae = _wave_resolve_asset("qwen_image_vae.safetensors", vaes) or "qwen_image_vae.safetensors"
+    u = add("UNETLoader", {"unet_name": k_unet, "weight_dtype": "default"}, "Krea 2 Frame-0 Swap UNET")
+    model: list = [u, 0]
+    if kitchen:
+        fa = add("ModelAttentionBackend", {"model": model, "attention": "comfy kitchen attention"}, "Fast Attention")
+        model = [fa, 0]
+    ed = add("LoraLoaderModelOnly", {"model": model, "lora_name": k_edit, "strength_model": 1.0}, "Krea 2 Identity Edit V2")
+    model = [ed, 0]
+    clip = add("CLIPLoader", {"clip_name": k_clip, "type": "krea2", "device": "default"})
+    vae = add("VAELoader", {"vae_name": k_vae})
+    im_a = add("LoadImage", {"image": frame0_inp}, "Source Frame 0")
+    im_b = add("LoadImage", {"image": char_ref_inp}, "Target Character Ref")
+    prompt = f"In Image A, replace the woman with the exact adult woman from Image B ({char_desc}), preserving her exact face, eyes, hair, skin tone, and body proportions from Image B while matching the exact pose, framing, lighting, and room background of Image A. Natural candid photography."
+    cond = add(
+        "Krea2IdentityEdit",
+        {
+            "model": model, "clip": [clip, 0], "vae": [vae, 0], "image_a": [im_a, 0], "image_b": [im_b, 0],
+            "prompt": prompt, "resolution": 1024, "ref_boost": 1.5,
+            "ref_position_a": "aligned (trained)", "ref_position": "beside (right of target)",
+        },
+        "Krea 2 Frame-0 Swap",
+    )
+    noise = add("RandomNoise", {"noise_seed": int(seed)})
+    guider = add("BasicGuider", {"model": [cond, 0], "conditioning": [cond, 1]})
+    samp = add("KSamplerSelect", {"sampler_name": "euler"})
+    sig = add("BasicScheduler", {"model": [cond, 0], "scheduler": "simple", "steps": 8, "denoise": 1.0})
+    out = add("SamplerCustomAdvanced", {"noise": [noise, 0], "guider": [guider, 0], "sampler": [samp, 0], "sigmas": [sig, 0], "latent_image": [cond, 2]})
+    dec = add("VAEDecode", {"samples": [out, 0], "vae": [vae, 0]})
+    add("SaveImage", {"images": [dec, 0], "filename_prefix": prefix}, "result")
+    return g
+
+
+def _ab_viggle_graph(
+    video_inp: str,
+    ref_inps: list[str],
+    prompt: str,
+    seed: int,
+    prefix: str,
+    env: dict,
+    *,
+    seconds: float = 5.9,
+    short_edge: int = 480,
+    portrait: bool = True,
+    keyframe_until: float = 0.9,
+    pins: str = "0",
+    flashvsr_2x: bool = False,
+    is_explicit: bool = False,
+) -> dict:
+    """Build verified ComfyUI graph for Viggle Remake 20B 6-step swap + optional FlashVSR+ 2x."""
+    g: dict = {}
+    nid = [0]
+
+    def add(cls: str, inputs: dict, title: str | None = None) -> str:
+        nid[0] += 1
+        k = str(nid[0])
+        g[k] = {"class_type": cls, "inputs": inputs, **({"_meta": {"title": title}} if title else {})}
+        return k
+
+    unets = env.get("unets") or {}
+    vaes = env.get("vaes") or {}
+    clips = env.get("clips") or {}
+    loras = env.get("loras") or {}
+    fvsr_map = env.get("flashvsr_models") or {}
+
+    v_unet = _wave_resolve_asset("viggle_remake_swap_pruned_int8_convrot.safetensors", unets) or "viggle_remake_swap_pruned_int8_convrot.safetensors"
+    u = add("UNETLoader", {"unet_name": v_unet, "weight_dtype": "default"}, "Viggle Remake 20B Swap (INT8)")
+    model: list = [u, 0]
+    if env.get("has_fast_attn", False):
+        fa = add("ModelAttentionBackend", {"model": model, "attention": "comfy kitchen attention"}, "Fast Attention")
+        model = [fa, 0]
+    if is_explicit:
+        ul = _wave_resolve_asset("civitai/Minimax_H3_Unlocked_V2.safetensors", loras) or _wave_resolve_asset("civitai/M3_Unlocked_V2.safetensors", loras)
+        if ul:
+            lid = add("LoraLoaderModelOnly", {"model": model, "lora_name": ul, "strength_model": 0.45})
+            model = [lid, 0]
+    ku = add("RemakeKeyframeUntil", {"model": model, "keyframe_until": float(keyframe_until)}, f"Release keyframes < {keyframe_until}")
+    model = [ku, 0]
+
+    clip = add("CLIPLoader", {"clip_name": _wave_resolve_asset(_H3_CLIP, clips) or _H3_CLIP, "type": "minimax", "device": "default"})
+    vvae = add("VAELoader", {"vae_name": _wave_resolve_asset(_H3_VAE_FP16, vaes) or _H3_VAE_FP16}, "H3 Video VAE FP16")
+    avae = add("VAELoader", {"vae_name": _wave_resolve_asset(_H3_AUDIO_VAE, vaes) or _H3_AUDIO_VAE}, "H3 Audio VAE")
+
+    frames = _ab_viggle_frames_floor(seconds)
+    se = 736 if int(short_edge) == 736 else 480
+    vid = add(
+        "VHS_LoadVideo",
+        {"video": video_inp, "force_rate": 24, "custom_width": 0, "custom_height": 0, "frame_load_cap": frames, "skip_first_frames": 0, "select_every_nth": 1, "format": "None"},
+        "Master Motion Video (<Video 1>)",
+    )
+    pics = ref_inps[:4]
+    ref_inputs: dict = {}
+    for idx, f in enumerate(pics):
+        ri = add("LoadImage", {"image": f}, f"Ref <Picture {idx + 1}>")
+        ref_inputs[f"ref_{idx + 1}"] = [ri, 0]
+    raw_pins = [int(x) for x in pins.replace(",", " ").split() if x.strip()]
+    if not raw_pins:
+        clean_pins = ""
+    else:
+        padded = [(-1 if p < 0 else min(frames - 1, p)) for p in raw_pins[: len(pics)]]
+        while len(padded) < len(pics):
+            padded.append(-1)
+        clean_pins = ", ".join(str(p) for p in padded)
+    cond = add(
+        "RemakeConditioning",
+        {"clip": [clip, 0], "vae": [vvae, 0], "audio_vae": [avae, 0], "source": [vid, 0], "audio": [vid, 2], "prompt": prompt, **ref_inputs, "pins": clean_pins, "frames": frames, "short_edge": se},
+        "Viggle Remake Conditioning",
+    )
+    noise = add("RemakeNoise", {"positive": [cond, 0], "seed": int(seed)})
+    guider = add("BasicGuider", {"model": model, "conditioning": [cond, 0]})
+    sampler = add("KSamplerSelect", {"sampler_name": "euler"})
+    sigmas = add("ManualSigmas", {"sigmas": "1.0, 0.990476, 0.965243, 0.923077, 0.8, 0.631579, 0.0"}, "Viggle 6-step sigmas")
+    out = add("SamplerCustomAdvanced", {"noise": [noise, 0], "guider": [guider, 0], "sampler": [sampler, 0], "sigmas": [sigmas, 0], "latent_image": [cond, 1]}, "Viggle 6-step Sampler")
+    dec = add("VAEDecode", {"samples": [out, 0], "vae": [vvae, 0]}, "FP16 Video Decode")
+
+    frames_node = dec
+    fvsr_dit = _wave_resolve_asset(_H3_FLASHVSR_DIT, fvsr_map)
+    fvsr_proj = _wave_resolve_asset(_H3_FLASHVSR_LQ_PROJ, fvsr_map)
+    fvsr_prompt = _wave_resolve_asset(_H3_FLASHVSR_PROMPT, fvsr_map)
+    fvsr_tcd = _wave_resolve_asset(_H3_FLASHVSR_TCD, fvsr_map)
+    if flashvsr_2x and env.get("has_flashvsr") and fvsr_dit and fvsr_proj and fvsr_prompt and fvsr_tcd:
+        long_edge = (se * 16 // 9 // 32) * 32
+        bw, bh = (se, long_edge) if portrait else (long_edge, se)
+        fw, fh = _h3_flashvsr_size(bw, bh)
+        fm = add("FlashVSR_SM_Model", {"dit": fvsr_dit, "lq_proj": fvsr_proj, "prompt_embed": fvsr_prompt, "version": "plus_turbo"}, "FlashVSR+ Turbo Model")
+        fs = add(
+            "FlashVSR_SM_Sampler",
+            {"model": [fm, 0], "image": [dec, 0], "width": fw, "height": fh, "seed": int(seed) % 2147483647, "scale": 2, "kv_ratio": 3.5, "local_range": 11, "sparse_ratio": 2.0, "offload": True, "chunk_q": 0, "long_mode": False},
+            "FlashVSR+ Turbo 2x",
+        )
+        fv = add("FlashVSR_SM_Vae", {"vae": "none", "tcd_encoder": fvsr_tcd}, "FlashVSR+ TCDecoder")
+        frames_node = add(
+            "FlashVSR_SM_Decoder",
+            {"latent": [fs, 0], "vae": [fv, 0], "tiled": True, "tile_size": 64, "overlap": 16, "temporal_size": 64, "temporal_overlap": 8, "color_fix": True, "fix_method": "wavelet"},
+            "FlashVSR+ Wavelet Decode",
+        )
+
+    cv = add("CreateVideo", {"images": [frames_node, 0], "fps": 24, "audio": [vid, 2]})
+    add("SaveVideo", {"video": [cv, 0], "filename_prefix": prefix, "format": "auto", "format.codec": "auto"}, "result")
+    return g
+
+
+def _ab_eval_video_metrics(video_path: str, ref_image_path: str | None, zoom_strip_path: str) -> dict:
+    """Zero-extra-dependency (ffmpeg + PIL + numpy, optional cv2 face detect) objective video quality evaluator."""
+    import tempfile
+    import numpy as np
+    from PIL import Image, ImageDraw
+
+    # 1. Probe metadata via ffprobe
+    w, h, fps, dur = 576, 1024, 24.0, 5.9
+    try:
+        pr = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,r_frame_rate,duration", "-of", "json", video_path],
+            capture_output=True, text=True, timeout=20,
+        )
+        if pr.returncode == 0 and pr.stdout.strip():
+            st = (json.loads(pr.stdout).get("streams") or [{}])[0]
+            w = int(st.get("width") or w)
+            h = int(st.get("height") or h)
+            dur = float(st.get("duration") or dur)
+            rfr = str(st.get("r_frame_rate") or "24/1")
+            if "/" in rfr:
+                num, den = rfr.split("/", 1)
+                fps = float(num) / max(1.0, float(den))
+            else:
+                fps = float(rfr)
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 2. Extract 5 main frames + 4 adjacent frames (t - 0.042s) using ffmpeg into temp dir
+    pcts = (0.02, 0.25, 0.50, 0.75, 0.95)
+    sample_imgs: list[Image.Image] = []
+    adj_pairs: list[tuple[np.ndarray, np.ndarray]] = []
+    with tempfile.TemporaryDirectory() as td:
+        for i, pct in enumerate(pcts):
+            ts = max(0.0, min(max(0.05, dur - 0.08), dur * pct))
+            fp = os.path.join(td, f"f_{i}.png")
+            subprocess.run(
+                ["ffmpeg", "-y", "-ss", f"{ts:.3f}", "-i", video_path, "-vframes", "1", fp],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25,
+            )
+            if os.path.isfile(fp):
+                cur_im = Image.open(fp).convert("RGB")
+                sample_imgs.append(cur_im)
+                if i > 0 and ts > 0.05:
+                    fp_p = os.path.join(td, f"p_{i}.png")
+                    subprocess.run(
+                        ["ffmpeg", "-y", "-ss", f"{max(0.0, ts - 1.0 / max(12.0, fps)):.3f}", "-i", video_path, "-vframes", "1", fp_p],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25,
+                    )
+                    if os.path.isfile(fp_p):
+                        p_im = Image.open(fp_p).convert("RGB")
+                        adj_pairs.append((np.asarray(p_im.resize((256, 256)), dtype=np.float32), np.asarray(cur_im.resize((256, 256)), dtype=np.float32)))
+
+    if not sample_imgs:
+        raise RuntimeError(f"ffmpeg extracted 0 frames from {video_path}")
+
+    # Optional cv2 Haar cascade face locator, falling back cleanly to upper-center portrait crop
+    cv2_cascade = None
+    try:
+        import cv2 as _cv2  # type: ignore
+        cpath = _cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+        if os.path.isfile(cpath):
+            cv2_cascade = (_cv2, _cv2.CascadeClassifier(cpath))
+    except Exception:  # noqa: BLE001
+        cv2_cascade = None
+
+    def _face_crop(im: Image.Image) -> tuple[Image.Image, bool]:
+        iw, ih = im.size
+        if cv2_cascade is not None:
+            _cv2, casc = cv2_cascade
+            gray = _cv2.cvtColor(np.asarray(im), _cv2.COLOR_RGB2GRAY)
+            faces = casc.detectMultiScale(gray, scaleFactor=1.12, minNeighbors=4, minSize=(max(32, iw // 14), max(32, ih // 14)))
+            if len(faces) > 0:
+                x, y, fw, fh = max(faces, key=lambda b: b[2] * b[3])
+                pad = int(0.18 * max(fw, fh))
+                box = (max(0, x - pad), max(0, y - pad), min(iw, x + fw + pad), min(ih, y + fh + pad))
+                return im.crop(box).resize((160, 160), Image.Resampling.LANCZOS), True
+        cw = int(iw * 0.42)
+        ch = int(min(ih * 0.35, cw))
+        x0 = max(0, (iw - cw) // 2)
+        y0 = max(0, int(ih * 0.12))
+        return im.crop((x0, y0, min(iw, x0 + cw), min(ih, y0 + ch))).resize((160, 160), Image.Resampling.LANCZOS), False
+
+    def _face_sim(im_a: Image.Image, im_b: Image.Image) -> float:
+        ya = np.asarray(im_a.convert("YCbCr"), dtype=np.float32)
+        yb = np.asarray(im_b.convert("YCbCr"), dtype=np.float32)
+        # 1. Chroma (Cb/Cr) 2D histogram cosine similarity (skin/hair palette lock)
+        ha, _, _ = np.histogram2d(ya[:, :, 1].ravel(), ya[:, :, 2].ravel(), bins=20, range=[[0, 256], [0, 256]])
+        hb, _, _ = np.histogram2d(yb[:, :, 1].ravel(), yb[:, :, 2].ravel(), bins=20, range=[[0, 256], [0, 256]])
+        ha, hb = ha.ravel(), hb.ravel()
+        hist_cos = float(np.dot(ha, hb) / ((np.linalg.norm(ha) * np.linalg.norm(hb)) + 1e-6))
+        # 2. Gradient-magnitude cosine similarity (facial structure)
+        ga = (ya[:, :, 0] - ya[:, :, 0].mean()) / (ya[:, :, 0].std() + 1e-5)
+        gb = (yb[:, :, 0] - yb[:, :, 0].mean()) / (yb[:, :, 0].std() + 1e-5)
+        ma = np.hypot(np.diff(ga, axis=1)[:-1, :], np.diff(ga, axis=0)[:, :-1]).ravel()
+        mb = np.hypot(np.diff(gb, axis=1)[:-1, :], np.diff(gb, axis=0)[:, :-1]).ravel()
+        grad_cos = float(np.dot(ma, mb) / ((np.linalg.norm(ma) * np.linalg.norm(mb)) + 1e-6))
+        # 3. Low-res 24x24 layout cosine
+        sa = np.asarray(im_a.convert("L").resize((24, 24)), dtype=np.float32).ravel()
+        sb = np.asarray(im_b.convert("L").resize((24, 24)), dtype=np.float32).ravel()
+        sa = (sa - sa.mean()) / (sa.std() + 1e-5)
+        sb = (sb - sb.mean()) / (sb.std() + 1e-5)
+        struct_cos = max(0.0, float(np.dot(sa, sb) / ((np.linalg.norm(sa) * np.linalg.norm(sb)) + 1e-6)))
+        return round(max(0.0, min(100.0, (0.35 * hist_cos + 0.40 * grad_cos + 0.25 * struct_cos) * 100.0)), 1)
+
+    def _sharpness(crop: Image.Image) -> tuple[float, float]:
+        arr = np.asarray(crop.convert("YCbCr"), dtype=np.float32)
+        y = arr[:, :, 0]
+        lap = -4.0 * y[1:-1, 1:-1] + y[:-2, 1:-1] + y[2:, 1:-1] + y[1:-1, :-2] + y[1:-1, 2:]
+        lap_var = float(np.var(lap))
+        edge_mean = float(np.mean(np.hypot(np.diff(y, axis=1)[:-1, :], np.diff(y, axis=0)[:, :-1])))
+        # Local chroma blotchiness penalty (high-freq Cb/Cr noise spikes)
+        cb, cr = arr[:, :, 1], arr[:, :, 2]
+        c_lap = np.abs(-4.0 * cb[1:-1, 1:-1] + cb[:-2, 1:-1] + cb[2:, 1:-1] + cb[1:-1, :-2] + cb[1:-1, 2:]) + np.abs(-4.0 * cr[1:-1, 1:-1] + cr[:-2, 1:-1] + cr[2:, 1:-1] + cr[1:-1, :-2] + cr[1:-1, 2:])
+        blotch_pen = max(0.0, (float(np.mean(c_lap)) - 5.5) * 2.4)
+        mp = (w * h) / (1024.0 * 1024.0)
+        res_factor = min(1.18, 0.88 + 0.16 * math.sqrt(max(0.2, mp)))
+        lap_n = min(100.0, (math.log1p(lap_var) / math.log1p(550.0)) * 100.0)
+        ed_n = min(100.0, (edge_mean / 22.0) * 100.0)
+        return round(max(0.0, min(100.0, (0.58 * lap_n + 0.42 * ed_n) * res_factor - blotch_pen)), 1), round(blotch_pen, 1)
+
+    ref_crop = None
+    if ref_image_path and os.path.isfile(ref_image_path):
+        try:
+            ref_crop, _ = _face_crop(Image.open(ref_image_path).convert("RGB"))
+        except Exception:  # noqa: BLE001
+            ref_crop = None
+
+    crops, face_hits, sharps, blotches = [], 0, [], []
+    for im in sample_imgs:
+        fc, hit = _face_crop(im)
+        crops.append(fc)
+        if hit:
+            face_hits += 1
+        sh, bl = _sharpness(fc)
+        sharps.append(sh)
+        blotches.append(bl)
+
+    sims_f0 = [_face_sim(crops[0], c) for c in crops[1:]]
+    sims_ref = [_face_sim(ref_crop, c) for c in crops] if ref_crop is not None else [100.0, *sims_f0]
+    mean_f0 = sum(sims_f0) / max(1, len(sims_f0))
+    mean_ref = sum(sims_ref) / max(1, len(sims_ref))
+    likeness = round(0.55 * mean_f0 + 0.45 * mean_ref, 1)
+    end_drift = round((sims_f0[-1] - sims_f0[0]) if len(sims_f0) >= 2 else 0.0, 1)
+
+    jitters = [float(np.mean(np.abs(a - b))) for a, b in adj_pairs]
+    mean_jit = sum(jitters) / max(1, len(jitters)) if jitters else 4.0
+    stability = round(max(0.0, min(100.0, 100.0 - max(0.0, mean_jit - 3.5) * 2.1)), 1)
+
+    # Save 800x160 2x zoomed face/skin strip PNG directly into ComfyUI output so Studio displays it live
+    os.makedirs(os.path.dirname(zoom_strip_path), exist_ok=True)
+    strip = Image.new("RGB", (160 * len(crops), 160), (14, 18, 26))
+    draw = ImageDraw.Draw(strip)
+    lbls = ("0%", "25%", "50%", "75%", "100%")
+    for i, c in enumerate(crops):
+        strip.paste(c, (i * 160, 0))
+        draw.rectangle([i * 160, 0, i * 160 + 44, 18], fill=(12, 16, 24))
+        draw.text((i * 160 + 6, 3), lbls[min(i, len(lbls) - 1)], fill=(230, 248, 255))
+    strip.save(zoom_strip_path, "PNG")
+
+    return {
+        "width": w,
+        "height": h,
+        "fps": round(fps, 2),
+        "duration_s": round(dur, 2),
+        "likeness_score": likeness,
+        "likeness_vs_f0": round(mean_f0, 1),
+        "likeness_vs_cover": round(mean_ref, 1),
+        "end_drift": end_drift,
+        "sharpness_score": round(sum(sharps) / max(1, len(sharps)), 1),
+        "blotch_penalty": round(sum(blotches) / max(1, len(blotches)), 1),
+        "stability_score": stability,
+        "face_detect_rate": round(100.0 * face_hits / max(1, len(crops)), 0),
+    }
+
+
+def _ab_public(r: dict) -> dict:
+    return {k: v for k, v in r.items() if not k.startswith("_")}
+
+
+def _ab_load_history() -> list[dict]:
+    try:
+        data = json.load(open(_AB_RUNS_FILE, encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _ab_save_history(run: dict) -> None:
+    try:
+        pub = _ab_public(run)
+        hist = [x for x in _ab_load_history() if isinstance(x, dict) and x.get("id") != pub.get("id")]
+        hist.insert(0, pub)
+        os.makedirs(STATE, exist_ok=True)
+        tmp = _AB_RUNS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(hist[:20], fh)
+        os.replace(tmp, _AB_RUNS_FILE)
+    except OSError:
+        pass
+
+
+def _ab_recompute_summary(run: dict) -> None:
+    by_arm: dict[str, list[dict]] = {}
+    for w in run.get("waves") or []:
+        for row in w.get("arms") or []:
+            if row.get("status") == "done":
+                by_arm.setdefault(row["id"], []).append(row)
+    summary = []
+    spot_hr = float(run.get("spot_rate") or 0.28)
+    od_hr = float(run.get("ondemand_rate") or 0.44)
+    for arm in _AB_ARMS:
+        rs = by_arm.get(arm["id"])
+        if not rs:
+            continue
+        avg_s = sum(float(x.get("sec_per_clip") or arm["est_sec_5090"]) for x in rs) / len(rs)
+        avg_l = round(sum(float(x.get("likeness_score") or 0) for x in rs) / len(rs), 1)
+        avg_sh = round(sum(float(x.get("sharpness_score") or 0) for x in rs) / len(rs), 1)
+        avg_st = round(sum(float(x.get("stability_score") or 0) for x in rs) / len(rs), 1)
+        avg_dr = round(sum(float(x.get("end_drift") or 0) for x in rs) / len(rs), 1)
+        econ = _ab_compute_economics(avg_s, avg_l, avg_sh, avg_st, spot_hr, od_hr)
+        summary.append({
+            "id": arm["id"], "short": arm["short"], "family": arm["family"], "badge": arm["badge"],
+            "tagline": arm["tagline"], "output_res": rs[0].get("output_res") or arm["output_res"],
+            "nsfw_grade": arm["nsfw_grade"], "likeness_score": avg_l, "sharpness_score": avg_sh,
+            "stability_score": avg_st, "end_drift": avg_dr, **econ,
+        })
+    run["summary"] = summary
+
+
+async def _ab_request_groups(session: aiohttp.ClientSession, groups: list[str], run: dict) -> None:
+    """Ask the local Studio downloader to fetch missing model groups and wait cleanly with progress updates."""
+    base_local = f"http://127.0.0.1:{PORT}"
+    for gid in groups:
+        try:
+            async with session.post(f"{base_local}/studio-api/downloads/later", json={"group": gid, "later": False, "next": True}, timeout=aiohttp.ClientTimeout(total=15)) as r:
+                if r.status == 200:
+                    _wave_log(run, f"Queued missing model group '{gid}' for immediate download")
+        except Exception as e:  # noqa: BLE001
+            _wave_log(run, f"Note: could not auto-queue '{gid}': {e}")
+    t0 = time.time()
+    while time.time() - t0 < 900:
+        if run.get("cancelled"):
+            raise asyncio.CancelledError("cancelled")
+        try:
+            dl = json.load(open(os.path.join(H3_RUN, "downloads.json"), encoding="utf-8"))
+        except (OSError, ValueError):
+            await asyncio.sleep(2)
+            continue
+        by_id = {g.get("id"): g for g in (dl.get("groups") or []) if isinstance(g, dict)}
+        pending = [g for g in groups if g in by_id and not by_id[g].get("done")]
+        if not pending:
+            _wave_log(run, f"All missing model groups ready: {', '.join(groups)}")
+            return
+        prog = ", ".join(f"{g} {by_id[g].get('pct', 0)}%" for g in pending)
+        run["stage"] = "downloading"
+        run["stage_detail"] = f"Downloading missing models: {prog}"
+        await asyncio.sleep(4)
+
+
+def _ab_first_image(outputs: dict) -> dict | None:
+    for node_out in (outputs or {}).values():
+        if not isinstance(node_out, dict):
+            continue
+        for item in node_out.get("images") or []:
+            if isinstance(item, dict) and str(item.get("filename") or "").lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+                return item
+    return None
+
+
+async def _ab_run_task(run: dict):
+    """Autonomous on-demand 6-Arm A/B Benchmark runner running directly inside Studio (zero URL copy-paste)."""
+    ws: _WaveComfyWS | None = None
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=1800)) as session:
+            ws = _WaveComfyWS(session, f"abb_{run['id']}")
+            ws.start()
+            env = await _h3_wave_comfy_info(session)
+            models_ok = env.get("models") or {}
+            arm_ids = set(run.get("arm_ids") or [a["id"] for a in _AB_ARMS])
+            arms_to_run = [a for a in _AB_ARMS if a["id"] in arm_ids]
+
+            # Auto-download missing groups ONLY when user checked auto_download
+            if run.get("auto_download", True):
+                need: list[str] = []
+                if any(a.get("requires_viggle") for a in arms_to_run) and not models_ok.get("viggle_swap"):
+                    need.append("viggle")
+                if any(a.get("requires_flashvsr") for a in arms_to_run) and not models_ok.get("flashvsr_turbo"):
+                    need.append("flashvsr")
+                if not models_ok.get("mmaudio_nsfw"):
+                    need.append("mmaudio")
+                if not models_ok.get("h3_wave_loras_ready"):
+                    need.append("h3_nsfw_loras")
+                if need:
+                    await _ab_request_groups(session, need, run)
+                    env = await _h3_wave_comfy_info(session)
+                    models_ok = env.get("models") or {}
+
+            try:
+                all_chars = {c["id"]: c for c in json.load(open(CHAR_FILE, encoding="utf-8")) if isinstance(c, dict) and c.get("id")}
+            except (OSError, ValueError):
+                all_chars = {}
+
+            char_a = all_chars.get(run["char_id"])
+            char_b = all_chars.get(run.get("swap_char_id") or run["char_id"]) or char_a
+            if not char_a:
+                raise RuntimeError("Primary character not found in Studio")
+            dna_a = _wave_classify_dna(char_a)
+            dna_b = _wave_classify_dna(char_b) if char_b else dna_a
+            char_b_desc = ", ".join(filter(None, ["adult woman", dna_b.get("ethnicity"), dna_b.get("hair"), dna_b.get("keep_always")])) or f"adult woman {run.get('swap_char_name') or run['char_name']}"
+
+            # Resolve & stage swap target's cover photo once
+            picked_b = _h3_wave_pick_anchor_and_refmod(char_b, (run.get("_waves") or [{}])[0])
+            if not picked_b.get("anchor"):
+                raise RuntimeError("No front/cover picture found for swap target character")
+            await _cloud_ensure_ref(picked_b["anchor"])
+            char_b_inp = await asyncio.to_thread(_wave_to_input_local, picked_b["anchor"])
+            char_b_path = os.path.join(INPUT, *char_b_inp.split("/"))
+
+            custom_vid_inp = str(run.get("source_video_inp") or "").strip()
+            catalog = _load_h3_video_waves()
+            waves_by_id = {w["id"]: w for w in (catalog.get("waves") or [])}
+            run["stage"] = "running"
+
+            for w_idx, w_entry in enumerate(run["waves"]):
+                if run.get("cancelled"):
+                    raise asyncio.CancelledError("cancelled")
+                wave = waves_by_id.get(w_entry["wave_id"])
+                if not wave:
+                    continue
+                shots = wave.get("shots") or []
+                shot = next((s for s in shots if s.get("id") == w_entry.get("shot_id")), None) or next((s for s in shots if s.get("recommended") and s.get("singleGirlReady")), None) or (shots[0] if shots else None)
+                if not shot:
+                    continue
+                is_explicit = str(wave.get("rating") or "explicit").lower() != "suggestive"
+                seed = int(run.get("seed") or 4205090) + w_idx * 101
+                w_entry["seed"] = seed
+
+                picked_a = _h3_wave_pick_anchor_and_refmod(char_a, wave, shot=shot)
+                if not picked_a.get("anchor"):
+                    raise RuntimeError(f"No anchor still found for {run['char_name']}")
+                await _cloud_ensure_ref(picked_a["anchor"])
+                anchor_a_inp = await asyncio.to_thread(_wave_to_input_local, picked_a["anchor"])
+                anchor_a_path = os.path.join(INPUT, *anchor_a_inp.split("/"))
+                refmod_inps: list[str] = []
+                for rr in (picked_a.get("refmod_refs") or [])[:2]:
+                    try:
+                        await _cloud_ensure_ref(rr)
+                        refmod_inps.append(await asyncio.to_thread(_wave_to_input_local, rr))
+                    except Exception:  # noqa: BLE001
+                        pass
+
+                resolved_prompt = _h3_wave_resolve_prompt(shot, dna_a, use_portable=True, motif_lock=True, anchor_ftag=picked_a.get("matched_ftag") or "")
+                master_vid_inp: str | None = custom_vid_inp or None
+                master_f0_swapped_inp: str | None = None
+                slug_w = re.sub(r"[^a-z0-9]+", "_", str(w_entry.get("wave_badge") or "wave").lower()).strip("_")
+
+                async def _prep_stage1(vid_abs_path: str) -> str | None:
+                    f0_local = os.path.join(INPUT, f"ab_{run['id']}_{slug_w}_f0.png")
+                    await asyncio.to_thread(
+                        subprocess.run,
+                        ["ffmpeg", "-y", "-i", vid_abs_path, "-vframes", "1", f0_local],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+                    )
+                    s1_prefix = f"studio/ab_bench/{run['id']}/{slug_w}/stage1_f0"
+                    s1_g = _ab_stage1_frame0_graph(os.path.basename(f0_local), char_b_inp, char_b_desc, seed, s1_prefix, env, is_explicit=is_explicit)
+                    run["stage_detail"] = f"{w_entry['wave_badge']} · Stage 1 Frame-0 Swap ({run['swap_char_name']})"
+                    s1_out = await _wave_queue_and_wait(session, s1_g, run, timeout=600, ws=ws)
+                    s1_img = _ab_first_image(s1_out)
+                    if not s1_img:
+                        return None
+                    return await asyncio.to_thread(_wave_to_input_local, {"filename": s1_img["filename"], "subfolder": s1_img.get("subfolder", ""), "type": s1_img.get("type", "output")})
+
+                if master_vid_inp and any(a["family"] == "viggle_swap" for a in arms_to_run) and models_ok.get("viggle_swap"):
+                    master_f0_swapped_inp = await _prep_stage1(os.path.join(INPUT, *master_vid_inp.split("/")))
+
+                for row in w_entry["arms"]:
+                    if run.get("cancelled"):
+                        raise asyncio.CancelledError("cancelled")
+                    arm = next((a for a in _AB_ARMS if a["id"] == row["id"]), None)
+                    if not arm:
+                        continue
+                    if arm.get("requires_viggle") and not models_ok.get("viggle_swap"):
+                        row.update(status="skipped", error="Viggle Remake 20B not downloaded")
+                        run["done_arms"] += 1
+                        _ab_save_history(run)
+                        continue
+                    if arm.get("requires_flashvsr") and not models_ok.get("flashvsr_turbo"):
+                        row.update(status="skipped", error="FlashVSR+ 2× not downloaded")
+                        run["done_arms"] += 1
+                        _ab_save_history(run)
+                        continue
+
+                    row["status"] = "running"
+                    run["stage_detail"] = f"{w_entry['wave_badge']} · {arm['short']} ({run['done_arms'] + 1}/{run['total_arms']})"
+                    t0 = time.time()
+                    try:
+                        prefix = f"studio/ab_bench/{run['id']}/{slug_w}/{arm['id']}"
+                        if arm["family"] == "h3_i2v":
+                            graph = _h3_wave_build_graph(anchor_a_inp, resolved_prompt, shot, env, arm["opts"], seed, prefix, wave=wave, refmod_inps=refmod_inps)
+                            ref_eval_path = anchor_a_path
+                        else:
+                            if not master_vid_inp or not master_f0_swapped_inp:
+                                row.update(status="skipped", error="Enable Arm 3 (or pick a custom master video) to feed <Video 1>")
+                                run["done_arms"] += 1
+                                _ab_save_history(run)
+                                continue
+                            vg = arm["viggle"]
+                            vp = _ab_viggle_prompt(char_b_desc, seconds=5.9, num_pics=2, is_explicit=is_explicit)
+                            graph = _ab_viggle_graph(
+                                master_vid_inp, [master_f0_swapped_inp, char_b_inp], vp, seed, prefix, env,
+                                seconds=5.9, short_edge=vg["short_edge"], portrait=True, keyframe_until=vg["keyframe_until"],
+                                pins="0", flashvsr_2x=vg["flashvsr_2x"], is_explicit=is_explicit,
+                            )
+                            ref_eval_path = char_b_path
+
+                        outs = await _wave_queue_and_wait(session, graph, run, timeout=1500, ws=ws)
+                        elapsed = round(time.time() - t0, 1)
+                        vid_ref = _h3_wave_first_video(outs)
+                        if not vid_ref:
+                            raise RuntimeError("ComfyUI returned no video file")
+                        clean_vid = {"filename": vid_ref["filename"], "subfolder": vid_ref.get("subfolder", ""), "type": vid_ref.get("type", "output")}
+                        vid_abs = os.path.join(OUTPUT, *(clean_vid["subfolder"].split("/") if clean_vid["subfolder"] else []), clean_vid["filename"])
+
+                        zoom_sub = f"studio/ab_bench/{run['id']}/{slug_w}"
+                        zoom_name = f"{arm['id']}_zoom.png"
+                        zoom_abs = os.path.join(OUTPUT, *zoom_sub.split("/"), zoom_name)
+                        metrics = await asyncio.to_thread(_ab_eval_video_metrics, vid_abs, ref_eval_path, zoom_abs)
+                        econ = _ab_compute_economics(
+                            elapsed, metrics["likeness_score"], metrics["sharpness_score"], metrics["stability_score"],
+                            float(run.get("spot_rate") or 0.28), float(run.get("ondemand_rate") or 0.44),
+                        )
+                        row.update(
+                            status="done",
+                            video=clean_vid,
+                            zoom_strip={"filename": zoom_name, "subfolder": zoom_sub, "type": "output"},
+                            output_res=f"{metrics['width']}×{metrics['height']}",
+                            **metrics,
+                            **econ,
+                        )
+                        _wave_log(run, f"DONE {w_entry['wave_badge']} · {arm['short']} in {elapsed}s | Face={metrics['likeness_score']} Sharp={metrics['sharpness_score']} Stab={metrics['stability_score']}")
+
+                        # Capture Arm 3 as our legal, CCBill-safe <Video 1> master for Arms 4-6 when no custom video was supplied!
+                        if arm["id"] == "arm3_h3_fast_hero" and not master_vid_inp and any(a["family"] == "viggle_swap" for a in arms_to_run) and models_ok.get("viggle_swap"):
+                            master_vid_inp = await asyncio.to_thread(_wave_to_input_local, clean_vid)
+                            master_f0_swapped_inp = await _prep_stage1(vid_abs)
+                    except asyncio.CancelledError:
+                        row["status"] = "cancelled"
+                        raise
+                    except Exception as e:  # noqa: BLE001
+                        row.update(status="error", error=str(e)[:260])
+                        _wave_log(run, f"ERR {w_entry['wave_badge']} · {arm['short']}: {str(e)[:200]}")
+                    run["done_arms"] += 1
+                    _ab_recompute_summary(run)
+                    _ab_save_history(run)
+
+            run["status"] = "done"
+            run["stage"] = "done"
+            run["stage_detail"] = f"Complete · {run['done_arms']}/{run['total_arms']} arms finished"
+            _ab_recompute_summary(run)
+            _ab_save_history(run)
+    except asyncio.CancelledError:
+        run["status"] = "cancelled"
+        run["stage"] = "cancelled"
+        run["stage_detail"] = "Stopped by user"
+        _ab_save_history(run)
+    except Exception as e:  # noqa: BLE001
+        run["status"] = "error"
+        run["stage"] = "error"
+        run["error"] = str(e)[:300]
+        _wave_log(run, f"A/B Benchmark error: {str(e)[:240]}")
+        _ab_save_history(run)
+    finally:
+        if ws is not None:
+            await ws.close()
+        run["ended_at"] = time.time()
+        _ab_save_history(run)
+
+
+async def ab_bench_info(req):
+    """GET /studio-api/ab-bench — Return 6 arm specs, live model readiness, waves, and persisted past runs."""
+    catalog = _load_h3_video_waves()
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+        env = await _h3_wave_comfy_info(session)
+    live_runs = [_ab_public(r) for r in AB_BENCH_RUNS.values()]
+    live_ids = {r["id"] for r in live_runs}
+    saved = [x for x in _ab_load_history() if isinstance(x, dict) and x.get("id") not in live_ids]
+    all_runs = sorted(live_runs + saved, key=lambda r: float(r.get("started_at") or 0), reverse=True)[:20]
+    active = next((r["id"] for r in live_runs if r.get("status") == "running"), None)
+    default_summary = [
+        {
+            "id": a["id"], "short": a["short"], "family": a["family"], "badge": a["badge"],
+            "tagline": a["tagline"], "output_res": a["output_res"], "nsfw_grade": a["nsfw_grade"],
+            "likeness_score": a["proj_likeness"], "sharpness_score": a["proj_sharpness"],
+            "stability_score": a["proj_stability"], "end_drift": a["proj_drift"],
+            **_ab_compute_economics(a["est_sec_5090"], a["proj_likeness"], a["proj_sharpness"], a["proj_stability"]),
+        }
+        for a in _AB_ARMS
+    ]
+    return web.json_response({
+        "arms": [{k: v for k, v in a.items() if k not in ("opts", "viggle")} for a in _AB_ARMS],
+        "projected_summary": default_summary,
+        "waves": [{"id": w["id"], "badge": w["badge"], "name": w["name"], "rating": w.get("rating", "explicit"), "shotCount": w.get("shotCount", 0)} for w in (catalog.get("waves") or [])],
+        "env": {k: env.get(k) for k in ("has_h3_i2v", "has_refmod", "has_easycache", "has_fast_attn", "has_mmaudio", "has_flashvsr", "has_viggle", "models")},
+        "runs": all_runs,
+        "active_id": active,
+    })
+
+
+async def ab_bench_start(req):
+    """POST /studio-api/ab-bench/start — Launch an on-demand 6-Arm A/B Benchmark right on this rental."""
+    if any(r.get("status") == "running" for r in AB_BENCH_RUNS.values()):
+        return web.json_response({"error": "An A/B benchmark is already running — stop it first"}, status=409)
+    d = await req.json()
+    char_id = str(d.get("char_id") or "").strip()
+    swap_char_id = str(d.get("swap_char_id") or char_id).strip()
+    if not char_id:
+        return web.json_response({"error": "Select a primary character first"}, status=400)
+    try:
+        all_chars = {c["id"]: c for c in json.load(open(CHAR_FILE, encoding="utf-8")) if isinstance(c, dict) and c.get("id")}
+    except (OSError, ValueError):
+        all_chars = {}
+    ca = all_chars.get(char_id)
+    cb = all_chars.get(swap_char_id) or ca
+    if not ca:
+        return web.json_response({"error": "Selected character was not found"}, status=400)
+
+    catalog = _load_h3_video_waves()
+    req_waves = [str(x) for x in (d.get("wave_ids") or []) if str(x).strip()]
+    picked_waves = []
+    for wid in req_waves:
+        w = next((x for x in (catalog.get("waves") or []) if x["id"] == wid or x.get("badge", "").lower() == wid.lower()), None)
+        if w:
+            picked_waves.append(w)
+    if not picked_waves:
+        # Default: V10 (Clothed Hover) + V1 (Oral)
+        picked_waves = [w for w in (catalog.get("waves") or []) if w.get("badge") in ("Wave V10", "Wave V1")][:2] or (catalog.get("waves") or [])[:1]
+
+    req_arms = [str(x) for x in (d.get("arm_ids") or []) if str(x).strip()]
+    arm_defs = [a for a in _AB_ARMS if (not req_arms or a["id"] in req_arms)]
+    if not arm_defs:
+        return web.json_response({"error": "Tick at least one pipeline arm to benchmark"}, status=400)
+
+    rid = f"ab_{uuid.uuid4().hex[:8]}"
+    spot_rate = max(0.05, min(5.0, float(d.get("spot_rate") or 0.28)))
+    od_rate = max(0.05, min(5.0, float(d.get("ondemand_rate") or 0.44)))
+    seed = int(d.get("seed") or random.randint(100000, 9999999))
+
+    wave_rows = []
+    for w in picked_waves:
+        shots = w.get("shots") or []
+        sh = next((s for s in shots if s.get("recommended") and s.get("singleGirlReady")), None) or (shots[0] if shots else {})
+        wave_rows.append({
+            "wave_id": w["id"],
+            "wave_badge": w.get("badge", ""),
+            "wave_name": w.get("name", ""),
+            "rating": w.get("rating", "explicit"),
+            "shot_id": sh.get("id", ""),
+            "shot_title": sh.get("title", ""),
+            "seed": seed,
+            "arms": [
+                {
+                    "id": a["id"], "short": a["short"], "family": a["family"], "badge": a["badge"],
+                    "tagline": a["tagline"], "output_res": a["output_res"], "nsfw_grade": a["nsfw_grade"],
+                    "status": "waiting",
+                }
+                for a in arm_defs
+            ],
+        })
+
+    run = {
+        "id": rid,
+        "status": "running",
+        "stage": "starting",
+        "stage_detail": "Starting 6-Arm A/B Benchmark…",
+        "started_at": time.time(),
+        "ended_at": None,
+        "char_id": char_id,
+        "char_name": str((ca.get("site") or {}).get("name") or ca.get("name") or char_id),
+        "swap_char_id": cb["id"],
+        "swap_char_name": str((cb.get("site") or {}).get("name") or cb.get("name") or cb["id"]),
+        "source_video_inp": str(d.get("source_video_inp") or "").strip(),
+        "arm_ids": [a["id"] for a in arm_defs],
+        "auto_download": bool(d.get("auto_download", True)),
+        "spot_rate": spot_rate,
+        "ondemand_rate": od_rate,
+        "seed": seed,
+        "done_arms": 0,
+        "total_arms": len(wave_rows) * len(arm_defs),
+        "waves": wave_rows,
+        "summary": [],
+        "log": [],
+        "cancelled": False,
+        "_waves": picked_waves,
+        "_pids": set(),
+    }
+    AB_BENCH_RUNS[rid] = run
+    _ab_save_history(run)
+    run["_task"] = _spawn(_ab_run_task(run))
+    return web.json_response(_ab_public(run))
+
+
+async def ab_bench_status(req):
+    rid = req.match_info["id"]
+    r = AB_BENCH_RUNS.get(rid)
+    if r:
+        return web.json_response(_ab_public(r))
+    saved = next((x for x in _ab_load_history() if isinstance(x, dict) and x.get("id") == rid), None)
+    if saved:
+        return web.json_response(saved)
+    raise web.HTTPNotFound(text="no such A/B benchmark run")
+
+
+async def ab_bench_cancel(req):
+    rid = req.match_info["id"]
+    r = AB_BENCH_RUNS.get(rid)
+    if not r:
+        raise web.HTTPNotFound(text="no such active A/B benchmark run")
+    r["cancelled"] = True
+    r["status"] = "cancelled"
+    t = r.get("_task")
+    if t and not t.done():
+        t.cancel()
+    pids = list(r.get("_pids") or [])
+    async def _abort():
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as s:
+                if pids:
+                    await s.post(f"{COMFY}/queue", json={"delete": pids})
+                await s.post(f"{COMFY}/interrupt", json={})
+        except Exception:  # noqa: BLE001
+            pass
+    _spawn(_abort())
+    _ab_save_history(r)
+    return web.json_response(_ab_public(r))
+
+
+async def ab_bench_export_json(req):
+    """GET /studio-api/ab-bench/{id}/export — Download complete JSON metrics report for a run."""
+    rid = req.match_info["id"]
+    r = AB_BENCH_RUNS.get(rid)
+    pub = _ab_public(r) if r else next((x for x in _ab_load_history() if isinstance(x, dict) and x.get("id") == rid), None)
+    if not pub:
+        raise web.HTTPNotFound(text="no such A/B benchmark run")
+    return web.Response(
+        text=json.dumps(pub, indent=2),
+        content_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="ab_benchmark_{rid}.json"'},
+    )
+
+
 def main():
     app = web.Application(client_max_size=2 * 1024 ** 3, middlewares=[show_errors])
     app.on_startup.append(on_start)
@@ -14023,6 +16652,10 @@ def main():
         web.post("/studio-api/train", train_start), web.get("/studio-api/train/{id}", train_status), web.post("/studio-api/train/{id}/cancel", train_cancel),
         web.get("/studio-api/waves", waves_list), web.post("/studio-api/waves/start", waves_start), web.post("/studio-api/waves/sync-krea-poses", waves_sync_krea_poses), web.get("/studio-api/waves/{id}", waves_status),
         web.post("/studio-api/waves/{id}/pause", waves_pause), web.post("/studio-api/waves/{id}/resume", waves_resume), web.post("/studio-api/waves/{id}/cancel", waves_cancel),
+        web.get("/studio-api/h3-waves", h3_waves_list), web.post("/studio-api/h3-waves/preview", h3_waves_preview), web.post("/studio-api/h3-waves/start", h3_waves_start),
+        web.get("/studio-api/h3-waves/{id}", h3_waves_status), web.post("/studio-api/h3-waves/{id}/pause", h3_waves_pause), web.post("/studio-api/h3-waves/{id}/resume", h3_waves_resume), web.post("/studio-api/h3-waves/{id}/cancel", h3_waves_cancel),
+        web.get("/studio-api/ab-bench", ab_bench_info), web.post("/studio-api/ab-bench/start", ab_bench_start),
+        web.get("/studio-api/ab-bench/{id}", ab_bench_status), web.post("/studio-api/ab-bench/{id}/cancel", ab_bench_cancel), web.get("/studio-api/ab-bench/{id}/export", ab_bench_export_json),
         web.get("/studio-api/qa-queue", qa_queue_get), web.post("/studio-api/qa-queue/add", qa_queue_add), web.post("/studio-api/qa-queue/sync-urgf", qa_queue_sync_urgf),
         web.patch("/studio-api/qa-queue", qa_queue_patch), web.delete("/studio-api/qa-queue/{id}", qa_queue_delete), web.post("/studio-api/qa-queue/clear-done", qa_queue_clear_done),
         web.post("/studio-api/qa-queue/run", qa_queue_run), web.post("/studio-api/qa-queue/approve", qa_queue_approve),

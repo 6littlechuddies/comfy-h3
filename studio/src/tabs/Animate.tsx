@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { activePack, planWriter, useBigPlanner } from "../lib/packs";
-import { bfsSwapPrompt, buildAnimate, buildBfsVideoSwap, buildSwap, type BfsVideoSwapOpts, swapPrompt, type AnimateOpts, type LoraPick } from "../lib/graphs";
+import { bfsSwapPrompt, buildAnimate, buildBfsVideoSwap, buildSwap, buildViggleRemakeSwap, type BfsVideoSwapOpts, type ViggleRemakeSwapOpts, swapPrompt, viggleRemakeSwapPrompt, type AnimateOpts, type LoraPick } from "../lib/graphs";
 import { longSeconds, runLong, stopLong, forgetLong, useLong, type LongRun } from "../lib/long";
 import { askSweep } from "../components/Dialogs";
-import { h3CacheInstalled, rtxInstalled, syncKreaTE, useDownloads, useGroup } from "../lib/downloads";
+import { h3CacheInstalled, rtxInstalled, setLater, syncKreaTE, useDownloads, useGroup } from "../lib/downloads";
 import { VideoModel } from "../components/VideoModel";
 import { useJobs, type Job, type Output } from "../lib/jobs";
-import { H3_CACHE_KEY, M, REALISM_KEY, RTX_KEY, SMOOTH_KEY, h3Frames, h3Size, h3SizeFor } from "../lib/models";
+import { H3_CACHE_KEY, M, REALISM_KEY, RTX_KEY, SMOOTH_KEY, h3Frames, h3Size, h3SizeFor, viggleFramesFloor } from "../lib/models";
 import { H3_BLUEPRINTS, H3_MOTION_CATS, type H3MotionCat } from "../lib/h3Blueprints";
+import { fetchH3Waves, previewH3Wave, type H3VideoShot, type H3VideoWave } from "../lib/h3VideoWaves";
 import { newSeed, seedFor, useSection, useSettings } from "../lib/settings";
 import { trayIdOf, useTray, type Media } from "../lib/tray";
 import type { MentionTarget } from "../components/Mention";
@@ -153,47 +154,61 @@ export default function AnimateTab() {
   const motionDl = useGroup("hmotion");
   const bfsDl = useGroup("bfs");
   const samDl = useGroup("sam");
+  const viggleDl = useGroup("viggle");
+  const flashvsrDl = useGroup("flashvsr");
+  const extendDl = useGroup("extend");
   const dl = useGroup("video");
   const swapEngine = a.swapEngine ?? "bfs";
   const swapIsBfs = swapEngine === "bfs";
+  const swapIsViggle = swapEngine === "viggle";
   const swapVid = refs.find((r) => r.media.kind === "video");
   const swapPics = refs.filter((r) => r.media.kind === "image");
-  // Relay runs the whole clip in windows; BFS H3 v1.1 runs up to 15 s (respecting trim start..end)
+  // Relay runs the whole clip in windows; BFS H3 v1.1 runs up to 15 s; Viggle Remake runs 3.75..14.375 s (90..345 frames)
   const swapSecs = (() => {
-    if (!swapVid) return { s: 0, start: 0, end: 0, trimmed: false, overBfsLimit: false };
+    if (!swapVid) return { s: 0, start: 0, end: 0, trimmed: false, overBfsLimit: false, underViggleMin: false };
     const dur = swapVid.media.duration ?? swapVid.end;
-    if (swapIsBfs) {
+    if (swapIsBfs || swapIsViggle) {
       const start = Math.max(0, swapVid.start || 0);
       const rawEnd = Math.min(dur || swapVid.end || 5, swapVid.end > start ? swapVid.end : dur || 5);
       const span = Math.max(0.5, rawEnd - start);
-      const capped = Math.min(15, span);
-      return { s: Math.round(capped * 10) / 10, start, end: start + capped, trimmed: start > 0.05 || rawEnd < dur - 0.05, overBfsLimit: span > 15.1 };
+      const maxSpan = swapIsViggle ? 14.375 : 15;
+      const capped = Math.min(maxSpan, span);
+      return { s: Math.round(capped * 10) / 10, start, end: start + capped, trimmed: start > 0.05 || rawEnd < dur - 0.05, overBfsLimit: span > maxSpan + 0.1, underViggleMin: swapIsViggle && span < 3.75 };
     }
     const trimmed = swapVid.end < Math.min(dur, 15) - 0.05;
-    return { s: Math.round((trimmed ? swapVid.end : dur) * 10) / 10, start: 0, end: trimmed ? swapVid.end : dur, trimmed, overBfsLimit: false };
+    return { s: Math.round((trimmed ? swapVid.end : dur) * 10) / 10, start: 0, end: trimmed ? swapVid.end : dur, trimmed, overBfsLimit: false, underViggleMin: false };
   })();
   // BFS H3 v1.1 output size: automatically matches the guide video's own aspect ratio (multiples of 32)
   const swapVidRatio = swapVid?.media.width && swapVid?.media.height ? swapVid.media.width / swapVid.media.height : (ratio ?? 16 / 9);
   const swapBfsSize = h3SizeFor(swapVidRatio, a.swapBfsMp ?? 0.6);
-  // Character profile -> concise Alissonerdx `{details}` list for BFS H3 v1.1 (no manual prompting needed)
+  const swapViggleFrames = viggleFramesFloor(swapSecs.s || 5.2);
+  const swapViggleShort = a.swapViggleShortEdge === 736 ? 736 : 480;
+  const swapViggleLong = Math.floor((swapViggleShort * 16) / 9 / 32) * 32;
+  const swapViggleDims = swapVidRatio >= 1 ? `${swapViggleLong}×${swapViggleShort}` : `${swapViggleShort}×${swapViggleLong}`;
+  // Character profile -> concise description for BFS H3 v1.1 and Viggle Remake (no manual prompting needed)
   const swapChar = (() => { const id = swapPics.find((r) => r.charId)?.charId; return id ? useCharacters.getState().list.find((c) => c.id === id) ?? null : null; })();
   const swapCharDetails = (() => {
     if (!swapChar) return "";
     const gender = swapChar.gender === "male" ? "Male" : swapChar.gender === "female" ? "Female" : "Adult person";
     return [gender, swapChar.ethnicity, swapChar.hair && `${swapChar.hair} hair`, swapChar.eyes && `${swapChar.eyes} eyes`, swapChar.body, swapChar.outfit, swapChar.details].filter(Boolean).join(", ");
   })();
-  const swapFull = swapIsBfs ? /^body_swap:/i.test(a.prompt.trim()) : /<Video 1>/.test(a.prompt);
+  const swapFull = swapIsBfs ? /^body_swap:/i.test(a.prompt.trim()) : swapIsViggle ? /^subject_definitions:/i.test(a.prompt.trim()) : /<Video 1>/.test(a.prompt);
   const swapText = swapFull
     ? a.prompt.trim()
     : swapIsBfs
       ? bfsSwapPrompt({ details: swapCharDetails || swapChar?.block || a.swapBfsDetails, who: a.swapWho, notes: a.prompt, pictures: swapPics.length || 1 })
-      : swapPrompt({ pictures: swapPics.length || 1, who: a.swapWho, name: (a.swapName ?? "").trim() || swapChar?.name, look: swapChar?.block, keep: a.swapKeep, notes: a.prompt });
+      : swapIsViggle
+        ? viggleRemakeSwapPrompt({ details: swapCharDetails || swapChar?.block || a.swapBfsDetails, who: a.swapWho, notes: a.prompt, pictures: Math.min(4, swapPics.length || 1), seconds: swapViggleFrames / 24 })
+        : swapPrompt({ pictures: swapPics.length || 1, who: a.swapWho, name: (a.swapName ?? "").trim() || swapChar?.name, look: swapChar?.block, keep: a.swapKeep, notes: a.prompt });
   const why = !dl.ready ? dl.why : long ? (!longParts.some((pt) => pt.text.trim()) ? "Write what happens in part 1"
       : longRun?.status === "running" ? "A long video is being made — wait, or stop it below"
       : refs.some((r) => r.media.kind === "video" || r.media.kind === "audio") ? "Long video uses pictures only — remove the clips and sounds (to follow a video, use Swap the person)"
       : busy ? "Sending…" : undefined)
-    : swap ? (!swapVid ? "Add the video with the person to replace"
+    : swap ? (swapIsViggle && !viggleDl.ready ? viggleDl.why
+      : swapIsViggle && a.swapViggleStage1 === "qwen_viggle" && !extendDl.ready ? extendDl.why
+      : !swapVid ? "Add the video with the person to replace"
       : !swapPics.length ? "Add at least one picture of your character"
+      : swapIsViggle && swapSecs.underViggleMin ? "Viggle Remake requires at least 3.8 s (90 frames at 24 fps)"
       : refs.filter((r) => r.media.kind === "video").length > 1 ? "Swap uses one video — remove the others"
       : busy ? "Sending…" : undefined)
     : (!a.prompt.trim() ? "Write a prompt (or send one from the Prompt helper)"
@@ -300,6 +315,25 @@ export default function AnimateTab() {
         toast("Queued 3 fast BFS drafts (0.4 MP · 8 steps) — hover your favorite and click Render Hero (same seed).", "good");
         return;
       }
+      if (swap && swapIsViggle && swapVid) {
+        const oi = await fetch("/object_info/ModelAttentionBackend").then((r) => r.json()).catch(() => null);
+        const kitchen = JSON.stringify(oi ?? {}).includes("comfy kitchen attention");
+        const pics = swapPics.map((r) => r.media.name).slice(0, 4);
+        for (let i = 0; i < 3; i++) {
+          const seed = newSeed();
+          const vo: ViggleRemakeSwapOpts = {
+            video: swapVid.media.name, start: swapSecs.start, end: swapSecs.end,
+            hasAudio: swapVid.media.has_audio, useAudio: a.swapBfsAudio !== false,
+            pictures: pics, pins: a.swapVigglePins ?? "0", shortEdge: 480,
+            keyframeUntil: a.swapViggleKeyframeUntil ?? 0.9, prompt: swapText, seed,
+            loras: a.loras, flashvsr2x: false, portrait: swapVidRatio < 1, lowMemDecode: a.lowMemDecode, kitchen, prefix: "studio/animate/viggle_swap",
+          };
+          await run("animate", `Scout ${i + 1}/3 · Viggle Remake 6-step · 480p`, buildViggleRemakeSwap(vo), `animate:viggle_swap:480:${Math.round(swapSecs.s)}s`,
+            { viggleOpts: vo, preview: true, stack, snapshot: { section: "animate", settings: { ...a, adv: { ...a.adv, seed, lockSeed: true } }, media: { refs, frames } } });
+        }
+        toast("Queued 3 fast Viggle Remake 480p drafts (6 steps). Hover your favorite to render 736p Hero with the same seed.", "good");
+        return;
+      }
       if (swap || long) return;
       const planned = await planFirst();
       const id = ref ? identityLine(refs, useCharacters.getState().list, planned) : "";
@@ -325,6 +359,32 @@ export default function AnimateTab() {
       const kitchen = JSON.stringify(oi ?? {}).includes("comfy kitchen attention");
       const seed = seedFor(a.adv, (p) => set({ adv: { ...a.adv, ...p } }));
       const secs = swapSecs.s;
+      if (swapIsViggle) {
+        let pics = swapPics.map((r) => r.media.name).slice(0, 4);
+        const stage1 = a.swapViggleStage1 ?? "none";
+        if (stage1 === "qwen_viggle") {
+          const still = await (await import("../lib/faceDetail")).qwen21ViggleFirstFrame(swapVid.media.name, pics[0], (a.swapWho ?? "").trim() || "person", swapSecs.start);
+          pics = [still, ...pics.slice(1)].slice(0, 4);
+        } else if (stage1 === "krea_bfs") {
+          const still = await (await import("../lib/faceDetail")).bfsFirstFrame(swapVid.media.name, pics[0], a.swapPick ?? "largest");
+          pics = [still, ...pics.slice(1)].slice(0, 4);
+        }
+        const vo: ViggleRemakeSwapOpts = {
+          video: swapVid.media.name, start: swapSecs.start, end: swapSecs.end,
+          hasAudio: swapVid.media.has_audio, useAudio: a.swapBfsAudio !== false,
+          pictures: pics, pins: a.swapVigglePins ?? "0", shortEdge: swapViggleShort,
+          keyframeUntil: a.swapViggleKeyframeUntil ?? 0.9, prompt: swapText, seed,
+          loras: a.loras, flashvsr2x: !!a.swapViggleFlashVsr && flashvsrDl.ready, portrait: swapVidRatio < 1, lowMemDecode: a.lowMemDecode, kitchen, prefix: "studio/animate/viggle_swap",
+        };
+        await run(
+          "animate",
+          `Viggle Remake 20B · 6-step · ${swapViggleDims}${vo.flashvsr2x ? " → FlashVSR+ 2×" : ""} · ${swapViggleFrames}f`,
+          buildViggleRemakeSwap(vo),
+          `animate:viggle_swap:${swapViggleShort}:${Math.round(secs)}s`,
+          { viggleOpts: vo, preview: swapViggleShort === 480, snapshot: { section: "animate", settings: { ...a, adv: { ...a.adv, seed, lockSeed: true } }, media: { refs, frames } } },
+        );
+        return;
+      }
       if (swapIsBfs) {
         const pics = swapPics.map((r) => r.media.name);
         const turbo = !!a.swapBfsTurbo;
@@ -458,6 +518,15 @@ export default function AnimateTab() {
   };
 
   const redoFull = async (j: Job) => {
+    const vig = j.meta?.viggleOpts as ViggleRemakeSwapOpts | undefined;
+    if (vig) {
+      const hero: ViggleRemakeSwapOpts = { ...vig, shortEdge: 736 };
+      try {
+        await run("animate", `Viggle Remake 20B · Hero 736p · 6-step`, buildViggleRemakeSwap(hero), `animate:viggle_swap:736:${Math.round(vig.end - vig.start)}s`,
+          { viggleOpts: hero });
+      } catch (e) { toast((e as Error).message, "bad"); }
+      return;
+    }
     const bfs = j.meta?.bfsOpts as BfsVideoSwapOpts | undefined;
     if (bfs) {
       const heroMp = Math.max(0.98, a.swapBfsMp ?? 0.98);
@@ -480,10 +549,53 @@ export default function AnimateTab() {
       <Chip title="Video type" value={a.mode} onChange={(v) => set({ mode: v })} options={[{ value: "swap", label: "Swap the person" }, { value: "long", label: "Long video (past 15 s)" }, { value: "ref", label: "References" }, { value: "i2v", label: "Image → video" }, { value: "fl", label: "First → last" }, { value: "loop", label: "Seamless loop" }]} />
       {swap && <>
         <Chip title="Swap engine" value={swapEngine} onChange={(v) => set({ swapEngine: v })} options={[
-          { value: "bfs", label: "Engine: BFS H3 v1.1", hint: "Alissonerdx guide-latent LoRA — best likeness, no mask halos, auto BiRefNet cutout, up to 15 s" },
-          { value: "relay", label: "Engine: H3 Relay v1.5", hint: "SAM 3.1 masked looping — for videos longer than 15 s or replacing one person in a crowd" },
+          { value: "bfs", label: "Engine: BFS H3 v1.1", hint: "Alissonerdx guide-latent LoRA, best likeness, auto BiRefNet cutout, up to 15 s" },
+          { value: "viggle", label: "Engine: Viggle Remake 20B (6-step)", hint: "Pre-merged INT8 keyframe-pinned MiniMax H3 video swap (6 steps, 3.8 to 14.4 s)" },
+          { value: "relay", label: "Engine: H3 Relay v1.5", hint: "SAM 3.1 masked looping for videos longer than 15 s or replacing one person in a crowd" },
         ]} />
-        {swapIsBfs ? <>
+        {swapIsViggle ? <>
+          {!viggleDl.ready && (
+            <button type="button" onClick={() => void setLater("viggle", false).then(() => toast("Downloading Viggle Remake 20B Swap (~23 GB)...", "good")).catch((e) => toast((e as Error).message, "bad"))}
+              className="press h-8 border border-accent bg-accent/15 px-2.5 text-[12px] font-medium text-ink hover:bg-accent/25">
+              Download Viggle models (~23 GB)
+            </button>
+          )}
+          <Chip title="Resolution" value={swapViggleShort} onChange={(v) => set({ swapViggleShortEdge: v as 480 | 736 })} options={[
+            { value: 480, label: "Fast · 480p", hint: "832x480 or 480x832, fast 6-step render" },
+            { value: 736, label: "Hero · 736p", hint: "1280x736 or 736x1280 sharp output (CUDA 13 RTX 5090)" },
+          ]} />
+          <Chip title="2× Video Upscaler" value={a.swapViggleFlashVsr ? 1 : 0} onChange={(v) => set({ swapViggleFlashVsr: v === 1 })} options={[
+            { value: 0, label: "Upscale: Off", hint: "Keep native 480p or 736p frames" },
+            { value: 1, label: flashvsrDl.ready ? "Upscale: FlashVSR+ 2× (2K)" : "Upscale: FlashVSR+ 2× (needs dl)", hint: "1-step diffusion 2x super-resolution + wavelet color-fix (480p → 2K)" },
+          ]} />
+          {a.swapViggleFlashVsr && !flashvsrDl.ready && (
+            <button type="button" onClick={() => void setLater("flashvsr", false).then(() => toast("Downloading FlashVSR+ Turbo 2x (~7 GB)...", "good")).catch((e) => toast((e as Error).message, "bad"))}
+              className="press h-8 border border-accent bg-accent/15 px-2.5 text-[12px] font-medium text-ink hover:bg-accent/25">
+              Download FlashVSR+ (7 GB)
+            </button>
+          )}
+          <Chip title="Stage 1 Keyframe Prep" value={a.swapViggleStage1 ?? "none"} onChange={(v) => set({ swapViggleStage1: v as "none" | "krea_bfs" | "qwen_viggle" })} options={[
+            { value: "none", label: "Ref: Direct keyframe", hint: "Use your dropped picture(s) directly as Viggle Remake refs" },
+            { value: "qwen_viggle", label: "Stage 1: Qwen 2.1 Viggle Swap", hint: "Auto-repaint frame 0 from your 4-panel sheet using Qwen 2.1 + Viggle Image Swap (6-step)" },
+            { value: "krea_bfs", label: "Stage 1: Krea 2 BFS Swap", hint: "Auto-repaint frame 0 with uncensored Krea 2 BFS before Viggle Remake" },
+          ]} />
+          <label className="flex h-8 items-center gap-1.5 border border-line bg-black/20 px-2 text-[12.5px] text-muted" title="Comma-separated frame numbers to pin refs at (e.g. '0' for Frame 0, '0, 96' for 2 keyframes, or blank for refs-only)">
+            Pins<input value={a.swapVigglePins ?? "0"} onChange={(e) => set({ swapVigglePins: e.target.value })} placeholder="0 (or blank)" aria-label="Keyframe pin indices" className="w-24 bg-transparent text-ink placeholder:text-dim focus:outline-none" />
+          </label>
+          <Chip title="Keyframe release" value={a.swapViggleKeyframeUntil ?? 0.9} onChange={(v) => set({ swapViggleKeyframeUntil: v })} options={[
+            { value: 0.9, label: "Pin: 0.90 (4/6 steps)" },
+            { value: 0.8, label: "Pin: 0.80 (5/6 steps)" },
+            { value: 0.95, label: "Pin: 0.95 (soft)" },
+          ]} />
+          <Chip title="Sound" value={a.swapBfsAudio === false ? 0 : 1} onChange={(v) => set({ swapBfsAudio: v === 1 })} options={[
+            { value: 1, label: "Sound: Guide audio" },
+            { value: 0, label: "Sound: H3 decoded" },
+          ]} />
+          <label className="flex h-8 items-center gap-1.5 border border-line bg-black/20 px-2 text-[12.5px] text-muted" title="Who to replace in the clip (e.g. 'woman', 'dancer').">
+            Target<input value={a.swapWho ?? ""} onChange={(e) => set({ swapWho: e.target.value })} placeholder="main subject" aria-label="Target subject" disabled={swapFull} className="w-28 bg-transparent text-ink placeholder:text-dim focus:outline-none disabled:opacity-50" />
+          </label>
+          <span className="ml-1 font-mono text-[11px] text-dim">{swapVid ? `${swapViggleDims} · ${swapViggleFrames}f (${(swapViggleFrames / 24).toFixed(1)} s)` : "add a video (3.8-14.4 s)"}</span>
+        </> : swapIsBfs ? <>
           <Chip title="Quality & steps" value={a.swapBfsTurbo ? 1 : 0} onChange={(v) => set({ swapBfsTurbo: v === 1 })} options={[
             { value: 0, label: "Hero · 20 steps", hint: "Full quality (res_multistep, no turbo LoRA — sharpest skin & hands)" },
             { value: 1, label: "Fast · 8 steps", hint: "DMD 8-step turbo LoRA — quick preview & iteration" },
@@ -582,8 +694,8 @@ export default function AnimateTab() {
           {!long && planning && a.prompt.trim() ? <PlanLine plan={plan} text={a.prompt + "\u0000" + (a.avoid ?? "") + (a.music ?? "score")} onUse={(t) => set({ prompt: t })} onPlan={() => planFirst(true)} /> : null}
         </>}
         action={<div className="flex items-center gap-1.5">
-          {!long && (!swap || swapIsBfs) && (
-            <Btn onClick={scout3} disabled={!!why} why={why} title="Seed Hunter: render 3 fast 0.4 MP drafts with different seeds, then hover your favorite and click Render Hero (same seed)">
+          {!long && (!swap || swapIsBfs || swapIsViggle) && (
+            <Btn onClick={scout3} disabled={!!why} why={why} title="Seed Hunter: render 3 fast drafts with different seeds, then hover your favorite and click Render Hero (same seed)">
               Scout 3
             </Btn>
           )}
@@ -599,7 +711,10 @@ export default function AnimateTab() {
         {long && <LongPanel parts={longParts} onChange={(p) => set({ longParts: p })} run={longRun} planning={planning} />}
         {swap && (
           <div className="border border-accent/40 bg-accent/[.05] px-3 py-2.5 text-[12.5px] leading-relaxed text-muted">
-            {swapIsBfs ? <>
+            {swapIsViggle ? <>
+              <b className="text-ink">Viggle Remake 20B Swap (6 steps).</b> Drop <b className="text-ink">one source video (3.8 to 14.4 s)</b> plus 1 to 4 painted keyframes (or pick <b className="text-ink">Stage 1: Qwen 2.1 Viggle Swap</b> / <b className="text-ink">Krea 2 BFS</b> to repaint frame 0 automatically).
+              <span className="mt-1.5 block"><b className="text-ink">Tips:</b> Pin frame <code className="text-ink">0</code> (or <code className="text-ink">0, 96</code> for turnarounds) so keyframes lock likeness for 4 of 6 steps then blend cleanly. Use <b className="text-ink">Fast 480p</b> to scout seeds, then render <b className="text-ink">Hero 736p</b>.</span>
+            </> : swapIsBfs ? <>
               <b className="text-ink">BFS H3 Character Swap v1.1.</b> Pick a character (or drop her picture) + add <b className="text-ink">one guide video (≤15 s)</b>. Her picture is automatically cut out onto neutral <code className="text-ink">#808080</code> grey (so her old room never bleeds in) and her look is auto-filled into the trained <code className="text-ink">body_swap:</code> prompt.
               <span className="mt-1.5 block"><b className="text-ink">Tips:</b> Use <b className="text-ink">Hero · 20 steps</b> for final quality or <b className="text-ink">Fast · 8 steps</b> for quick tests. For clips longer than 15 s or crowds, switch <b className="text-ink">Engine → H3 Relay v1.5</b>.</span>
             </> : <>
@@ -630,7 +745,7 @@ export default function AnimateTab() {
             }}
           />
         )}
-        {(!swap || swapIsBfs) && <LoraList family="h3" label={swapIsBfs ? "Extra H3 LoRAs (optional, e.g. MysticXXX)" : "H3 LoRAs"} value={a.loras} onChange={(v) => { if (v.length < a.loras.length) remember(); set({ loras: v }); }} onSweep={sweep} />}
+        {(!swap || swapIsBfs || swapIsViggle) && <LoraList family="h3" label={swapIsBfs || swapIsViggle ? "Extra H3 LoRAs (optional, e.g. MysticXXX)" : "H3 LoRAs"} value={a.loras} onChange={(v) => { if (v.length < a.loras.length) remember(); set({ loras: v }); }} onSweep={sweep} />}
         <Advanced a={a.adv} set={(p) => set({ adv: { ...a.adv, ...p } })} hideCfg>
           <Slider label="Size (megapixels)" min={0.3} max={2.5} step={0.05} value={a.mp} show={`${a.mp.toFixed(2)} MP · ${width}×${height}`} onChange={(v) => set({ mp: Math.round(v * 100) / 100 })} />
           <p className="-mt-2 text-[11.5px] leading-relaxed text-dim">On a 5090: about 2 MP for 8 s, 1.5 MP for 12 s, 1.2 MP for 15 s. Bigger and longer needs more GPU memory — turn on low-memory decode if it runs out.</p>
@@ -786,34 +901,146 @@ function H3CacheCheck() {
     sub={there === false ? "ApplyMiniMaxH3FirstBlockCache node isn't installed on this rental" : "Reuses early-block features on 20+ step renders (0.10 / max 2) for faster Hero videos with minimal quality loss"} />;
 }
 
-/** 1-click Deooeo-format H3 motion & soundscape blueprint picker (36 timestamped blueprints across 6 categories) */
-function H3BlueprintPicker({ onPick }: { onPick: (bp: (typeof H3_BLUEPRINTS)[number]) => void }) {
+/** 1-click Deooeo-format H3 motion & soundscape blueprint picker: 36 Quick Blueprints + 10 Action Waves (125 motif-locked shots) */
+function H3BlueprintPicker({ onPick }: { onPick: (bp: { label: string; prompt: string; seconds: number; hint?: string }) => void }) {
+  const [tab, setTab] = useState<"quick" | "waves">("quick");
   const [cat, setCat] = useState<H3MotionCat>("tease");
+  const [waves, setWaves] = useState<H3VideoWave[]>([]);
+  const [waveId, setWaveId] = useState("");
+  const [charId, setCharId] = useState("");
+  const [busyShot, setBusyShot] = useState("");
+  const chars = useCharacters((s) => s.list);
   const items = H3_BLUEPRINTS.filter((b) => b.cat === cat);
+
+  useEffect(() => {
+    if (tab !== "waves" || waves.length) return;
+    fetchH3Waves()
+      .then((res) => {
+        setWaves(res.waves);
+        if (res.waves[0]) setWaveId(res.waves[0].id);
+      })
+      .catch(() => { /* offline / no server */ });
+  }, [tab, waves.length]);
+
+  const activeWave = waves.find((w) => w.id === waveId) ?? waves[0];
+  const pickWaveShot = async (sh: H3VideoShot) => {
+    if (!activeWave) return;
+    setBusyShot(sh.id);
+    try {
+      const pv = await previewH3Wave({
+        wave_id: activeWave.id,
+        shot_id: sh.id,
+        char_id: charId,
+        use_portable: true,
+        motif_lock: true,
+      });
+      onPick({
+        label: `${activeWave.badge} · ${sh.title}${pv.char_dna.name ? ` (${pv.char_dna.name})` : ""}`,
+        prompt: pv.resolved_prompt,
+        seconds: Math.max(3, Math.min(15, sh.durationSec || 10)),
+        hint: pv.char_dna.keep_always ? `Locked motifs: ${pv.char_dna.keep_always}` : undefined,
+      });
+    } catch {
+      onPick({
+        label: `${activeWave.badge} · ${sh.title}`,
+        prompt: sh.portablePrompt || sh.readyPrompt,
+        seconds: Math.max(3, Math.min(15, sh.durationSec || 10)),
+      });
+    } finally {
+      setBusyShot("");
+    }
+  };
+
   return (
     <details className="rounded-lg border border-line bg-raised/35 px-3 py-2 text-[12.5px]">
       <summary className="cursor-pointer select-none font-medium text-ink">
-        H3 Motion Blueprints <span className="ml-1.5 text-[11px] font-normal text-dim">36 Deooeo-format presets</span>
+        H3 Motion Blueprints &amp; Action Waves <span className="ml-1.5 text-[11px] font-normal text-dim">36 quick · 10 waves (125)</span>
       </summary>
       <div className="mt-2.5 flex flex-col gap-2">
-        <div className="flex flex-wrap gap-1">
-          {H3_MOTION_CATS.map((c) => (
-            <button key={c.id} type="button" onClick={() => setCat(c.id)}
-              className={`press tag-btn !h-7 !px-2 !text-[11.5px] ${cat === c.id ? "on" : ""}`}>{c.label}</button>
-          ))}
+        <div className="grid grid-cols-2 gap-1">
+          <button type="button" onClick={() => setTab("quick")} className={`press tag-btn !h-7 !text-[11.5px] ${tab === "quick" ? "on" : ""}`}>
+            Quick Blueprints (36)
+          </button>
+          <button type="button" onClick={() => setTab("waves")} className={`press tag-btn !h-7 !text-[11.5px] ${tab === "waves" ? "on" : ""}`}>
+            10 Action Waves (125)
+          </button>
         </div>
-        <div className="flex flex-col gap-1">
-          {items.map((bp) => (
-            <button key={bp.id} type="button" onClick={() => onPick(bp)} title={bp.hint}
-              className="press flex items-center justify-between gap-2 rounded border border-line bg-black/20 px-2.5 py-1.5 text-left text-[12px] hover:border-accent">
-              <span className="min-w-0 flex-1">
-                <span className="block font-medium text-ink">{bp.label}</span>
-                <span className="block truncate text-[11px] text-dim">{bp.hint}</span>
-              </span>
-              <span className="shrink-0 font-mono text-[11px] text-accent">{bp.seconds}s</span>
-            </button>
-          ))}
-        </div>
+        {tab === "quick" ? (
+          <>
+            <div className="flex flex-wrap gap-1">
+              {H3_MOTION_CATS.map((c) => (
+                <button key={c.id} type="button" onClick={() => setCat(c.id)}
+                  className={`press tag-btn !h-7 !px-2 !text-[11.5px] ${cat === c.id ? "on" : ""}`}>{c.label}</button>
+              ))}
+            </div>
+            <div className="flex flex-col gap-1">
+              {items.map((bp) => (
+                <button key={bp.id} type="button" onClick={() => onPick(bp)} title={bp.hint}
+                  className="press flex items-center justify-between gap-2 rounded border border-line bg-black/20 px-2.5 py-1.5 text-left text-[12px] hover:border-accent">
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-medium text-ink">{bp.label}</span>
+                    <span className="block truncate text-[11px] text-dim">{bp.hint}</span>
+                  </span>
+                  <span className="shrink-0 font-mono text-[11px] text-accent">{bp.seconds}s</span>
+                </button>
+              ))}
+            </div>
+          </>
+        ) : (
+          <div className="flex flex-col gap-2">
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] text-dim">Lock cosplay motifs for character (optional)</span>
+              <select
+                value={charId}
+                onChange={(e) => setCharId(e.target.value)}
+                className="inset h-8 rounded border border-line px-2 text-[12px] text-ink"
+              >
+                <option value="">Generic portable (no character motifs)</option>
+                {chars.map((c) => (
+                  <option key={c.id} value={c.id}>{c.site?.name || c.name}</option>
+                ))}
+              </select>
+            </label>
+            <div className="flex flex-wrap gap-1">
+              {waves.map((w) => (
+                <button
+                  key={w.id}
+                  type="button"
+                  onClick={() => setWaveId(w.id)}
+                  title={`${w.badge} · ${w.name}`}
+                  className={`press tag-btn !h-7 !px-2 !text-[11px] ${activeWave?.id === w.id ? "on" : ""}`}
+                >
+                  {w.badge.replace("Wave ", "")} · {w.name.split(" ")[0]}
+                </button>
+              ))}
+            </div>
+            {activeWave && (
+              <div className="flex max-h-60 flex-col gap-1 overflow-y-auto pr-0.5">
+                {activeWave.shots.filter((s) => s.singleGirlReady).map((sh) => (
+                  <button
+                    key={sh.id}
+                    type="button"
+                    disabled={busyShot === sh.id}
+                    onClick={() => void pickWaveShot(sh)}
+                    className="press flex items-center justify-between gap-2 rounded border border-line bg-black/20 px-2.5 py-1.5 text-left text-[12px] hover:border-accent disabled:opacity-60"
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium text-ink">
+                        {sh.recommended ? "★ " : ""}{sh.title}
+                      </span>
+                      <span className="block truncate text-[10.5px] text-dim">
+                        {sh.isDeooeo ? "Deooeo" : sh.creator}{sh.hasComfyWorkflow ? " · Comfy WF" : ""} · motif-locked
+                      </span>
+                    </span>
+                    <span className="shrink-0 font-mono text-[11px] text-accent">
+                      {busyShot === sh.id ? "…" : `${sh.durationSec}s`}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </details>
   );

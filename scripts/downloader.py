@@ -597,10 +597,11 @@ GPU = gpu_info()
 # 27B writer next to the picture models, so those go to the END of the queue (they still download, last, if there's room).
 # H3_IMAGES_ONLY=1/0 forces it on or off; H3_SMALL_LATER=1 makes them "later" instead, like before.
 SMALL_GPU = os.environ.get("H3_IMAGES_ONLY") == "1" or (os.environ.get("H3_IMAGES_ONLY") != "0" and 0 < GPU.get("vram_mb", 0) < 30000)
-SMALL_SKIP = {"video", "writer_xl", "autoprompter", "eros"}
+SMALL_SKIP = {"video", "writer_xl", "autoprompter", "eros", "mmaudio", "h3_nsfw_loras", "viggle", "flashvsr"}
 # Waiting until asked for (status menu → Now, or the tab that needs it): Eros Max (Animate → Video model), LoRA training
-# (Characters → Train) and the AutoPrompter extras (old node-editor workflow only) — they ate the disk the 27B writer needs
-DEFAULT_LATER = {x.strip() for x in os.environ.get("H3_DEFAULT_LATER", "eros,autoprompter,trainer,extend,ph3,hmotion,noob").split(",") if x.strip()}
+# (Characters → Train), MMAudio NSFW V2A + H3 Action Wave LoRAs + FlashVSR+ 2x (Batch → Action Waves), Viggle Remake 20B Swap
+# (Animate -> Swap), and the AutoPrompter extras
+DEFAULT_LATER = {x.strip() for x in os.environ.get("H3_DEFAULT_LATER", "eros,autoprompter,trainer,extend,ph3,hmotion,noob,mmaudio,h3_nsfw_loras,viggle,flashvsr").split(",") if x.strip()}
 # Retired: never downloaded, and taken off the disk when found (Edit V1 — V2 replaces it; the Qwen edit helper, both builds;
 # the IP-Adapter anime sheets; the node editor's AutoPrompter LLM — DeepSeek writes). "Download now" still fetches one.
 RETIRED = {x.strip() for x in os.environ.get("H3_RETIRED", "kedit,qwen,qwen_full,animeref,autoprompter").split(",") if x.strip()}

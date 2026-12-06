@@ -3,9 +3,9 @@
 // Works on any picture: your results, CivitAI pictures, a character's front picture.
 import { inputUrl, toInput, type FileRef, type InputFile } from "./api";
 import { addToSiteSet, faceView, useCharacters, type Character } from "./characters";
-import { buildEdit, buildFind, buildFindMask } from "./graphs";
+import { buildEdit, buildFind, buildFindMask, buildQwen21ViggleSwap } from "./graphs";
 import { useJobs, waitForJob, type Tab } from "./jobs";
-import { M } from "./models";
+import { M, h3SizeFor } from "./models";
 import { editArgs, newSeed, useSettings } from "./settings";
 
 import { faceWindow, parseBoxes, type Box } from "./faceBox";
@@ -202,5 +202,34 @@ export async function bfsFirstFrame(video: string, herPic: string, pick: "larges
   const d = await waitForJob(j.id);
   const out = d.outputs.find((x) => x.kind === "image" && x.type === "output");
   if (d.status !== "done" || !out) throw new Error(d.error ?? "The BFS still didn't finish");
+  return (await toInput(out)).name;
+}
+
+/** Stage 1 Keyframe Swap using Qwen-Image-2.1 + Viggle Image Swap LoRA (6 steps, unmerged ViggleTurboLora):
+ *  extracts frame 0 of the clip (at `startSec`), swaps the target subject with a 4-panel character sheet, and stages
+ *  the swapped still into ComfyUI input/ for Viggle Remake. */
+export async function qwen21ViggleFirstFrame(video: string, sheetPic: string, who = "person", startSec = 0): Promise<string> {
+  const skip = Math.max(0, Math.round(startSec * 24));
+  const frameGraph = {
+    "1": { class_type: "VHS_LoadVideo", inputs: { video, force_rate: 24, custom_width: 0, custom_height: 0, frame_load_cap: 1, skip_first_frames: skip, select_every_nth: 1, format: "None" } },
+    "2": { class_type: "SaveImage", inputs: { images: ["1", 0], filename_prefix: "studio/viggle_ab/frame0" }, _meta: { title: "result" } },
+  };
+  const fj = await useJobs.getState().run("animate", "Viggle Stage 1 · taking frame 0", frameGraph as never, "frame:first", { quiet: true, front: true, noTray: true });
+  const fd = await waitForJob(fj.id);
+  const fo = fd.outputs.find((x) => x.kind === "image");
+  if (fd.status !== "done" || !fo) throw new Error(fd.error ?? "Couldn't extract frame 0");
+  const frame = (await toInput(fo)).name;
+  const { w, h } = await size(inputUrl(frame));
+  const outSz = h3SizeFor(w / Math.max(1, h), 1.0);
+  const oi = await fetch("/object_info/QwenImage21Cache").then((r) => r.json()).catch(() => null);
+  const kvCache = !!oi?.QwenImage21Cache;
+  const g = buildQwen21ViggleSwap({
+    sheet: sheetPic, scene: frame, width: outSz.width, height: outSz.height,
+    who, seed: newSeed(), kvCache, prefix: "studio/animate/viggle_stage1",
+  });
+  const j = await useJobs.getState().run("animate", "Viggle Stage 1 · Qwen 2.1 Image Swap (6-step)", g, "edit:qwen21:viggle", { front: true });
+  const d = await waitForJob(j.id);
+  const out = d.outputs.find((x) => x.kind === "image" && x.type === "output");
+  if (d.status !== "done" || !out) throw new Error(d.error ?? "Viggle Image Swap frame 0 failed");
   return (await toInput(out)).name;
 }
