@@ -519,6 +519,10 @@ def create(cfg: dict, offer_id: int, *, bid_price: float | None = None):
             args += ["--bid", f"{float(bid_price):.4f}"]
         r = vast_cli(*args)
     if not r or not r.get("success"):
+        orphan = r.get("new_contract") if isinstance(r, dict) else None
+        if orphan:
+            log(f"#{orphan}", "create returned success=False with new_contract — destroying orphan immediately")
+            destroy(cfg, orphan, "(orphan create-failed)")
         raise RuntimeError(f"create failed: {r}")
     return r["new_contract"]
 
