@@ -601,7 +601,7 @@ SMALL_SKIP = {"video", "writer_xl", "autoprompter", "eros", "mmaudio", "h3_nsfw_
 # Waiting until asked for (status menu → Now, or the tab that needs it): Eros Max (Animate → Video model), LoRA training
 # (Characters → Train), MMAudio NSFW V2A + H3 Action Wave LoRAs + FlashVSR+ 2x (Batch → Action Waves), Viggle Remake 20B Swap
 # (Animate -> Swap), and the AutoPrompter extras
-DEFAULT_LATER = {x.strip() for x in os.environ.get("H3_DEFAULT_LATER", "eros,autoprompter,trainer,extend,ph3,hmotion,noob,mmaudio,h3_nsfw_loras,viggle,flashvsr").split(",") if x.strip()}
+DEFAULT_LATER = {x.strip() for x in os.environ.get("H3_DEFAULT_LATER", "krea_te_stock,eros,autoprompter,trainer,extend,ph3,hmotion,noob,mmaudio,h3_nsfw_loras,viggle,flashvsr").split(",") if x.strip()}
 # Retired: never downloaded, and taken off the disk when found (Edit V1 — V2 replaces it; the Qwen edit helper, both builds;
 # the IP-Adapter anime sheets; the node editor's AutoPrompter LLM — DeepSeek writes). "Download now" still fetches one.
 RETIRED = {x.strip() for x in os.environ.get("H3_RETIRED", "kedit,qwen,qwen_full,animeref,autoprompter").split(",") if x.strip()}
@@ -613,12 +613,12 @@ DEFAULT_LATER |= RETIRED
 # screen or the Models list — kept for your next rentals) or with H3_PRESET in the template; the Studio's choice wins.
 # "all" (or none) = the old behaviour: everything, smart order. The library (your LoRAs) always comes along.
 PRESETS = {
-    "real":       {"label": "Realistic pictures, then video", "groups": ["image", "krea_te", "kdepth", "kedit2", "writer", "sam", "bfs"]},
+    "real":       {"label": "Realistic pictures, then video", "groups": ["image", "kdepth", "kedit2", "writer", "sam", "bfs"]},
     "anime_fast": {"label": "Anime Waves fast (core + Hoseki)", "groups": ["anime"]},
     "anime":      {"label": "Anime pictures, then video",  "groups": ["anime", "anime_base", "kdepth", "writer", "sam"]},
-    "real_only":  {"label": "Realistic pictures only",     "groups": ["image", "krea_te", "kdepth", "kedit2", "writer", "sam", "bfs"]},
+    "real_only":  {"label": "Realistic pictures only",     "groups": ["image", "kdepth", "kedit2", "writer", "sam", "bfs"]},
     "anime_only": {"label": "Anime pictures only",         "groups": ["anime", "anime_base", "kdepth", "writer", "sam"]},
-    "real_video": {"label": "Realistic pictures + video",  "groups": ["image", "krea_te", "kdepth", "kedit2", "writer", "video", "sam", "smooth", "bfs"]},
+    "real_video": {"label": "Realistic pictures + video",  "groups": ["image", "kdepth", "kedit2", "writer", "video", "sam", "smooth", "bfs"]},
     "video":      {"label": "Video only",                  "groups": ["image", "writer", "video", "sam", "smooth"]},
     "anime_video": {"label": "Anime pictures + video",     "groups": ["anime", "anime_base", "kdepth", "writer", "video", "sam", "smooth"]},
     "all":        {"label": "Everything",                  "groups": []},
@@ -930,10 +930,18 @@ def main() -> int:
     os.chmod(hook, 0o755)
 
     if REMOTE:
-        # LoRAs you uploaded yourself live in your cloud backup
-        dest = os.path.join(COMFY_DIR, "models", "loras", "uploaded")
-        os.makedirs(dest, exist_ok=True)
-        subprocess.run(["timeout", "600", "rclone", "copy", f"{REMOTE.rstrip('/')}/_loras", dest], capture_output=True)
+        # LoRAs you uploaded yourself live in your cloud backup — sync in the background so Group 0 starts downloading at t=0s!
+        def _sync_uploaded_loras():
+            try:
+                dest = os.path.join(COMFY_DIR, "models", "loras", "uploaded")
+                os.makedirs(dest, exist_ok=True)
+                subprocess.run(
+                    ["timeout", "600", "rclone", "copy", f"{REMOTE.rstrip('/')}/_loras", dest, "--transfers", "8", "--checkers", "8"],
+                    capture_output=True,
+                )
+            except Exception as e:  # noqa: BLE001
+                log(f"uploaded loras background sync skipped: {e}")
+        threading.Thread(target=_sync_uploaded_loras, daemon=True).start()
 
     # One queue for everything, in group order, up to 8 files at a time: when a file finishes the next one starts, so
     # one slow file (often a LoRA from CivitAI) never leaves the line idle while it crawls. Groups still arrive in order

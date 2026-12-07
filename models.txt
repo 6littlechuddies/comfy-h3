@@ -4,18 +4,17 @@
 # Add your own models to any group (any direct-download URL: Hugging Face, R2/B2 public link, CivitAI with token, ...)
 
 # @group image Realistic pictures (Krea 2)
-# --- Krea 2 Turbo (built-in ComfyUI template "Text to Image (Krea-2 Turbo)"; Krea AI Community License) ---
+# --- Krea 2 Turbo + uncensored (abliterated) Qwen3-VL-4B text encoder directly in Group 0 (saves 5 GB per boot
+# by not downloading the censored stock encoder first; stock stays available as Later below). ---
 diffusion_models  https://huggingface.co/Comfy-Org/Krea-2/resolve/main/diffusion_models/krea2_turbo_fp8_scaled.safetensors
-text_encoders     https://huggingface.co/Comfy-Org/Krea-2/resolve/main/text_encoders/qwen3vl_4b_fp8_scaled.safetensors
+text_encoders     https://huggingface.co/ethanfel/Krea-2-Base-Diffusers/resolve/main/comfyui/text_encoders/qwen3vl_4b_abliterated_fp8_comfy.safetensors  qwen3VL4BAbliteratedComfyui_v10_full_fp8.safetensors  fallback=https://civitai.com/api/download/models/3070870
 vae               https://huggingface.co/Comfy-Org/Krea-2/resolve/main/vae/qwen_image_vae.safetensors
 # (your LoRA library from the Studio downloads as its own group right after this one, so the Studio opens without waiting for it)
 
-# @group krea_te Uncensored text encoder (Krea 2)
-# --- Qwen3-VL-4B abliterated, packaged for ComfyUI/Krea 2 (huggingface.co/ethanfel/Krea-2-Base-Diffusers, fp8, 5.2 GB; no key
-# needed): the same encoder as the stock one with the refusals removed, so explicit prompts aren't watered down. Used instead
-# of the stock encoder once it's here (Create → Text encoder can switch back). CivitAI's upload (models/2731465) is the
-# fallback. Kept under the name the Studio looks for. ---
-text_encoders     https://huggingface.co/ethanfel/Krea-2-Base-Diffusers/resolve/main/comfyui/text_encoders/qwen3vl_4b_abliterated_fp8_comfy.safetensors  qwen3VL4BAbliteratedComfyui_v10_full_fp8.safetensors  fallback=https://civitai.com/api/download/models/3070870
+# @group krea_te_stock Stock text encoder (Krea 2)
+# --- Official Comfy-Org stock Qwen3-VL-4B fp8 text encoder (~5.0 GB). Waits as "later" unless you explicitly switch
+# Create -> Text encoder to Stock (saves ~5 GB of download + bandwidth cost on every boot). ---
+text_encoders     https://huggingface.co/Comfy-Org/Krea-2/resolve/main/text_encoders/qwen3vl_4b_fp8_scaled.safetensors
 
 # @group kedit Edit (Krea 2)
 # --- Krea 2 Identity Edit LoRA v1.2 (huggingface.co/conradlocke/krea2-identity-edit; Krea 2 Community License): turns Krea 2

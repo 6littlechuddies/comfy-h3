@@ -864,7 +864,12 @@ async def _warmup() -> None:
         except (OSError, ValueError): continue
         if groups.get("image") == "later": WARM["state"] = "off (the picture model isn't downloaded on this rental)"; return
         if groups.get("image") != "done": continue
-        te = "qwen3VL4BAbliteratedComfyui_v10_full_fp8.safetensors" if groups.get("krea_te") == "done" else "qwen3vl_4b_fp8_scaled.safetensors"
+        te_dir = os.path.join(os.environ.get("COMFY_DIR", "/opt/ComfyUI"), "models", "text_encoders")
+        te = (
+            "qwen3VL4BAbliteratedComfyui_v10_full_fp8.safetensors"
+            if (groups.get("krea_te") == "done" or os.path.isfile(os.path.join(te_dir, "qwen3VL4BAbliteratedComfyui_v10_full_fp8.safetensors")))
+            else "qwen3vl_4b_fp8_scaled.safetensors"
+        )
         graph = {
             "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "krea2_turbo_fp8_scaled.safetensors", "weight_dtype": "default"}},
             "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": te, "type": "krea2", "device": "default"}},
@@ -16645,7 +16650,7 @@ async def _ab_run_task(run: dict):
                     if not _wave_resolve_asset("krea2_identity_edit_v2.safetensors", env.get("loras") or {}):
                         need.append("kedit2")
                     if not _wave_resolve_asset("qwen3VL4BAbliteratedComfyui_v10_full_fp8.safetensors", env.get("clips") or {}):
-                        need.append("krea_te")
+                        need.append("image")
                 if any(a.get("requires_flashvsr") for a in arms_to_run) and not models_ok.get("flashvsr_turbo"):
                     need.append("flashvsr")
                 if not models_ok.get("mmaudio_nsfw"):

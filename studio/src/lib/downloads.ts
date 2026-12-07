@@ -4,10 +4,15 @@ import { create } from "zustand";
 import { forgetObjectInfo } from "./api";
 import { H3_CACHE_KEY, H3_CACHE_NODE, H3_MODEL_KEY, REALISM_KEY, setH3Cache, setRealism, setQuadSheet, setBfs, RTX_KEY, SMOOTH_KEY, setInterp, setRtx, setH3Eros, KREA_BOOST_KEY, KREA_BOOST_NODE, KREA_EDIT_KEY, KREA_TE_KEY, setKreaBoost, setKreaEditV2, setKreaTE } from "./models";
 
-/** Krea 2 uses the uncensored text encoder once its group is downloaded, unless you chose the stock one */
+/** Krea 2 uses the uncensored text encoder (in Group 0 "image") unless you explicitly chose Stock and it is downloaded */
 export function syncKreaTE(groups: { id: string; state: string }[] = useDownloads.getState().groups) {
   let stock = false; try { stock = localStorage.getItem(KREA_TE_KEY) === "stock"; } catch { /* private mode */ }
-  setKreaTE(!stock && groups.some((g) => g.id === "krea_te" && g.state === "done"));
+  const hasStockGroup = groups.some((g) => g.id === "krea_te_stock");
+  const stockDone = groups.some((g) => g.id === "krea_te_stock" && g.state === "done");
+  const uncDone = hasStockGroup
+    ? groups.some((g) => g.id === "image" && g.state === "done")
+    : groups.some((g) => g.id === "krea_te" && g.state === "done");
+  setKreaTE(uncDone && !(stock && (stockDone || !hasStockGroup)));
   let v1 = false; try { v1 = localStorage.getItem(KREA_EDIT_KEY) === "v1"; } catch { /* private mode */ }
   setKreaEditV2(!v1 && groups.some((g) => g.id === "kedit2" && g.state === "done"));
   let eros = false; try { eros = localStorage.getItem(H3_MODEL_KEY) === "eros"; } catch { /* private mode */ }
