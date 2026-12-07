@@ -244,6 +244,9 @@ export const useH3VideoWaves = create<H3VideoWavesStore>((set, get) => ({
         multi_angle_cut: s.options.multi_angle_cut,
         use_portable: s.options.use_portable,
         motif_lock: s.options.motif_lock,
+        vision_enhance: s.options.vision_enhance,
+        max_duration_sec: s.options.max_duration_sec,
+        use_realism_lora: s.options.use_realism_lora,
         global_prefix: s.globalPrefix,
         global_suffix: s.globalSuffix,
       });
@@ -348,7 +351,8 @@ export function H3VideoWaveTopBar() {
                 : st.options.engine === "fast_hero_fl2va"
                   ? `FAST HERO · ${st.options.steps}st · FP16 VAE`
                   : `ULTRA HERO · ${st.options.steps}st · FP16 VAE`} · {width}×{height}
-            {st.options.flashvsr_2x ? " → 2× FlashVSR+" : ""}
+            {st.options.flashvsr_2x ? (st.options.flashvsr_downsample_720p ? " → 2×→720p SS" : " → 2× FlashVSR+") : ""}
+            {st.options.vision_enhance ? " · VISION PROMPT" : ""}
             {st.options.max_duration_sec > 0 ? ` · ≤${st.options.max_duration_sec}s` : ""} ·{" "}
             {st.options.audio_engine === "mmaudio_nsfw"
               ? "MMAUDIO NSFW 44K"
@@ -558,6 +562,38 @@ export function H3VideoWaveDrawer() {
             >
               + Download (7 GB)
             </button>
+          )}
+        </div>
+        {st.options.flashvsr_2x && (
+          <Check
+            checked={st.options.flashvsr_downsample_720p}
+            onChange={(v) => st.setOptions({ flashvsr_downsample_720p: v })}
+            title="Supersample 2K -> 720p (Kill Fuzz)"
+            sub="Lanczos shrink after 2× FlashVSR+ removes raw upscaler grain & cuts file size ~3×"
+          />
+        )}
+        <div className="flex items-start justify-between gap-2 pt-0.5">
+          <Check
+            checked={st.options.vision_enhance}
+            onChange={(v) => st.setOptions({ vision_enhance: v })}
+            title="Vision Prompt Enhancer (<Picture 1>)"
+            sub="Inspects each character's real start frame to adapt pose, setting & timed beats with zero drift"
+          />
+          {st.env?.models.vision_writer_mode && (
+            <span
+              className={cx(
+                "mt-0.5 shrink-0 rounded-full border px-1.5 py-[1px] text-[9.5px] font-mono",
+                st.env.models.vision_writer_ready ? "border-good/40 bg-good/10 text-good" : "border-line text-dim",
+              )}
+            >
+              {st.env.models.vision_writer_mode === "deepseek"
+                ? "DeepSeek"
+                : st.env.models.vision_writer_mode === "openrouter"
+                  ? "OpenRouter"
+                  : st.env.models.vision_writer_mode === "local"
+                    ? "Local VLM"
+                    : "Template"}
+            </span>
           )}
         </div>
       </div>

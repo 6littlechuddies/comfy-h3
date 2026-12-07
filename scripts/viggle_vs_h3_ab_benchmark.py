@@ -445,11 +445,13 @@ def build_viggle_remake_graph(
     keyframe_until: float = 0.9,
     pins: str = "0",
     flashvsr_2x: bool = False,
+    downsample_720p: bool = False,
+    realism_strength: float = 0.0,
     has_audio: bool = True,
     kitchen: bool = True,
     extra_loras: list[tuple[str, float]] | None = None,
 ) -> dict[str, Any]:
-    """Build exact ComfyUI API graph for Viggle Remake 20B Swap (6-step) + optional FlashVSR+ Turbo 2x."""
+    """Build exact ComfyUI API graph for Viggle Remake 20B Swap (6-step) + optional FlashVSR+ Turbo 2x + 720p supersample + light r34l1sm."""
     g: dict[str, Any] = {}
     nid = [0]
 
@@ -464,6 +466,12 @@ def build_viggle_remake_graph(
     if kitchen:
         fa = add("ModelAttentionBackend", {"model": model, "attention": "comfy kitchen attention"}, "Fast Attention")
         model = [fa, 0]
+    rs = max(0.0, min(0.85, float(realism_strength or 0.0)))
+    if rs > 0.0:
+        lid_r = add("LoraLoaderModelOnly", {"model": model, "lora_name": "minimax/h3-realism-people-t2v-i2v-r2v.safetensors", "strength_model": round(rs, 3)}, f"H3 Realism r34l1sm ({rs:.2f})")
+        model = [lid_r, 0]
+        if not str(prompt or "").lower().lstrip().startswith("r34l1sm"):
+            prompt = f"r34l1sm, {prompt}"
     for lr_name, lr_str in (extra_loras or []):
         lid = add("LoraLoaderModelOnly", {"model": model, "lora_name": lr_name, "strength_model": round(float(lr_str), 3)})
         model = [lid, 0]
@@ -582,6 +590,16 @@ def build_viggle_remake_graph(
             },
             "FlashVSR+ Wavelet Decode",
         )
+        if downsample_720p:
+            if fh >= fw:
+                sw, sh = 720, max(128, int(round((720.0 * fh / max(1.0, float(fw))) / 16.0)) * 16)
+            else:
+                sh, sw = 720, max(128, int(round((720.0 * fw / max(1.0, float(fh))) / 16.0)) * 16)
+            frames_node = add(
+                "ImageScale",
+                {"image": [frames_node, 0], "upscale_method": "lanczos", "width": sw, "height": sh, "crop": "disabled"},
+                f"Supersample 2K -> {sw}x{sh}",
+            )
 
     audio_link: list[Any] = [vid, 2] if has_audio else [add("VAEDecodeAudio", {"samples": [out, 0], "vae": [avae, 0]}), 0]
     cv = add("CreateVideo", {"images": [frames_node, 0], "fps": 24, "audio": audio_link})

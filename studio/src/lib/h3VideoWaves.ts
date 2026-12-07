@@ -139,6 +139,8 @@ export interface H3WaveOptions {
   use_shot_loras: boolean;
   low_mem_decode: boolean;
   flashvsr_2x: boolean;
+  flashvsr_downsample_720p: boolean;
+  vision_enhance: boolean;
   loop_back_to_first: boolean;
   drive_backup: boolean;
 }
@@ -169,6 +171,8 @@ export const DEFAULT_H3_WAVE_OPTIONS: H3WaveOptions = {
   use_shot_loras: true,
   low_mem_decode: false,
   flashvsr_2x: false,
+  flashvsr_downsample_720p: true,
+  vision_enhance: false,
   loop_back_to_first: false,
   drive_backup: true,
 };
@@ -240,6 +244,11 @@ export interface H3WaveEnv {
     mmaudio_nsfw?: boolean;
     mmaudio_base?: boolean;
     flashvsr_turbo?: boolean;
+    vision_writer_deepseek?: boolean;
+    vision_writer_openrouter?: boolean;
+    vision_writer_local?: boolean;
+    vision_writer_mode?: "deepseek" | "openrouter" | "local" | "none";
+    vision_writer_ready?: boolean;
   };
 }
 
@@ -269,6 +278,7 @@ export interface H3WavePreviewResponse {
   title: string;
   duration_sec: number;
   resolved_prompt: string;
+  enhanced_provider?: string;
   mmaudio_prompt?: string;
   mmaudio_negative?: string;
   char_dna: {
@@ -315,6 +325,9 @@ export const previewH3Wave = (payload: {
   multi_angle_cut?: boolean;
   use_portable?: boolean;
   motif_lock?: boolean;
+  vision_enhance?: boolean;
+  max_duration_sec?: number;
+  use_realism_lora?: boolean;
   global_prefix?: string;
   global_suffix?: string;
 }) =>
