@@ -28,13 +28,14 @@ PICK_LOCK = threading.Lock()
 
 DEFAULTS = {
     "DOCKER_IMAGE": "ghcr.io/6littlechuddies/comfy-h3:latest",
+    "VAST_TEMPLATE_HASH": "",
     "COMFY_USER": "admin", "COMFY_PASSWORD": "",
     "VAST_API_KEY": "",
     "GPU": "RTX_5090", "NUM_GPUS": "1",
     "MAX_PRICE": "0.80", "MAX_BID": "0.35", "BID_CUSHION": "0.02", "BID_BUMP_STEP": "0.02",
     "BID_OD_RATIO": "0.82", "BID_OD_SPREAD": "0.06", "BOOT_DOWNLOAD_GB": "85",
     "MIN_INET_MBIT": "1500", "MIN_DISK_BW": "1000",
-    "MIN_RAM_GB": "64", "DISK_GB": "180", "MAX_BW_COST_PER_TB": "5", "MIN_RELIABILITY": "0.98",
+    "MIN_RAM_GB": "64", "DISK_GB": "180", "MAX_BW_COST_PER_TB": "8", "MIN_RELIABILITY": "0.98",
     "MIN_MBPS": "25", "MAX_ATTEMPTS": "6", "IDLE_MINUTES": "45", "PREFER_FAST_HOSTS": "1",
     "H3_PRESET": "", "EXTRA_QUERY": "",
 }
@@ -150,7 +151,7 @@ def vast_rest(cfg, method: str, path: str, body: dict | None = None, timeout: in
             "No Vast API key found. Paste your key from https://cloud.vast.ai/account into "
             "launcher/config.env (VAST_API_KEY=...) or ~/.vast_api_key (or set $env:VAST_API_KEY)."
         )
-    url = f"{VAST_API_BASE}{path}"
+    url = (f"https://console.vast.ai{path}" if path.startswith("/api/") else f"{VAST_API_BASE}{path}")
     data = json.dumps(body).encode("utf-8") if body is not None else None
     headers = {
         "Authorization": f"Bearer {key}",
@@ -166,6 +167,8 @@ def vast_rest(cfg, method: str, path: str, body: dict | None = None, timeout: in
             return json.loads(raw) if raw else {}
     except urllib.error.HTTPError as e:
         msg = e.read().decode("utf-8", errors="replace").strip()[:400]
+        if e.code == 410 and not path.startswith("/api/v1/") and "/api/v1/" in msg:
+            return vast_rest(cfg, method, f"/api/v1{path}", body, timeout=timeout)
         raise RuntimeError(f"Vast API {method} {path} -> HTTP {e.code}: {msg}") from e
 
 
@@ -207,7 +210,7 @@ def show_instance(cfg, iid):
 
 
 def my_instances(cfg, all_instances: bool = False):
-    d = vast_rest(cfg, "GET", "/instances/") if _use_rest(cfg) else (vast_cli("show", "instances") or [])
+    d = vast_rest(cfg, "GET", "/api/v1/instances/") if _use_rest(cfg) else (vast_cli("show", "instances") or [])
     if isinstance(d, dict):
         d = d.get("instances", [])
     if all_instances:
@@ -385,9 +388,15 @@ def search_best_deals(
         tiers.append((800, 0))
 
     for inet_req, disk_req in tiers:
-        od_raw = _search_raw_offers(cfg, "on-demand", num_gpus, max_od_total, inet_req, disk_req)
-        od_raw = [o for o in od_raw if o.get("id") not in taken and o.get("machine_id") not in bad]
-        idle_machine_ids = {o.get("machine_id") for o in od_raw if o.get("machine_id") is not None}
+        od_probe_max = max(max_od_total, 2.0 * num_gpus) if want_bid else max_od_total
+        od_all = _search_raw_offers(cfg, "on-demand", num_gpus, od_probe_max, inet_req, disk_req)
+        idle_machine_ids = {o.get("machine_id") for o in od_all if o.get("machine_id") is not None}
+        od_raw = [
+            o for o in od_all
+            if float(o.get("dph_total") or 99.0) <= max_od_total
+            and o.get("id") not in taken
+            and o.get("machine_id") not in bad
+        ]
 
         od_deals = []
         for o in od_raw:
@@ -456,7 +465,8 @@ def _env_dict(cfg: dict) -> dict[str, str]:
         "IDLE_MINUTES": str(cfg["IDLE_MINUTES"]),
     }
     for k in [*sorted(x for x in cfg if re.fullmatch(r"HF_TOKENS?(_?\d+)?", x)),
-              "EXTRA_NODES", "CIVITAI_TOKEN", "EXTRA_MODELS", "H3_PRESET", "WORKERS_PER_GPU", "H3_START", "SKIP_MODELS"]:
+              "EXTRA_NODES", "CIVITAI_TOKEN", "EXTRA_MODELS", "H3_PRESET", "WORKERS_PER_GPU", "H3_START", "SKIP_MODELS",
+              "DEEPSEEK_API_KEY", "OPENROUTER_API_KEY"]:
         if cfg.get(k):
             env[k] = str(cfg[k])
     for k, v in cfg.items():
@@ -466,17 +476,28 @@ def _env_dict(cfg: dict) -> dict[str, str]:
 
 
 def create(cfg: dict, offer_id: int, *, bid_price: float | None = None):
+    tmpl_hash = (cfg.get("VAST_TEMPLATE_HASH") or "").strip()
     env_map = _env_dict(cfg)
     if _use_rest(cfg):
-        payload: dict = {
-            "client_id": "me",
-            "image": cfg["DOCKER_IMAGE"],
-            "disk": int(float(cfg["DISK_GB"])),
-            "runtype": "ssh_direct",
-            "onstart": "bash /opt/h3/start.sh",
-            "label": LABEL,
-            "env": env_map,
-        }
+        if tmpl_hash:
+            payload: dict = {
+                "client_id": "me",
+                "template_hash_id": tmpl_hash,
+                "disk": int(float(cfg["DISK_GB"])),
+                "label": LABEL,
+            }
+            if cfg.get("H3_PRESET"):
+                payload["env"] = {"H3_PRESET": str(cfg["H3_PRESET"])}
+        else:
+            payload = {
+                "client_id": "me",
+                "image": cfg["DOCKER_IMAGE"],
+                "disk": int(float(cfg["DISK_GB"])),
+                "runtype": "ssh_direct",
+                "onstart": "bash /opt/h3/start.sh",
+                "label": LABEL,
+                "env": env_map,
+            }
         if bid_price is not None:
             payload["price"] = round(float(bid_price), 4)
         r = vast_rest(cfg, "PUT", f"/asks/{offer_id}/", payload)
@@ -487,9 +508,13 @@ def create(cfg: dict, offer_id: int, *, bid_price: float | None = None):
                 env_cli.append(k)
             else:
                 env_cli.append(f"-e {k}={v}")
-        args = ["create", "instance", str(offer_id), "--image", cfg["DOCKER_IMAGE"],
-                "--disk", str(cfg["DISK_GB"]), "--env", " ".join(env_cli),
-                "--onstart-cmd", "bash /opt/h3/start.sh", "--ssh", "--direct", "--label", LABEL]
+        if tmpl_hash:
+            args = ["create", "instance", str(offer_id), "--template_hash", tmpl_hash,
+                    "--disk", str(cfg["DISK_GB"]), "--label", LABEL]
+        else:
+            args = ["create", "instance", str(offer_id), "--image", cfg["DOCKER_IMAGE"],
+                    "--disk", str(cfg["DISK_GB"]), "--env", " ".join(env_cli),
+                    "--onstart-cmd", "bash /opt/h3/start.sh", "--ssh", "--direct", "--label", LABEL]
         if bid_price is not None:
             args += ["--bid", f"{float(bid_price):.4f}"]
         r = vast_cli(*args)
@@ -522,15 +547,19 @@ def wait_ready(cfg, iid, tag, *, bid_price: float | None = None, max_bid_total: 
             if outbid_since is None:
                 outbid_since = time.time()
             # Try bumping bid within user's hard max_bid cap; otherwise abort fast so zero storage fees accumulate!
-            if cur_bid is not None and max_bid_total is not None and bumps < 3 and (cur_bid + bump_step) <= max_bid_total + 1e-6:
-                cur_bid = round(cur_bid + bump_step, 4)
+            floor = float(inst.get("min_bid") or 0.0)
+            nxt = round(max(cur_bid or 0.0, floor) + bump_step, 4) if cur_bid is not None else None
+            if nxt is not None and max_bid_total is not None and nxt > max_bid_total + 1e-6 and floor > 0 and (floor + 0.005) <= max_bid_total:
+                nxt = round(max_bid_total, 4)
+            if cur_bid is not None and max_bid_total is not None and bumps < 4 and nxt is not None and nxt <= max_bid_total + 1e-6 and nxt > cur_bid + 1e-6:
+                cur_bid = nxt
                 bumps += 1
                 log(tag, f"outbid detected during boot — bumping bid #{bumps} -> ${cur_bid:.3f}/hr (cap ${max_bid_total:.3f})")
                 change_bid(cfg, iid, cur_bid)
                 outbid_since = time.time()
                 time.sleep(8)
                 continue
-            if time.time() - outbid_since >= OUTBID_GRACE_S or cur_bid is None or (max_bid_total is not None and cur_bid + bump_step > max_bid_total):
+            if time.time() - outbid_since >= OUTBID_GRACE_S or cur_bid is None or (max_bid_total is not None and (nxt is None or nxt > max_bid_total + 1e-6)):
                 return None, f"outbid above --max-bid (${(max_bid_total or 0)/num_gpus:.3f}/GPU) — switching to next idle host", time.time() - t0, 0.0
         else:
             outbid_since = None
@@ -566,10 +595,14 @@ def wait_ready(cfg, iid, tag, *, bid_price: float | None = None, max_bid_total: 
             if inst2 is None:
                 return None, "instance gone (self-destroyed: likely failed the speed check)", pull_s, time.time() - t1
             if is_outbid(inst2):
-                if cur_bid is not None and max_bid_total is not None and bumps < 3 and (cur_bid + bump_step) <= max_bid_total + 1e-6:
-                    cur_bid = round(cur_bid + bump_step, 4)
+                floor2 = float(inst2.get("min_bid") or 0.0)
+                nxt2 = round(max(cur_bid or 0.0, floor2) + bump_step, 4) if cur_bid is not None else None
+                if nxt2 is not None and max_bid_total is not None and nxt2 > max_bid_total + 1e-6 and floor2 > 0 and (floor2 + 0.005) <= max_bid_total:
+                    nxt2 = round(max_bid_total, 4)
+                if cur_bid is not None and max_bid_total is not None and bumps < 4 and nxt2 is not None and nxt2 <= max_bid_total + 1e-6 and nxt2 > cur_bid + 1e-6:
+                    cur_bid = nxt2
                     bumps += 1
-                    log(tag, f"outbid during model download — bumping bid #{bumps} -> ${cur_bid:.3f}/hr")
+                    log(tag, f"outbid during model download — bumping bid #{bumps} -> ${cur_bid:.3f}/hr (cap ${max_bid_total:.3f})")
                     change_bid(cfg, iid, cur_bid)
                     time.sleep(8)
                     continue
@@ -696,10 +729,13 @@ def mirror_loop(cfg, targets):
                     continue
                 if is_outbid(inst):
                     ng = max(1, int(inst.get("num_gpus") or 1))
-                    cur = float(inst.get("dph_base") or inst.get("dph_total") or 0.0)
+                    floor = float(inst.get("min_bid") or 0.0)
+                    cur = max(float(inst.get("dph_base") or 0.0), float(inst.get("dph_total") or 0.0))
                     cap = max_bid_per_gpu * ng
-                    nxt = round(cur + bump_per_gpu * ng, 4)
-                    if nxt <= cap + 1e-6:
+                    nxt = round(max(cur, floor) + bump_per_gpu * ng, 4)
+                    if nxt > cap + 1e-6 and floor > 0 and (floor + 0.005) <= cap:
+                        nxt = round(cap, 4)
+                    if nxt <= cap + 1e-6 and nxt > cur + 1e-6:
                         log(f"#{iid}", f"OUTBID while running! Auto-bumping bid -> ${nxt:.3f}/hr (cap ${cap:.3f})")
                         change_bid(cfg, iid, nxt)
                     else:
@@ -857,9 +893,11 @@ def cmd_ab(cfg, extra_args: list[str]):
 
 
 def cmd_status(cfg):
-    inst = my_instances(cfg)
+    all_inst = my_instances(cfg, all_instances=True)
+    inst = [i for i in all_inst if (i.get("label") or "") == LABEL]
+    other = [i for i in all_inst if (i.get("label") or "") != LABEL]
     if not inst:
-        print("No H3 instances running (nothing is billing)."); return
+        print("No h3-kit instances running.")
     for i in inst:
         url = endpoint(i); extra = ""
         if is_outbid(i):
@@ -873,6 +911,12 @@ def cmd_status(cfg):
             except Exception:
                 extra = "(not reachable yet)"
         print(f"#{i['id']}  {i.get('actual_status')}  ${i.get('dph_total', 0):.3f}/hr  {url or ''}  {extra}")
+    if other:
+        print(f"\nNOTE: Found {len(other)} other Vast instance(s) outside h3-kit (check storage billing):")
+        for i in other:
+            st = f"{i.get('actual_status')}/{i.get('cur_state')}"
+            gpu = f"{i.get('num_gpus')}x{i.get('gpu_name')}"
+            print(f"  #{i['id']}  {st}  {gpu}  ${float(i.get('dph_total') or 0):.3f}/hr  {endpoint(i) or '(stopped)'}")
 
 
 def cmd_down(cfg):
