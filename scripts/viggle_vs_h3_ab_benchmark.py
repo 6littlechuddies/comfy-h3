@@ -397,32 +397,36 @@ def build_stage1_frame0_swap_graph(
     clip = add("CLIPLoader", {"clip_name": "qwen3VL4BAbliteratedComfyui_v10_full_fp8.safetensors", "type": "krea2", "device": "default"}, "Abliterated Krea 2 TE")
     vae = add("VAELoader", {"vae_name": "qwen_image_vae.safetensors"})
     im_base = add("LoadImage", {"image": frame0_inp}, "Source Frame 0")
+    sc_a = add("ImageScaleToTotalPixels", {"image": [im_base, 0], "upscale_method": "lanczos", "megapixels": 0.95, "resolution_steps": 16})
+    lat_a = add("VAEEncode", {"pixels": [sc_a, 0], "vae": [vae, 0]})
     im_char = add("LoadImage", {"image": char_ref_inp}, "Target Character Ref")
+    sc_b = add("ImageScaleToTotalPixels", {"image": [im_char, 0], "upscale_method": "lanczos", "megapixels": 0.75, "resolution_steps": 16})
+    lat_b = add("VAEEncode", {"pixels": [sc_b, 0], "vae": [vae, 0]})
+    patched = add(
+        "Krea2EditModelPatch",
+        {
+            "model": m,
+            "source_latent": [lat_a, 0],
+            "ref_boost": 1.6,
+            "ref_boost_a": 1.0,
+            "fit_mode": "fit",
+            "vae": [vae, 0],
+            "source_image": [sc_a, 0],
+            "target_latent": [lat_a, 0],
+            "source_latent_b": [lat_b, 0],
+            "source_image_b": [sc_b, 0],
+            "ref_position": "beside (right of target)",
+            "ref_position_a": "aligned (trained)",
+        },
+        "Krea 2 Dual-Image Frame-0 Swap",
+    )
     prompt = (
         f"In Image A, replace the woman with the exact adult woman from Image B ({char_desc}), preserving her exact face, eyes, hair, skin tone, and body proportions from Image B "
         "while matching the exact pose, body angle, camera framing, lighting, shadows, and room background of Image A. Raw candid natural skin photography."
     )
-    cond = add(
-        "Krea2IdentityEdit",
-        {
-            "model": m,
-            "clip": [clip, 0],
-            "vae": [vae, 0],
-            "image_a": [im_base, 0],
-            "image_b": [im_char, 0],
-            "prompt": prompt,
-            "resolution": 1024,
-            "ref_boost": 1.5,
-            "ref_position_a": "aligned (trained)",
-            "ref_position": "beside (right of target)",
-        },
-        "Krea 2 Dual-Image Frame-0 Swap",
-    )
-    noise = add("RandomNoise", {"noise_seed": int(seed)})
-    guider = add("BasicGuider", {"model": [cond, 0], "conditioning": [cond, 1]})
-    samp = add("KSamplerSelect", {"sampler_name": "euler"})
-    sig = add("BasicScheduler", {"model": [cond, 0], "scheduler": "simple", "steps": 8, "denoise": 1.0})
-    out = add("SamplerCustomAdvanced", {"noise": [noise, 0], "guider": [guider, 0], "sampler": [samp, 0], "sigmas": [sig, 0], "latent_image": [cond, 2]})
+    pos = add("Krea2EditGroundedEncode", {"clip": [clip, 0], "prompt": prompt, "grounding_px": 768, "system_prompt": "", "image": [sc_a, 0], "image_b": [sc_b, 0]})
+    neg = add("Krea2EditGroundedEncode", {"clip": [clip, 0], "prompt": "", "grounding_px": 768, "system_prompt": "", "image": [sc_a, 0], "image_b": [sc_b, 0]})
+    out = add("KSampler", {"model": [patched, 0], "seed": int(seed), "steps": 8, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "positive": [pos, 0], "negative": [neg, 0], "latent_image": [lat_a, 0], "denoise": 1.0})
     dec = add("VAEDecode", {"samples": [out, 0], "vae": [vae, 0]})
     add("SaveImage", {"images": [dec, 0], "filename_prefix": prefix}, "result")
     return g
@@ -441,11 +445,13 @@ def build_viggle_remake_graph(
     keyframe_until: float = 0.9,
     pins: str = "0",
     flashvsr_2x: bool = False,
+    downsample_720p: bool = False,
+    realism_strength: float = 0.0,
     has_audio: bool = True,
     kitchen: bool = True,
     extra_loras: list[tuple[str, float]] | None = None,
 ) -> dict[str, Any]:
-    """Build exact ComfyUI API graph for Viggle Remake 20B Swap (6-step) + optional FlashVSR+ Turbo 2x."""
+    """Build exact ComfyUI API graph for Viggle Remake 20B Swap (6-step) + optional FlashVSR+ Turbo 2x + 720p supersample + light r34l1sm."""
     g: dict[str, Any] = {}
     nid = [0]
 
@@ -460,6 +466,12 @@ def build_viggle_remake_graph(
     if kitchen:
         fa = add("ModelAttentionBackend", {"model": model, "attention": "comfy kitchen attention"}, "Fast Attention")
         model = [fa, 0]
+    rs = max(0.0, min(0.85, float(realism_strength or 0.0)))
+    if rs > 0.0:
+        lid_r = add("LoraLoaderModelOnly", {"model": model, "lora_name": "minimax/h3-realism-people-t2v-i2v-r2v.safetensors", "strength_model": round(rs, 3)}, f"H3 Realism r34l1sm ({rs:.2f})")
+        model = [lid_r, 0]
+        if not str(prompt or "").lower().lstrip().startswith("r34l1sm"):
+            prompt = f"r34l1sm, {prompt}"
     for lr_name, lr_str in (extra_loras or []):
         lid = add("LoraLoaderModelOnly", {"model": model, "lora_name": lr_name, "strength_model": round(float(lr_str), 3)})
         model = [lid, 0]
@@ -578,6 +590,16 @@ def build_viggle_remake_graph(
             },
             "FlashVSR+ Wavelet Decode",
         )
+        if downsample_720p:
+            if fh >= fw:
+                sw, sh = 720, max(128, int(round((720.0 * fh / max(1.0, float(fw))) / 16.0)) * 16)
+            else:
+                sh, sw = 720, max(128, int(round((720.0 * fw / max(1.0, float(fh))) / 16.0)) * 16)
+            frames_node = add(
+                "ImageScale",
+                {"image": [frames_node, 0], "upscale_method": "lanczos", "width": sw, "height": sh, "crop": "disabled"},
+                f"Supersample 2K -> {sw}x{sh}",
+            )
 
     audio_link: list[Any] = [vid, 2] if has_audio else [add("VAEDecodeAudio", {"samples": [out, 0], "vae": [avae, 0]}), 0]
     cv = add("CreateVideo", {"images": [frames_node, 0], "fps": 24, "audio": audio_link})

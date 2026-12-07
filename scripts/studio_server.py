@@ -5667,10 +5667,10 @@ STAGES = {"look": "Look block writer", "krea": "Krea 2 frame builder", "context"
           "describe": "Character description (Krea 2)", "tags": "Plain words → anime tags", "chat": "Studio assistant",
           "plan": "Plan a video writer (Animate + Plan a video)", "site": "Site profile writer (Your site)",
           "changes": "Picture changes (Create with pictures)", "remix": "Remix merger (Create)", "read": "Picture → prompt (Create)", "match": "Face match check (training set)", "likeness": "Carry a likeness into a prompt (Edit)",
-          "editplan": "Edit chat: your words → a precise edit instruction", "sort": "Sort pictures into site sets (Your site)", "setplan": "Plan photo sets for a character (Batch)", "name": "Name characters from their look (Your site)", "deep": "Deep profile: life, reactions, sample texts, critic (Your site)", "cosplay": "Cosplay: character → adult check, costume, Krea 2 prompt (Batch)", "taste": "Learn what you keep: liked vs deleted prompts → notes", "alias": "Site name: a near-twin of a character's name (Your site)", "live": "Live pack: her stream tips / call actions and idle loops, in her manner (Your site, Batch)", "lines": "Chat lines: examples, voice examples and her hot lines bank (Your site, Chat v4.1)", "chatsim": "Chat test: how she chats in the test (stand-in for the site's system-prompt-v4.1.md — drop that file in here)", "chatjudge": "Chat test: the reviewer that scores her test chat and says what to fix"}
+          "editplan": "Edit chat: your words → a precise edit instruction", "sort": "Sort pictures into site sets (Your site)", "setplan": "Plan photo sets for a character (Batch)", "name": "Name characters from their look (Your site)", "deep": "Deep profile: life, reactions, sample texts, critic (Your site)", "cosplay": "Cosplay: character → adult check, costume, Krea 2 prompt (Batch)", "taste": "Learn what you keep: liked vs deleted prompts → notes", "alias": "Site name: a near-twin of a character's name (Your site)", "live": "Live pack: her stream tips / call actions and idle loops, in her manner (Your site, Batch)", "lines": "Chat lines: examples, voice examples and her hot lines bank (Your site, Chat v4.1)", "chatsim": "Chat test: how she chats in the test (stand-in for the site's system-prompt-v4.1.md — drop that file in here)", "chatjudge": "Chat test: the reviewer that scores her test chat and says what to fix", "wave_enhance": "Action Wave Vision Prompt Enhancer (H3 I2V)", "viggle_enhance": "Viggle Remake Vision Prompt Enhancer (Swap)"}
 BUILTIN_FILE = {"krea": "studio_krea.txt", "context": "studio_context.txt", "compiler": "studio_compiler.txt", "look": "studio_look.txt", "tweak": "studio_tweak.txt",
                 "describe": "studio_describe.txt", "tags": "studio_tags.txt", "chat": "studio_chat.txt", "plan": "studio_plan.txt", "site": "studio_site.txt",
-                "changes": "studio_changes.txt", "remix": "studio_remix.txt", "read": "studio_read.txt", "match": "studio_match.txt", "likeness": "studio_likeness.txt", "editplan": "studio_editplan.txt", "sort": "studio_sort.txt", "setplan": "studio_setplan.txt", "blueprints": "studio_blueprints.txt", "name": "studio_name.txt", "deep": "studio_deep.txt", "cosplay": "studio_cosplay.txt", "taste": "studio_taste.txt", "alias": "studio_alias.txt", "live": "studio_live.txt", "lines": "studio_lines.txt", "chatsim": "studio_chatsim.txt", "chatjudge": "studio_chatjudge.txt"}
+                "changes": "studio_changes.txt", "remix": "studio_remix.txt", "read": "studio_read.txt", "match": "studio_match.txt", "likeness": "studio_likeness.txt", "editplan": "studio_editplan.txt", "sort": "studio_sort.txt", "setplan": "studio_setplan.txt", "blueprints": "studio_blueprints.txt", "name": "studio_name.txt", "deep": "studio_deep.txt", "cosplay": "studio_cosplay.txt", "taste": "studio_taste.txt", "alias": "studio_alias.txt", "live": "studio_live.txt", "lines": "studio_lines.txt", "chatsim": "studio_chatsim.txt", "chatjudge": "studio_chatjudge.txt", "wave_enhance": "studio_wave_enhance.txt", "viggle_enhance": "studio_viggle_enhance.txt"}
 TEMPLATES = {
     "context": "{seconds} second {mode}. {description}\nCharacters: {characters}",
     "compiler": "We are doing {MODE}. {seconds} seconds, {aspect}.\nReferences: {references}\n\n{blueprint}",
@@ -5700,6 +5700,8 @@ TEMPLATES = {
     "live": "WHO SHE IS:\n{character}\n\nFRAMING: {framing}\nHOW MANY ACTIONS: {count}\nALLOWED RATINGS: {ratings}\nKEEP THESE KEYS (already made — plan them again with the same key):\n{keep}\n\nEXAMPLES (what other creators offer):\n{examples}",
     "setplan": "CHARACTER: {character}\nPROFILE: {profile}\nSETS: {sets}\nPICTURES PER SET: {per}\nMIX: {mix}\nBACKDROP: {backdrop}\nPOSE IDEAS: {poses}\nALREADY MADE: {existing}",
     "blueprints": "SOURCE PROMPTS:\n{prompts}",
+    "wave_enhance": "WAVE: {wave}\nSHOT: {shot}\nRATING: {rating}\nDURATION_SECONDS: {duration}\nVOICE_MODE: {voice_mode}\nMULTI_ANGLE_CUT: {multi_angle_cut}\nSALIVA_BOOST: {saliva_boost}\nPARTNER_LOCK: {partner_lock}\nACTION_INTENT_DRAFT:\n{draft}",
+    "viggle_enhance": "DURATION_SECONDS: {duration}\nRATING: {rating}\nTARGET_CHARACTER_HINTS: {char_desc}\nACTION_CONTEXT: {action_context}\nBASE_TEMPLATE:\n{draft}",
 }
 PARAMS = {"temperature": 0.6, "top_p": 0.9, "top_k": 40, "repeat_penalty": 1.05, "max_tokens": 8192}
 # your own files: the model's own default thinking (as in LM Studio), and no picture unless you switch it on
@@ -5726,7 +5728,7 @@ def _save_packs(d: dict):
 
 def _builtin(stage: str) -> dict:
     return {"id": f"builtin-{stage}", "name": "Built-in", "file": BUILTIN_FILE[stage], "stage": stage, "format": "builtin", "builtin": True,
-            "params": dict(PARAMS, **({"temperature": 0.3} if stage in ("compiler", "look", "tweak", "tags") else {}), **({"max_tokens": 600} if stage in ("tweak", "tags") else {}), **({"max_tokens": 1200} if stage == "describe" else {}), **({"max_tokens": 1500} if stage == "chat" else {}), **({"temperature": 0.7, "top_p": 0.8, "top_k": 20, "max_tokens": 4500} if stage == "plan" else {}), **({"temperature": 0.9, "max_tokens": 4200} if stage == "site" else {}), **({"temperature": 0.2, "max_tokens": 300} if stage == "changes" else {}), **({"temperature": 0.3, "max_tokens": 900} if stage == "remix" else {}), **({"temperature": 0.3, "max_tokens": 1400} if stage in ("read", "likeness") else {}), **({"temperature": 0.3, "max_tokens": 700} if stage == "editplan" else {}), **({"temperature": 0.1, "max_tokens": 120} if stage == "match" else {}), **({"temperature": 0.2, "max_tokens": 6000} if stage == "sort" else {}), **({"temperature": 0.8, "max_tokens": 5000} if stage == "setplan" else {}), **({"temperature": 0.9, "max_tokens": 3000} if stage == "name" else {}), **({"temperature": 0.85, "max_tokens": 5000} if stage == "deep" else {}), **({"temperature": 0.9, "max_tokens": 600} if stage == "alias" else {}), **({"temperature": 0.85, "max_tokens": 6000} if stage == "live" else {}), **({"temperature": 0.9, "max_tokens": 5000} if stage == "lines" else {}), **({"temperature": 0.3, "max_tokens": 2500} if stage == "chatjudge" else {})), "template": TEMPLATES[stage],
+            "params": dict(PARAMS, **({"temperature": 0.3} if stage in ("compiler", "look", "tweak", "tags") else {}), **({"max_tokens": 600} if stage in ("tweak", "tags") else {}), **({"max_tokens": 1200} if stage == "describe" else {}), **({"max_tokens": 1500} if stage == "chat" else {}), **({"temperature": 0.7, "top_p": 0.8, "top_k": 20, "max_tokens": 4500} if stage == "plan" else {}), **({"temperature": 0.9, "max_tokens": 4200} if stage == "site" else {}), **({"temperature": 0.2, "max_tokens": 300} if stage == "changes" else {}), **({"temperature": 0.3, "max_tokens": 900} if stage == "remix" else {}), **({"temperature": 0.3, "max_tokens": 1400} if stage in ("read", "likeness") else {}), **({"temperature": 0.3, "max_tokens": 700} if stage == "editplan" else {}), **({"temperature": 0.1, "max_tokens": 120} if stage == "match" else {}), **({"temperature": 0.2, "max_tokens": 6000} if stage == "sort" else {}), **({"temperature": 0.8, "max_tokens": 5000} if stage == "setplan" else {}), **({"temperature": 0.9, "max_tokens": 3000} if stage == "name" else {}), **({"temperature": 0.85, "max_tokens": 5000} if stage == "deep" else {}), **({"temperature": 0.9, "max_tokens": 600} if stage == "alias" else {}), **({"temperature": 0.85, "max_tokens": 6000} if stage == "live" else {}), **({"temperature": 0.9, "max_tokens": 5000} if stage == "lines" else {}), **({"temperature": 0.3, "max_tokens": 2500} if stage == "chatjudge" else {}), **({"temperature": 0.35, "max_tokens": 1800} if stage in ("wave_enhance", "viggle_enhance") else {})), "template": TEMPLATES[stage],
             # the cosplay planner thinks first (who she is, her world, her build) — DeepSeek's reasoning, kept short
             "prompt_file": f"studio_builtin_{stage}.txt", "thinking": "on" if stage in ("cosplay", "live") else "off", "see_image": stage not in ("krea", "tweak", "tags", "chat", "changes", "remix", "sort", "setplan", "name", "deep", "taste", "alias", "lines", "chatsim", "chatjudge")}
 
@@ -14360,6 +14362,293 @@ def _h3_wave_resolve_prompt(
     return out
 
 
+def _h3_supersample_720p_dims(fw: int, fh: int) -> tuple[int, int]:
+    """Compute aspect-preserving 720p Lanczos downsample dims (multiples of 16) to remove raw FlashVSR+ 2x fuzz."""
+    if fh >= fw:
+        sw = 720
+        sh = max(128, int(round((720.0 * fh / max(1.0, float(fw))) / 16.0)) * 16)
+        return sw, sh
+    sh = 720
+    sw = max(128, int(round((720.0 * fw / max(1.0, float(fh))) / 16.0)) * 16)
+    return sw, sh
+
+
+def _h3_load_pack_system(stage: str) -> tuple[str, str]:
+    """Return (system_prompt_text, prompt_filename_in_LLM_PROMPTS) for an editable Studio pack stage."""
+    d = _load_packs()
+    act_id = (d.get("active") or {}).get(stage)
+    pack = next((p for p in (d.get("packs") or []) if p.get("id") == act_id and p.get("stage") == stage), None)
+    if not pack:
+        pack = _builtin(stage)
+    text = _pack_text(pack)
+    fname = pack.get("prompt_file") or f"studio_builtin_{stage}.txt"
+    try:
+        os.makedirs(LLM_PROMPTS, exist_ok=True)
+        dest = os.path.join(LLM_PROMPTS, fname)
+        if text and (not os.path.isfile(dest) or open(dest, encoding="utf-8", errors="ignore").read() != text):
+            with open(dest, "w", encoding="utf-8") as fh:
+                fh.write(text)
+    except OSError:
+        pass
+    return text, fname
+
+
+def _h3_sanitize_enhanced_prompt(text: str, *, mode: str, want_realism_prefix: bool = False) -> str | None:
+    """Validate and hygiene-scrub Vision LLM output for MiniMax H3 Action Waves or Viggle Remake."""
+    if not text:
+        return None
+    s = re.sub(r"<think>[\s\S]*?</think>", "", str(text), flags=re.I).strip()
+    s = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", s)
+    s = re.sub(r"\s*```$", "", s).strip()
+    if len(s) < 90:
+        return None
+    # Strip any trailing/stray negative music wording and enforce clean footer
+    s = re.sub(r"\*{0,2}non_diegetic_music\*{0,2}\s*:[\s\S]*$", "", s, flags=re.I).strip()
+    s = re.sub(r"(?i)\bNo\s+music\s+or\s+non-diegetic\s+sound\.?", "", s)
+    s = re.sub(r"(?i),?\s*no\s+music(?:,\s*no\s+BGM)?\.?", "", s)
+    s = re.sub(r"[ \t]{2,}", " ", s).strip()
+    if mode == "wave":
+        if "integrated_multimodal_description" not in s.lower():
+            return None
+        hdr = "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced."
+        if "for the target video" not in s.lower()[:160]:
+            s = f"{hdr}\n\n{s}"
+        if want_realism_prefix and not s.lower().lstrip().startswith("r34l1sm"):
+            s = f"r34l1sm, {s}"
+        return s.rstrip() + "\n\nnon_diegetic_music: N/A"
+    if mode == "viggle":
+        low = s.lower()
+        if "subject_definitions" not in low or "detailed_description" not in low:
+            return None
+        if want_realism_prefix and not low.lstrip().startswith("r34l1sm"):
+            s = f"r34l1sm, {s}"
+        return s.rstrip() + "\n\nnon_diegetic_music: N/A"
+    return s
+
+
+def _h3_build_local_vlm_graph(
+    image_inps: list[str],
+    system_prompt_file: str,
+    user_prompt: str,
+    llm_model: str,
+    llm_mmproj: str,
+    seed: int,
+    max_tokens: int = 1800,
+) -> dict:
+    """Build exact ComfyUI LLMTextProcessor + LoadImage/BatchImagesNode + PreviewAny graph for local GPU VLM fallback."""
+    g: dict = {}
+    nid = [0]
+
+    def add(cls: str, inputs: dict, title: str | None = None) -> str:
+        nid[0] += 1
+        k = str(nid[0])
+        g[k] = {"class_type": cls, "inputs": inputs, **({"_meta": {"title": title}} if title else {})}
+        return k
+
+    img_link = None
+    valid_inps = [x for x in (image_inps or []) if x]
+    if len(valid_inps) == 1:
+        li = add("LoadImage", {"image": valid_inps[0]}, "Vision Ref 1")
+        img_link = [li, 0]
+    elif len(valid_inps) > 1:
+        loads = [add("LoadImage", {"image": x}, f"Vision Ref {i + 1}") for i, x in enumerate(valid_inps[:5])]
+        bi = add("BatchImagesNode", {f"images.image{i}": [lid, 0] for i, lid in enumerate(loads)}, "Vision Ref Batch")
+        img_link = [bi, 0]
+
+    w_in: dict = {
+        "model": llm_model,
+        "mmproj": llm_mmproj if img_link else "none",
+        "system_prompt": system_prompt_file or "none",
+        "prompt": user_prompt,
+        "max_tokens": int(max_tokens),
+        "temperature": 0.35,
+        "top_p": 0.85,
+        "top_k": 30,
+        "repeat_penalty": 1.05,
+        "ctx_size": 16384,
+        "memory_mode": "auto",
+        "n_gpu_layers": 99,
+        "n_cpu_moe_layers": 1,
+        "seed": int(seed) % (2**31 - 1),
+        "timeout_seconds": 240,
+        "reasoning": "off",
+    }
+    if img_link:
+        w_in["image"] = img_link
+    w = add("LLMTextProcessor", w_in, "Vision Prompt Enhancer")
+    add("PreviewAny", {"source": [w, 0]}, "enhanced_prompt")
+    return g
+
+
+async def _h3_vision_enhance_raw(
+    session,
+    stage: str,
+    user_prompt: str,
+    image_paths: list[str],
+    env: dict,
+    run: dict | None,
+    ws,
+    seed: int,
+) -> tuple[str | None, str]:
+    """Run Studio's Vision Prompt Enhancer: DeepSeek Vision -> OpenRouter Vision -> Local GPU LLMTextProcessor."""
+    sys_text, sys_file = _h3_load_pack_system(stage)
+    valid_paths = [p for p in (image_paths or []) if p and os.path.isfile(p)][:5]
+
+    # 1. DeepSeek Vision (fast ~2s, zero GPU VRAM eviction!)
+    if _api_key("DEEPSEEK_API_KEY"):
+        try:
+            pics = [await asyncio.to_thread(_img_url, p, 1024) for p in valid_paths]
+            content = [{"type": "text", "text": user_prompt}] + [{"type": "image_url", "image_url": {"url": u}} for u in pics] if pics else user_prompt
+            msgs = ([{"role": "system", "content": sys_text}] if sys_text else []) + [{"role": "user", "content": content}]
+            ans, _ = await _deepseek(msgs, max_tokens=1800, temperature=0.35, top_p=0.85, thinking=False, tag=f"enhance:{stage}")
+            if ans and ans.strip():
+                return ans.strip(), f"deepseek ({DEEPSEEK_MODEL})"
+        except Exception as e:  # noqa: BLE001
+            if run:
+                _wave_log(run, f"[enhance:{stage}] DeepSeek skipped ({str(e)[:120]}), checking fallback...")
+
+    # 2. OpenRouter Vision (zero GPU VRAM eviction!)
+    if _api_key("OPENROUTER_API_KEY"):
+        try:
+            or_model = os.environ.get("OPENROUTER_VISION_MODEL", "qwen/qwen2.5-vl-72b-instruct")
+            pics = [await asyncio.to_thread(_img_url, p, 1024) for p in valid_paths]
+            content = [{"type": "text", "text": user_prompt}] + [{"type": "image_url", "image_url": {"url": u}} for u in pics] if pics else user_prompt
+            msgs = ([{"role": "system", "content": sys_text}] if sys_text else []) + [{"role": "user", "content": content}]
+            ans = await _openrouter(msgs, or_model, max_tokens=1800, temperature=0.35)
+            if ans and ans.strip():
+                return ans.strip(), f"openrouter ({or_model})"
+        except Exception as e:  # noqa: BLE001
+            if run:
+                _wave_log(run, f"[enhance:{stage}] OpenRouter skipped ({str(e)[:120]}), checking local VLM...")
+
+    # 3. Local GPU VLM via ComfyUI LLMTextProcessor (llama-cli CUDA)
+    llm_model = env.get("llm_model")
+    llm_mmproj = env.get("llm_mmproj")
+    if session is not None and env.get("has_llm_processor") and llm_model and llm_mmproj:
+        staged_tmp: list[str] = []
+        try:
+            inps: list[str] = []
+            for idx, p in enumerate(valid_paths):
+                abs_in = os.path.abspath(INPUT)
+                abs_p = os.path.abspath(p)
+                if abs_p.startswith(abs_in + os.sep):
+                    inps.append(os.path.relpath(abs_p, abs_in).replace("\\", "/"))
+                else:
+                    tmp_name = f"_enh_{uuid.uuid4().hex[:8]}_{idx}.jpg"
+                    dst = os.path.join(INPUT, tmp_name)
+                    shutil.copy2(p, dst)
+                    staged_tmp.append(dst)
+                    inps.append(tmp_name)
+            g = _h3_build_local_vlm_graph(inps, sys_file, user_prompt, llm_model, llm_mmproj, seed)
+            dummy_run = run if run is not None else {"cancelled": False, "_pids": set()}
+            outs = await _wave_queue_and_wait(session, g, dummy_run, timeout=300, ws=ws)
+            for node_out in (outs or {}).values():
+                if not isinstance(node_out, dict):
+                    continue
+                for k in ("text", "string", "ui", "result"):
+                    v = node_out.get(k)
+                    if isinstance(v, list) and v and isinstance(v[0], str) and v[0].strip():
+                        return v[0].strip(), f"local VLM ({os.path.basename(llm_model)})"
+                    if isinstance(v, str) and v.strip():
+                        return v.strip(), f"local VLM ({os.path.basename(llm_model)})"
+        except Exception as e:  # noqa: BLE001
+            if run:
+                _wave_log(run, f"[enhance:{stage}] Local VLM skipped ({str(e)[:120]}), using scrubbed template")
+        finally:
+            for tp in staged_tmp:
+                try:
+                    os.remove(tp)
+                except OSError:
+                    pass
+    return None, "template"
+
+
+async def _h3_enhance_wave_prompt(
+    session,
+    anchor_path: str,
+    base_prompt: str,
+    shot: dict,
+    wave: dict | None,
+    dna: dict | None,
+    opts: dict,
+    env: dict,
+    run: dict | None,
+    ws,
+    seed: int,
+) -> tuple[str, str]:
+    """Scene-ground an Action Wave prompt to <Picture 1>'s exact pose, framing, outfit/nude state, and setting."""
+    dur = float(opts.get("max_duration_sec") or shot.get("durationSec") or 6.0)
+    is_explicit = str((wave or shot).get("rating") or "explicit").lower() != "suggestive"
+    user_txt = TEMPLATES["wave_enhance"].format(
+        wave=f"{(wave or {}).get('badge', '')} {(wave or {}).get('name', '')}".strip(),
+        shot=str(shot.get("title") or shot.get("ftag") or "Action shot"),
+        rating="explicit_nsfw_adults_21plus" if is_explicit else "suggestive_clothed_hover",
+        duration=f"{dur:.1f}",
+        voice_mode=str(opts.get("voice_mode") or "nonverbal"),
+        multi_angle_cut="yes" if opts.get("multi_angle_cut") else "no",
+        saliva_boost="yes" if (opts.get("saliva_foley_boost") is not False and is_explicit) else "no",
+        partner_lock=str(opts.get("partner_skin") or "auto"),
+        draft=base_prompt[:2400],
+    )
+    raw, prov = await _h3_vision_enhance_raw(session, "wave_enhance", user_txt, [anchor_path], env, run, ws, seed)
+    clean = _h3_sanitize_enhanced_prompt(raw or "", mode="wave", want_realism_prefix=bool(opts.get("use_realism_lora", True)))
+    if clean:
+        return clean, prov
+    return base_prompt, "template"
+
+
+async def _h3_enhance_viggle_prompt(
+    session,
+    f0_path: str,
+    char_b_path: str | None,
+    video_path: str | None,
+    char_desc: str,
+    base_prompt: str,
+    seconds: float,
+    is_explicit: bool,
+    env: dict,
+    run: dict | None,
+    ws,
+    seed: int,
+    *,
+    action_context: str = "",
+    want_realism_prefix: bool = False,
+) -> tuple[str, str]:
+    """Wan2GP-style Vision Prompt Enhancer for Viggle Remake: inspects Frame 0, <Picture 2>, and 3 video keyframes."""
+    import tempfile
+
+    img_paths = [p for p in (f0_path, char_b_path) if p and os.path.isfile(p)]
+    with tempfile.TemporaryDirectory() as td:
+        if video_path and os.path.isfile(video_path):
+            for idx, pct in enumerate((0.05, 0.50, 0.92)):
+                ts = max(0.0, min(max(0.1, seconds - 0.1), seconds * pct))
+                fp = os.path.join(td, f"vk_{idx}.jpg")
+                try:
+                    await asyncio.to_thread(
+                        subprocess.run,
+                        ["ffmpeg", "-y", "-ss", f"{ts:.3f}", "-i", video_path, "-vframes", "1", "-q:v", "4", fp],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20,
+                    )
+                    if os.path.isfile(fp):
+                        img_paths.append(fp)
+                except Exception:  # noqa: BLE001
+                    pass
+        user_txt = TEMPLATES["viggle_enhance"].format(
+            duration=f"{seconds:.1f}",
+            rating="explicit_nsfw_adults_21plus" if is_explicit else "suggestive_clothed_hover",
+            char_desc=char_desc,
+            action_context=action_context or "Preserve exact physical performance and camera movement from <Video 1>",
+            draft=base_prompt[:2200],
+        )
+        raw, prov = await _h3_vision_enhance_raw(session, "viggle_enhance", user_txt, img_paths, env, run, ws, seed)
+    clean = _h3_sanitize_enhanced_prompt(raw or "", mode="viggle", want_realism_prefix=want_realism_prefix)
+    if clean:
+        return clean, prov
+    if want_realism_prefix and not base_prompt.lower().lstrip().startswith("r34l1sm"):
+        return f"r34l1sm, {base_prompt}", "template"
+    return base_prompt, "template"
+
+
 def _h3_wave_ref_exists(ref: dict | None) -> bool:
     if not isinstance(ref, dict) or not ref.get("filename"):
         return False
@@ -14586,6 +14875,8 @@ async def _h3_wave_comfy_info(session: aiohttp.ClientSession) -> dict:
     clips: dict[str, str] = {}
     mmaudio_models: dict[str, str] = {}
     flashvsr_models: dict[str, str] = {}
+    llm_models: dict[str, str] = {}
+    llm_mmprojs: dict[str, str] = {}
     flags = {
         "has_h3_i2v": False,
         "has_refmod": False,
@@ -14595,6 +14886,7 @@ async def _h3_wave_comfy_info(session: aiohttp.ClientSession) -> dict:
         "has_mmaudio": False,
         "has_flashvsr": False,
         "has_viggle": False,
+        "has_llm_processor": False,
     }
 
     async def _fetch_combo(node: str, field: str, dst: dict[str, str]):
@@ -14625,6 +14917,8 @@ async def _h3_wave_comfy_info(session: aiohttp.ClientSession) -> dict:
         _fetch_combo("FlashVSR_SM_Model", "lq_proj", flashvsr_models),
         _fetch_combo("FlashVSR_SM_Model", "prompt_embed", flashvsr_models),
         _fetch_combo("FlashVSR_SM_Vae", "tcd_encoder", flashvsr_models),
+        _fetch_combo("LLMTextProcessor", "model", llm_models),
+        _fetch_combo("LLMTextProcessor", "mmproj", llm_mmprojs),
         _check_node("MiniMaxH3ImageToVideo", "has_h3_i2v"),
         _check_node("MiniMaxH3RefModExtract", "has_refmod"),
         _check_node("ApplyMiniMaxH3FirstBlockCache", "has_fbc"),
@@ -14633,6 +14927,7 @@ async def _h3_wave_comfy_info(session: aiohttp.ClientSession) -> dict:
         _check_node("MMAudioSampler", "has_mmaudio"),
         _check_node("FlashVSR_SM_Decoder", "has_flashvsr"),
         _check_node("RemakeConditioning", "has_viggle"),
+        _check_node("LLMTextProcessor", "has_llm_processor"),
     )
 
     unets = base.get("unets") or {}
@@ -14661,12 +14956,22 @@ async def _h3_wave_comfy_info(session: aiohttp.ClientSession) -> dict:
         and _wave_resolve_asset(_H3_FLASHVSR_PROMPT, flashvsr_models)
         and _wave_resolve_asset(_H3_FLASHVSR_TCD, flashvsr_models)
     )
+    llm_model_list = [v for k, v in llm_models.items() if k not in ("none", "") and v.lower().endswith(".gguf")]
+    llm_mmproj_list = [v for k, v in llm_mmprojs.items() if k not in ("none", "") and "mmproj" in k]
+    llm_model = next((x for x in llm_model_list if any(t in x.lower() for t in ("qwen3", "qwen2.5", "vl", "abliterated"))), llm_model_list[0] if llm_model_list else None)
+    llm_mmproj = next((x for x in llm_mmproj_list if any(t in x.lower() for t in ("qwen3", "qwen2.5", "vl", "bf16", "f16"))), llm_mmproj_list[0] if llm_mmproj_list else None)
+    has_ds = bool(_api_key("DEEPSEEK_API_KEY"))
+    has_or = bool(_api_key("OPENROUTER_API_KEY"))
+    has_local_vlm = bool(flags["has_llm_processor"] and llm_model and llm_mmproj)
+    vw_mode = "deepseek" if has_ds else ("openrouter" if has_or else ("local" if has_local_vlm else "none"))
     return {
         **base,
         "vaes": vaes,
         "clips": clips,
         "mmaudio_models": mmaudio_models,
         "flashvsr_models": flashvsr_models,
+        "llm_model": llm_model,
+        "llm_mmproj": llm_mmproj,
         "installed_wave_loras": installed_wave_loras,
         **flags,
         "models": {
@@ -14686,6 +14991,11 @@ async def _h3_wave_comfy_info(session: aiohttp.ClientSession) -> dict:
             "flashvsr_turbo": bool(flags["has_flashvsr"] and has_fvsr_weights),
             "viggle_swap": bool(flags["has_viggle"] and _wave_resolve_asset("viggle_remake_swap_pruned_int8_convrot.safetensors", unets)),
             "qwen21": bool(_wave_resolve_asset("qwen_image_2.1_int8_convrot.safetensors", unets)),
+            "vision_writer_deepseek": has_ds,
+            "vision_writer_openrouter": has_or,
+            "vision_writer_local": has_local_vlm,
+            "vision_writer_mode": vw_mode,
+            "vision_writer_ready": bool(has_ds or has_or or has_local_vlm),
         },
     }
 
@@ -15059,6 +15369,13 @@ def _h3_wave_build_graph(
             },
             "FlashVSR+ Wavelet Decode",
         )
+        if opts.get("flashvsr_downsample_720p"):
+            sw, sh = _h3_supersample_720p_dims(fw * 2, fh * 2)
+            video_frames_id = add(
+                "ImageScale",
+                {"image": [video_frames_id, 0], "upscale_method": "lanczos", "width": sw, "height": sh, "crop": "disabled"},
+                f"Supersample 2K -> {sw}x{sh}",
+            )
 
     create_inputs: dict = {"images": [video_frames_id, 0], "fps": 24}
     if eff_audio in ("mmaudio_nsfw", "mmaudio_base"):
@@ -15259,6 +15576,14 @@ async def _h3_wave_run_task(run: dict):
                             global_suffix=str(run.get("global_suffix") or ""),
                         )
                         seed = random.randint(1, 2**31 - 1)
+                        if opts.get("vision_enhance"):
+                            anchor_abs = os.path.join(INPUT, *anchor_inp.split("/"))
+                            enh_p, enh_prov = await _h3_enhance_wave_prompt(
+                                session, anchor_abs, resolved, sh, wave, dna, opts, env, run, ws, seed
+                            )
+                            if enh_prov != "template":
+                                resolved = enh_p
+                                _wave_log(run, f"ENHANCE {disp} · {ftag} via {enh_prov}")
                         prefix = f"studio/h3_waves/{slug}/{action_key}/{disp}_{ftag}"
                         graph = _h3_wave_build_graph(
                             anchor_inp, resolved, sh, env, opts, seed, prefix, wave=wave, refmod_inps=refmod_inps
@@ -15411,6 +15736,27 @@ async def h3_waves_preview(req):
         global_prefix=str(d.get("global_prefix") or ""),
         global_suffix=str(d.get("global_suffix") or ""),
     )
+    enhanced_provider = "template"
+    if bool(d.get("vision_enhance")) and picked.get("anchor"):
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120)) as session:
+                env = await _h3_wave_comfy_info(session)
+                await _cloud_ensure_ref(picked["anchor"])
+                anc_inp = await asyncio.to_thread(_wave_to_input_local, picked["anchor"])
+                anc_abs = os.path.join(INPUT, *anc_inp.split("/"))
+                enh_opts = {
+                    "voice_mode": voice_mode,
+                    "saliva_foley_boost": saliva_boost,
+                    "multi_angle_cut": multi_angle_cut,
+                    "partner_skin": partner_skin,
+                    "max_duration_sec": d.get("max_duration_sec") or shot.get("durationSec") or 6.0,
+                    "use_realism_lora": bool(d.get("use_realism_lora", True)),
+                }
+                resolved, enhanced_provider = await _h3_enhance_wave_prompt(
+                    session, anc_abs, resolved, shot, wave, dna, enh_opts, env, None, None, random.randint(1, 2**31 - 1)
+                )
+        except Exception:  # noqa: BLE001
+            enhanced_provider = "template"
     mm_pos, mm_neg = _h3_wave_mmaudio_prompt(wave, shot, {"voice_mode": voice_mode, "saliva_foley_boost": saliva_boost})
     return web.json_response({
         "wave_id": wave["id"],
@@ -15419,6 +15765,7 @@ async def h3_waves_preview(req):
         "title": shot.get("title"),
         "duration_sec": shot.get("durationSec"),
         "resolved_prompt": resolved,
+        "enhanced_provider": enhanced_provider,
         "mmaudio_prompt": mm_pos,
         "mmaudio_negative": mm_neg,
         "char_dna": {
@@ -15854,22 +16201,25 @@ def _ab_stage1_frame0_graph(
     clip = add("CLIPLoader", {"clip_name": k_clip, "type": "krea2", "device": "default"})
     vae = add("VAELoader", {"vae_name": k_vae})
     im_a = add("LoadImage", {"image": frame0_inp}, "Source Frame 0")
+    sc_a = add("ImageScaleToTotalPixels", {"image": [im_a, 0], "upscale_method": "lanczos", "megapixels": 0.95, "resolution_steps": 16})
+    lat_a = add("VAEEncode", {"pixels": [sc_a, 0], "vae": [vae, 0]})
     im_b = add("LoadImage", {"image": char_ref_inp}, "Target Character Ref")
-    prompt = f"In Image A, replace the woman with the exact adult woman from Image B ({char_desc}), preserving her exact face, eyes, hair, skin tone, and body proportions from Image B while matching the exact pose, framing, lighting, and room background of Image A. Natural candid photography."
-    cond = add(
-        "Krea2IdentityEdit",
+    sc_b = add("ImageScaleToTotalPixels", {"image": [im_b, 0], "upscale_method": "lanczos", "megapixels": 0.75, "resolution_steps": 16})
+    lat_b = add("VAEEncode", {"pixels": [sc_b, 0], "vae": [vae, 0]})
+    patched = add(
+        "Krea2EditModelPatch",
         {
-            "model": model, "clip": [clip, 0], "vae": [vae, 0], "image_a": [im_a, 0], "image_b": [im_b, 0],
-            "prompt": prompt, "resolution": 1024, "ref_boost": 1.5,
-            "ref_position_a": "aligned (trained)", "ref_position": "beside (right of target)",
+            "model": model, "source_latent": [lat_a, 0], "ref_boost": 1.6, "ref_boost_a": 1.0,
+            "fit_mode": "fit", "vae": [vae, 0], "source_image": [sc_a, 0], "target_latent": [lat_a, 0],
+            "source_latent_b": [lat_b, 0], "source_image_b": [sc_b, 0],
+            "ref_position": "beside (right of target)", "ref_position_a": "aligned (trained)",
         },
         "Krea 2 Frame-0 Swap",
     )
-    noise = add("RandomNoise", {"noise_seed": int(seed)})
-    guider = add("BasicGuider", {"model": [cond, 0], "conditioning": [cond, 1]})
-    samp = add("KSamplerSelect", {"sampler_name": "euler"})
-    sig = add("BasicScheduler", {"model": [cond, 0], "scheduler": "simple", "steps": 8, "denoise": 1.0})
-    out = add("SamplerCustomAdvanced", {"noise": [noise, 0], "guider": [guider, 0], "sampler": [samp, 0], "sigmas": [sig, 0], "latent_image": [cond, 2]})
+    prompt = f"In Image A, replace the woman with the exact adult woman from Image B ({char_desc}), preserving her exact face, eyes, hair, skin tone, and body proportions from Image B while matching the exact pose, framing, lighting, and room background of Image A. Natural candid photography."
+    pos = add("Krea2EditGroundedEncode", {"clip": [clip, 0], "prompt": prompt, "grounding_px": 768, "system_prompt": "", "image": [sc_a, 0], "image_b": [sc_b, 0]})
+    neg = add("Krea2EditGroundedEncode", {"clip": [clip, 0], "prompt": "", "grounding_px": 768, "system_prompt": "", "image": [sc_a, 0], "image_b": [sc_b, 0]})
+    out = add("KSampler", {"model": [patched, 0], "seed": int(seed), "steps": 8, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "positive": [pos, 0], "negative": [neg, 0], "latent_image": [lat_a, 0], "denoise": 1.0})
     dec = add("VAEDecode", {"samples": [out, 0], "vae": [vae, 0]})
     add("SaveImage", {"images": [dec, 0], "filename_prefix": prefix}, "result")
     return g
@@ -15889,9 +16239,11 @@ def _ab_viggle_graph(
     keyframe_until: float = 0.9,
     pins: str = "0",
     flashvsr_2x: bool = False,
+    downsample_720p: bool = False,
+    realism_strength: float = 0.0,
     is_explicit: bool = False,
 ) -> dict:
-    """Build verified ComfyUI graph for Viggle Remake 20B 6-step swap + optional FlashVSR+ 2x."""
+    """Build verified ComfyUI graph for Viggle Remake 20B 6-step swap + optional FlashVSR+ 2x + 720p supersample + light r34l1sm."""
     g: dict = {}
     nid = [0]
 
@@ -15913,6 +16265,14 @@ def _ab_viggle_graph(
     if env.get("has_fast_attn", False):
         fa = add("ModelAttentionBackend", {"model": model, "attention": "comfy kitchen attention"}, "Fast Attention")
         model = [fa, 0]
+    rs = max(0.0, min(0.85, float(realism_strength or 0.0)))
+    if rs > 0.0:
+        rl = _wave_resolve_asset(_H3_REALISM_LORA, loras)
+        if rl:
+            lid_r = add("LoraLoaderModelOnly", {"model": model, "lora_name": rl, "strength_model": round(rs, 3)}, f"H3 Realism r34l1sm ({rs:.2f})")
+            model = [lid_r, 0]
+            if not str(prompt or "").lower().lstrip().startswith("r34l1sm"):
+                prompt = f"r34l1sm, {prompt}"
     if is_explicit:
         ul = _wave_resolve_asset("civitai/Minimax_H3_Unlocked_V2.safetensors", loras) or _wave_resolve_asset("civitai/M3_Unlocked_V2.safetensors", loras)
         if ul:
@@ -15978,6 +16338,13 @@ def _ab_viggle_graph(
             {"latent": [fs, 0], "vae": [fv, 0], "tiled": True, "tile_size": 64, "overlap": 16, "temporal_size": 64, "temporal_overlap": 8, "color_fix": True, "fix_method": "wavelet"},
             "FlashVSR+ Wavelet Decode",
         )
+        if downsample_720p:
+            sw, sh = _h3_supersample_720p_dims(fw * 2, fh * 2)
+            frames_node = add(
+                "ImageScale",
+                {"image": [frames_node, 0], "upscale_method": "lanczos", "width": sw, "height": sh, "crop": "disabled"},
+                f"Supersample 2K -> {sw}x{sh}",
+            )
 
     cv = add("CreateVideo", {"images": [frames_node, 0], "fps": 24, "audio": [vid, 2]})
     add("SaveVideo", {"video": [cv, 0], "filename_prefix": prefix, "format": "auto", "format.codec": "auto"}, "result")
@@ -16233,7 +16600,7 @@ async def _ab_request_groups(session: aiohttp.ClientSession, groups: list[str], 
             await asyncio.sleep(2)
             continue
         by_id = {g.get("id"): g for g in (dl.get("groups") or []) if isinstance(g, dict)}
-        pending = [g for g in groups if g in by_id and not by_id[g].get("done")]
+        pending = [g for g in groups if g in by_id and by_id[g].get("state") not in ("done", "error") and not by_id[g].get("done")]
         if not pending:
             _wave_log(run, f"All missing model groups ready: {', '.join(groups)}")
             return
@@ -16268,8 +16635,17 @@ async def _ab_run_task(run: dict):
             # Auto-download missing groups ONLY when user checked auto_download
             if run.get("auto_download", True):
                 need: list[str] = []
-                if any(a.get("requires_viggle") for a in arms_to_run) and not models_ok.get("viggle_swap"):
-                    need.append("viggle")
+                if not models_ok.get("fl2va") or not models_ok.get("vae_fp16") or not models_ok.get("h3_clip"):
+                    need.append("video")
+                if not models_ok.get("realism_lora"):
+                    need.append("hreal")
+                if any(a.get("requires_viggle") for a in arms_to_run):
+                    if not models_ok.get("viggle_swap"):
+                        need.append("viggle")
+                    if not _wave_resolve_asset("krea2_identity_edit_v2.safetensors", env.get("loras") or {}):
+                        need.append("kedit2")
+                    if not _wave_resolve_asset("qwen3VL4BAbliteratedComfyui_v10_full_fp8.safetensors", env.get("clips") or {}):
+                        need.append("krea_te")
                 if any(a.get("requires_flashvsr") for a in arms_to_run) and not models_ok.get("flashvsr_turbo"):
                     need.append("flashvsr")
                 if not models_ok.get("mmaudio_nsfw"):
@@ -16294,14 +16670,6 @@ async def _ab_run_task(run: dict):
             dna_b = _wave_classify_dna(char_b) if char_b else dna_a
             char_b_desc = ", ".join(filter(None, ["adult woman", dna_b.get("ethnicity"), dna_b.get("hair"), dna_b.get("keep_always")])) or f"adult woman {run.get('swap_char_name') or run['char_name']}"
 
-            # Resolve & stage swap target's cover photo once
-            picked_b = _h3_wave_pick_anchor_and_refmod(char_b, (run.get("_waves") or [{}])[0])
-            if not picked_b.get("anchor"):
-                raise RuntimeError("No front/cover picture found for swap target character")
-            await _cloud_ensure_ref(picked_b["anchor"])
-            char_b_inp = await asyncio.to_thread(_wave_to_input_local, picked_b["anchor"])
-            char_b_path = os.path.join(INPUT, *char_b_inp.split("/"))
-
             custom_vid_inp = str(run.get("source_video_inp") or "").strip()
             catalog = _load_h3_video_waves()
             waves_by_id = {w["id"]: w for w in (catalog.get("waves") or [])}
@@ -16321,6 +16689,14 @@ async def _ab_run_task(run: dict):
                 seed = int(run.get("seed") or 4205090) + w_idx * 101
                 w_entry["seed"] = seed
 
+                # Pick wave-matched anchor for swap target B too (nude anchor for explicit waves, clothed cover for suggestive hover!)
+                picked_b = _h3_wave_pick_anchor_and_refmod(char_b, wave, shot=shot)
+                if not picked_b.get("anchor"):
+                    raise RuntimeError("No front/cover picture found for swap target character")
+                await _cloud_ensure_ref(picked_b["anchor"])
+                char_b_inp = await asyncio.to_thread(_wave_to_input_local, picked_b["anchor"])
+                char_b_path = os.path.join(INPUT, *char_b_inp.split("/"))
+
                 picked_a = _h3_wave_pick_anchor_and_refmod(char_a, wave, shot=shot)
                 if not picked_a.get("anchor"):
                     raise RuntimeError(f"No anchor still found for {run['char_name']}")
@@ -16336,11 +16712,28 @@ async def _ab_run_task(run: dict):
                         pass
 
                 resolved_prompt = _h3_wave_resolve_prompt(shot, dna_a, use_portable=True, motif_lock=True, anchor_ftag=picked_a.get("matched_ftag") or "")
+                use_vision_enh = bool(run.get("vision_enhance", False))
+                want_ss720 = bool(run.get("flashvsr_downsample_720p", False))
+                vg_realism = max(0.0, min(0.85, float(run.get("viggle_realism_strength") or 0.0)))
+                if use_vision_enh:
+                    run["stage_detail"] = f"{w_entry['wave_badge']} · Vision Prompt Enhancer (H3 <Picture 1>)"
+                    enh_h3, enh_h3_prov = await _h3_enhance_wave_prompt(
+                        session, anchor_a_path, resolved_prompt, shot, wave, dna_a,
+                        {"max_duration_sec": 6.0, "voice_mode": "nonverbal", "use_realism_lora": True}, env, run, ws, seed,
+                    )
+                    resolved_prompt = enh_h3
+                    w_entry["enhanced_h3_provider"] = enh_h3_prov
+                    w_entry["enhanced_h3_prompt"] = enh_h3
+                    _wave_log(run, f"ENHANCE {w_entry['wave_badge']} H3 I2V via {enh_h3_prov}")
+
                 master_vid_inp: str | None = custom_vid_inp or None
+                master_vid_abs: str | None = os.path.join(INPUT, *custom_vid_inp.split("/")) if custom_vid_inp else None
                 master_f0_swapped_inp: str | None = None
+                master_f0_swapped_abs: str | None = None
+                viggle_prompt_cached: str | None = None
                 slug_w = re.sub(r"[^a-z0-9]+", "_", str(w_entry.get("wave_badge") or "wave").lower()).strip("_")
 
-                async def _prep_stage1(vid_abs_path: str) -> str | None:
+                async def _prep_stage1(vid_abs_path: str) -> tuple[str | None, str | None]:
                     f0_local = os.path.join(INPUT, f"ab_{run['id']}_{slug_w}_f0.png")
                     await asyncio.to_thread(
                         subprocess.run,
@@ -16353,11 +16746,12 @@ async def _ab_run_task(run: dict):
                     s1_out = await _wave_queue_and_wait(session, s1_g, run, timeout=600, ws=ws)
                     s1_img = _ab_first_image(s1_out)
                     if not s1_img:
-                        return None
-                    return await asyncio.to_thread(_wave_to_input_local, {"filename": s1_img["filename"], "subfolder": s1_img.get("subfolder", ""), "type": s1_img.get("type", "output")})
+                        return None, None
+                    staged = await asyncio.to_thread(_wave_to_input_local, {"filename": s1_img["filename"], "subfolder": s1_img.get("subfolder", ""), "type": s1_img.get("type", "output")})
+                    return staged, os.path.join(INPUT, *staged.split("/"))
 
                 if master_vid_inp and any(a["family"] == "viggle_swap" for a in arms_to_run) and models_ok.get("viggle_swap"):
-                    master_f0_swapped_inp = await _prep_stage1(os.path.join(INPUT, *master_vid_inp.split("/")))
+                    master_f0_swapped_inp, master_f0_swapped_abs = await _prep_stage1(os.path.join(INPUT, *master_vid_inp.split("/")))
 
                 for row in w_entry["arms"]:
                     if run.get("cancelled"):
@@ -16382,7 +16776,8 @@ async def _ab_run_task(run: dict):
                     try:
                         prefix = f"studio/ab_bench/{run['id']}/{slug_w}/{arm['id']}"
                         if arm["family"] == "h3_i2v":
-                            graph = _h3_wave_build_graph(anchor_a_inp, resolved_prompt, shot, env, arm["opts"], seed, prefix, wave=wave, refmod_inps=refmod_inps)
+                            arm_opts = {**arm["opts"], "flashvsr_downsample_720p": want_ss720}
+                            graph = _h3_wave_build_graph(anchor_a_inp, resolved_prompt, shot, env, arm_opts, seed, prefix, wave=wave, refmod_inps=refmod_inps)
                             ref_eval_path = anchor_a_path
                         else:
                             if not master_vid_inp or not master_f0_swapped_inp:
@@ -16391,11 +16786,26 @@ async def _ab_run_task(run: dict):
                                 _ab_save_history(run)
                                 continue
                             vg = arm["viggle"]
-                            vp = _ab_viggle_prompt(char_b_desc, seconds=5.9, num_pics=2, is_explicit=is_explicit)
+                            if viggle_prompt_cached is None:
+                                base_vp = _ab_viggle_prompt(char_b_desc, seconds=5.9, num_pics=2, is_explicit=is_explicit)
+                                if use_vision_enh and master_f0_swapped_abs:
+                                    run["stage_detail"] = f"{w_entry['wave_badge']} · Vision Prompt Enhancer (Viggle Frame-0 + Video)"
+                                    viggle_prompt_cached, vg_prov = await _h3_enhance_viggle_prompt(
+                                        session, master_f0_swapped_abs, char_b_path, master_vid_abs, char_b_desc, base_vp,
+                                        5.9, is_explicit, env, run, ws, seed,
+                                        action_context=str(shot.get("title") or ""),
+                                        want_realism_prefix=(vg_realism > 0.0),
+                                    )
+                                    w_entry["enhanced_viggle_provider"] = vg_prov
+                                    w_entry["enhanced_viggle_prompt"] = viggle_prompt_cached
+                                    _wave_log(run, f"ENHANCE {w_entry['wave_badge']} Viggle via {vg_prov}")
+                                else:
+                                    viggle_prompt_cached = base_vp
                             graph = _ab_viggle_graph(
-                                master_vid_inp, [master_f0_swapped_inp, char_b_inp], vp, seed, prefix, env,
+                                master_vid_inp, [master_f0_swapped_inp, char_b_inp], viggle_prompt_cached, seed, prefix, env,
                                 seconds=5.9, short_edge=vg["short_edge"], portrait=True, keyframe_until=vg["keyframe_until"],
-                                pins="0", flashvsr_2x=vg["flashvsr_2x"], is_explicit=is_explicit,
+                                pins="0", flashvsr_2x=vg["flashvsr_2x"], downsample_720p=want_ss720,
+                                realism_strength=vg_realism, is_explicit=is_explicit,
                             )
                             ref_eval_path = char_b_path
 
@@ -16428,7 +16838,8 @@ async def _ab_run_task(run: dict):
                         # Capture Arm 3 as our legal, CCBill-safe <Video 1> master for Arms 4-6 when no custom video was supplied!
                         if arm["id"] == "arm3_h3_fast_hero" and not master_vid_inp and any(a["family"] == "viggle_swap" for a in arms_to_run) and models_ok.get("viggle_swap"):
                             master_vid_inp = await asyncio.to_thread(_wave_to_input_local, clean_vid)
-                            master_f0_swapped_inp = await _prep_stage1(vid_abs)
+                            master_vid_abs = vid_abs
+                            master_f0_swapped_inp, master_f0_swapped_abs = await _prep_stage1(vid_abs)
                     except asyncio.CancelledError:
                         row["status"] = "cancelled"
                         raise
@@ -16567,6 +16978,9 @@ async def ab_bench_start(req):
         "source_video_inp": str(d.get("source_video_inp") or "").strip(),
         "arm_ids": [a["id"] for a in arm_defs],
         "auto_download": bool(d.get("auto_download", True)),
+        "vision_enhance": bool(d.get("vision_enhance", True)),
+        "flashvsr_downsample_720p": bool(d.get("flashvsr_downsample_720p", True)),
+        "viggle_realism_strength": max(0.0, min(0.85, float(d.get("viggle_realism_strength") or 0.0))),
         "spot_rate": spot_rate,
         "ondemand_rate": od_rate,
         "seed": seed,

@@ -88,6 +88,10 @@ export interface AbWaveResult {
   shot_id: string;
   shot_title: string;
   seed: number;
+  enhanced_h3_prompt?: string;
+  enhanced_h3_provider?: string;
+  enhanced_viggle_prompt?: string;
+  enhanced_viggle_provider?: string;
   arms: AbArmResult[];
 }
 
@@ -105,6 +109,9 @@ export interface AbBenchRun {
   source_video_inp?: string;
   arm_ids: string[];
   auto_download: boolean;
+  vision_enhance?: boolean;
+  flashvsr_downsample_720p?: boolean;
+  viggle_realism_strength?: number;
   spot_rate: number;
   ondemand_rate: number;
   seed: number;
@@ -143,6 +150,11 @@ export interface AbBenchEnv {
     h3_wave_loras_installed?: number;
     h3_wave_loras_total?: number;
     h3_wave_loras_ready?: boolean;
+    vision_writer_deepseek?: boolean;
+    vision_writer_openrouter?: boolean;
+    vision_writer_local?: boolean;
+    vision_writer_mode?: "deepseek" | "openrouter" | "local" | "none";
+    vision_writer_ready?: boolean;
   };
 }
 
@@ -179,6 +191,9 @@ export const startAbBench = (payload: {
   arm_ids: string[];
   source_video_inp?: string;
   auto_download: boolean;
+  vision_enhance?: boolean;
+  flashvsr_downsample_720p?: boolean;
+  viggle_realism_strength?: number;
   spot_rate: number;
   ondemand_rate: number;
   seed?: number;

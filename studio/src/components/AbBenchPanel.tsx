@@ -45,6 +45,9 @@ interface AbBenchStore {
   sourceVideoInp: string;
   sourceVideoLabel: string;
   autoDownload: boolean;
+  visionEnhance: boolean;
+  flashvsrDownsample720p: boolean;
+  viggleRealism: boolean;
   spotRate: number;
   ondemandRate: number;
   launching: boolean;
@@ -79,6 +82,9 @@ export const useAbBench = create<AbBenchStore>((set, get) => ({
   sourceVideoInp: "",
   sourceVideoLabel: "",
   autoDownload: true,
+  visionEnhance: true,
+  flashvsrDownsample720p: true,
+  viggleRealism: false,
   spotRate: 0.28,
   ondemandRate: 0.44,
   launching: false,
@@ -155,6 +161,9 @@ export const useAbBench = create<AbBenchStore>((set, get) => ({
         arm_ids: s.selectedArmIds,
         source_video_inp: s.sourceVideoInp || undefined,
         auto_download: s.autoDownload,
+        vision_enhance: s.visionEnhance,
+        flashvsr_downsample_720p: s.flashvsrDownsample720p,
+        viggle_realism_strength: s.viggleRealism ? 0.4 : 0.0,
         spot_rate: s.spotRate,
         ondemand_rate: s.ondemandRate,
       });
@@ -439,7 +448,49 @@ export function AbBenchDrawer() {
         </div>
       </div>
 
-      {/* 4. Model Readiness & Auto-Download */}
+      {/* 4. Prompt & Quality Enhancers */}
+      <div className="flex flex-col gap-2 rounded-lg border border-line bg-raised/35 p-2.5">
+        <div className="flex items-center justify-between gap-1">
+          <span className="lbl">Prompt &amp; Quality Enhancers</span>
+          {st.env?.models.vision_writer_mode && (
+            <span
+              className={cx(
+                "rounded-full border px-1.5 py-[1px] text-[9.5px] font-mono",
+                st.env.models.vision_writer_ready ? "border-good/40 bg-good/10 text-good" : "border-line text-dim",
+              )}
+              title="Active Vision LLM backend for Prompt Enhancer"
+            >
+              {st.env.models.vision_writer_mode === "deepseek"
+                ? "DeepSeek Vision · 0 VRAM"
+                : st.env.models.vision_writer_mode === "openrouter"
+                  ? "OpenRouter Vision"
+                  : st.env.models.vision_writer_mode === "local"
+                    ? "Local VLM (GPU)"
+                    : "Scrubbed Fallback"}
+            </span>
+          )}
+        </div>
+        <Check
+          checked={st.visionEnhance}
+          onChange={(v) => st.setField("visionEnhance", v)}
+          title="Vision Prompt Enhancer (H3 + Viggle)"
+          sub="Reads <Picture 1>, <Picture 2>, and 3 video frames to write timed, scene-grounded prompts"
+        />
+        <Check
+          checked={st.flashvsrDownsample720p}
+          onChange={(v) => st.setField("flashvsrDownsample720p", v)}
+          title="Supersample FlashVSR+ 2K -> 720p"
+          sub="Lanczos downsample after 2× upscale removes raw upscaler fuzz & cuts MP4 size ~3×"
+        />
+        <Check
+          checked={st.viggleRealism}
+          onChange={(v) => st.setField("viggleRealism", v)}
+          title="Light r34l1sm LoRA on Viggle (0.40)"
+          sub="Tests H3 realism skin LoRA on top of Viggle Remake 20B Swap"
+        />
+      </div>
+
+      {/* 5. Model Readiness & Auto-Download */}
       <div className="flex flex-col gap-2 rounded-lg border border-line bg-raised/35 p-2.5">
         <span className="lbl">Models on This Rental</span>
         <Check
@@ -629,6 +680,36 @@ export function AbBenchWorkspace() {
               <Btn onClick={syncSeekZero}><Icon name="refresh" size={13} /> Restart 0.0s</Btn>
             </div>
           </div>
+
+          {curWave && (curWave.enhanced_h3_prompt || curWave.enhanced_viggle_prompt) && (
+            <details className="rounded-lg border border-line/80 bg-black/20 px-3 py-2 text-[11.5px] text-muted">
+              <summary className="cursor-pointer font-medium text-ink">
+                Inspect Vision-Enhanced Prompts ({curWave.enhanced_h3_provider || curWave.enhanced_viggle_provider || "vision"})
+              </summary>
+              <div className="mt-2 grid grid-cols-1 gap-2 lg:grid-cols-2">
+                {curWave.enhanced_h3_prompt && (
+                  <div className="rounded border border-line/60 bg-black/30 p-2">
+                    <div className="mb-1 text-[10.5px] font-semibold text-accent">
+                      Pure H3 I2V Prompt ({curWave.enhanced_h3_provider || "vision"})
+                    </div>
+                    <pre className="max-h-[160px] overflow-auto whitespace-pre-wrap font-mono text-[10.5px] leading-relaxed text-ink/90">
+                      {curWave.enhanced_h3_prompt}
+                    </pre>
+                  </div>
+                )}
+                {curWave.enhanced_viggle_prompt && (
+                  <div className="rounded border border-line/60 bg-black/30 p-2">
+                    <div className="mb-1 text-[10.5px] font-semibold text-good">
+                      Viggle Remake Swap Prompt ({curWave.enhanced_viggle_provider || "vision"})
+                    </div>
+                    <pre className="max-h-[160px] overflow-auto whitespace-pre-wrap font-mono text-[10.5px] leading-relaxed text-ink/90">
+                      {curWave.enhanced_viggle_prompt}
+                    </pre>
+                  </div>
+                )}
+              </div>
+            </details>
+          )}
 
           <div ref={gridRef} className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
             {(curWave ? curWave.arms : st.arms.map((a): AbArmResult => ({
