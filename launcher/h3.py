@@ -720,10 +720,23 @@ def running_targets(cfg):
     return out
 
 
-def mirror_loop(cfg, targets):
-    print(f"\nMirroring outputs to {OUT_ROOT} every 20s.  Press Ctrl+C to stop.\n", flush=True)
+def mirror_loop(
+    cfg,
+    targets,
+    *,
+    auto_replace: bool = False,
+    max_replacements: int = 3,
+    num_gpus: int = 1,
+    want_bid: bool = True,
+    allow_occupied: bool = False,
+    fleet: Fleet | None = None,
+):
+    note = f" (auto-replace ON, max {max_replacements})" if auto_replace else ""
+    print(f"\nMirroring outputs to {OUT_ROOT} every 20s{note}.  Press Ctrl+C to stop.\n", flush=True)
     max_bid_per_gpu = float(cfg.get("MAX_BID") or 0.35)
     bump_per_gpu = float(cfg.get("BID_BUMP_STEP") or 0.02)
+    fleet = fleet or Fleet()
+    replacements = 0
     try:
         while targets:
             for iid, url in list(targets):
@@ -744,8 +757,25 @@ def mirror_loop(cfg, targets):
                         change_bid(cfg, iid, nxt)
                     else:
                         log(f"#{iid}", f"OUTBID above cap ${cap:.3f}/hr — destroying to stop storage billing (finished outputs already saved!)")
+                        if inst.get("machine_id") is not None:
+                            fleet.bad_machines.add(inst.get("machine_id"))
                         destroy(cfg, iid, "(outbid)")
                         targets.remove((iid, url))
+                        if auto_replace and replacements < max_replacements:
+                            replacements += 1
+                            log(f"failover#{replacements}", f"provisioning replacement {ng}x {cfg['GPU']} (skipping preempted host)...")
+                            rep: dict = {}
+                            provision(
+                                cfg, fleet, 100 + replacements, rep,
+                                num_gpus=ng or num_gpus, want_bid=want_bid, allow_occupied=allow_occupied,
+                            )
+                            r = rep.get(100 + replacements)
+                            if r:
+                                save_last_rental(r["url"], r["id"], cfg)
+                                targets.append((r["id"], r["url"]))
+                                log(f"failover#{replacements}", f"ACTIVE REPLACEMENT -> #{r['id']} {r['url']}/studio/ (saved to {LAST_RENTAL_FILE})")
+                            else:
+                                log(f"failover#{replacements}", "replacement provisioning failed — continuing with remaining pods")
                     continue
                 sync_instance(cfg, iid, url)
             time.sleep(20)
@@ -830,7 +860,7 @@ def get_active_rental(cfg: dict) -> tuple[int | None, str | None]:
     return None, None
 
 
-def cmd_up(cfg, count, *, num_gpus: int = 1, want_bid: bool = False, allow_occupied: bool = False, open_browser: bool = True):
+def cmd_up(cfg, count, *, num_gpus: int = 1, want_bid: bool = False, allow_occupied: bool = False, open_browser: bool = True, auto_replace: bool = False, max_replacements: int = 3):
     fleet, results = Fleet(), {}
     threads = [
         threading.Thread(
@@ -868,7 +898,16 @@ def cmd_up(cfg, count, *, num_gpus: int = 1, want_bid: bool = False, allow_occup
             print(f"Opened Studio in your browser -> {first_r['url']}/studio/ (saved to {LAST_RENTAL_FILE})")
         except Exception:
             pass
-    mirror_loop(cfg, [(r["id"], r["url"]) for r in results.values()])
+    mirror_loop(
+        cfg,
+        [(r["id"], r["url"]) for r in results.values()],
+        auto_replace=auto_replace,
+        max_replacements=max_replacements,
+        num_gpus=num_gpus,
+        want_bid=want_bid,
+        allow_occupied=allow_occupied,
+        fleet=fleet,
+    )
 
 
 def cmd_open(cfg):
@@ -910,6 +949,8 @@ def cmd_status(cfg):
             try:
                 s = get_json(url + "/h3-status", cfg, timeout=8)
                 extra = s.get("message", "")
+                if s.get("code_rev") and s.get("code_rev") != "dev":
+                    extra += f" · rev={str(s['code_rev'])[:7]}"
                 if s.get("auto_destroy_in_s") is not None:
                     extra += f" · auto-destroy in {s['auto_destroy_in_s']//60} min if idle"
             except Exception:
@@ -945,6 +986,8 @@ def main():
     ap.add_argument("--preset", default="", help="override H3_PRESET on rented pod (e.g. video, real, anime_fast)")
     ap.add_argument("--allow-occupied", action="store_true", help="allow bidding on already-occupied interruptible hosts")
     ap.add_argument("--no-open", action="store_true", help="do not auto-open Studio in browser when up finishes")
+    ap.add_argument("--auto-replace", action="store_true", help="if an interruptible pod is outbid past cap, destroy & spin up the next idle host automatically")
+    ap.add_argument("--max-replacements", type=int, default=3, help="safety cap on automatic outbid replacements per session (default: 3)")
     a, unknown = ap.parse_known_args()
 
     cfg = load_config(require_launch_secrets=(a.command == "up"))
@@ -959,11 +1002,19 @@ def main():
     if a.command == "scout":
         cmd_scout(cfg, num_gpus=num_gpus, want_bid=True if a.bid else True, allow_occupied=a.allow_occupied)
     elif a.command == "up":
-        cmd_up(cfg, max(1, a.count), num_gpus=num_gpus, want_bid=a.bid, allow_occupied=a.allow_occupied, open_browser=not a.no_open)
+        cmd_up(
+            cfg, max(1, a.count), num_gpus=num_gpus, want_bid=a.bid,
+            allow_occupied=a.allow_occupied, open_browser=not a.no_open,
+            auto_replace=a.auto_replace, max_replacements=max(0, a.max_replacements),
+        )
     elif a.command == "status":
         cmd_status(cfg)
     elif a.command == "watch":
-        mirror_loop(cfg, running_targets(cfg))
+        mirror_loop(
+            cfg, running_targets(cfg),
+            auto_replace=a.auto_replace, max_replacements=max(0, a.max_replacements),
+            num_gpus=num_gpus, want_bid=True, allow_occupied=a.allow_occupied,
+        )
     elif a.command == "sync":
         for iid, url in running_targets(cfg):
             sync_instance(cfg, iid, url)
