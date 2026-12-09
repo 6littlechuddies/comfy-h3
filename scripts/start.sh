@@ -96,7 +96,8 @@ caddy run --config /opt/h3/Caddyfile --adapter caddyfile >/var/log/caddy.log 2>&
 # ---- GPU driver check: the image's PyTorch needs a driver for its CUDA version (13.0). An older host driver (Vast's
 # "Max CUDA" 12.x) can't run it at all — ComfyUI would crash only after minutes of downloading. Say so now.
 DRIVER_CUDA="$(nvidia-smi 2>/dev/null | grep -oP 'CUDA Version:\s*\K[0-9]+\.[0-9]+' | head -1)"
-TORCH_CUDA="$(python -c 'import torch; print(torch.version.cuda or "")' 2>/dev/null)"
+TORCH_CUDA="$(cat /opt/h3/TORCH_CUDA 2>/dev/null | tr -d '[:space:]')"
+[[ -n "$TORCH_CUDA" ]] || TORCH_CUDA="$(python -c 'import torch; print(torch.version.cuda or "")' 2>/dev/null)"
 if [[ -n "$DRIVER_CUDA" && -n "$TORCH_CUDA" ]] && \
    python -c "import sys; d,t=[tuple(map(int,v.split('.')[:2])) for v in sys.argv[1:]]; sys.exit(0 if d<t else 1)" "$DRIVER_CUDA" "$TORCH_CUDA"; then
   WAIT_MIN=5; [[ "$AUTO_DESTROY_SLOW" == "1" ]] || WAIT_MIN=0
@@ -105,25 +106,15 @@ if [[ -n "$DRIVER_CUDA" && -n "$TORCH_CUDA" ]] && \
   sleep infinity
 fi
 
-# ---- H3 Studio (http://<instance>/studio/) ----------------------------------------------------
-# your remembered Studio settings/presets come back from cloud backup first, then the helper API starts
-STUDIO_STATE="$COMFY_DIR/user/default/studio"; mkdir -p "$STUDIO_STATE"
-if [[ -n "${RCLONE_REMOTE:-}" ]]; then
-  status restoring "bringing back your settings, characters and LoRA list"
-  timeout 60 rclone copy "${RCLONE_REMOTE%/}/_studio" "$STUDIO_STATE" >/var/log/studio-restore.log 2>&1 \
-    && echo "restored Studio settings from backup" || echo "(no Studio settings in backup yet)"
-fi
-export COMFY_DIR
-nohup python /opt/h3/studio_server.py >/var/log/studio.log 2>&1 &
-
-# ---- a terminal in the browser (/terminal/), inside tmux so closing the tab keeps it (and Claude) running ---------------
+# ---- auxiliary services & extra nodes start immediately in parallel with cloud restore ---------------
+# a terminal in the browser (/terminal/), inside tmux so closing the tab keeps it (and Claude) running
 # ?arg=claude starts Claude Code on this rental straight away (h3-claude). Same password as everything else (Caddy).
 if command -v ttyd >/dev/null; then
   nohup ttyd -p 7681 -i lo -b /terminal -W -a -t titleFixed="H3 rental" -t fontSize=14 \
     tmux new -A -s h3 /usr/local/bin/h3-terminal >/var/log/ttyd.log 2>&1 &
 fi
 
-# ---- secure https link (needed for the microphone in the Studio) — STUDIO_HTTPS=0 turns it off ---
+# secure https link (needed for the microphone in the Studio) — STUDIO_HTTPS=0 turns it off
 # a free Cloudflare quick tunnel to the same password-protected front door; new random address each rental
 if [[ "${STUDIO_HTTPS:-1}" != "0" ]] && command -v cloudflared >/dev/null; then
   rm -f "$RUN/https_url"
@@ -135,7 +126,7 @@ if [[ "${STUDIO_HTTPS:-1}" != "0" ]] && command -v cloudflared >/dev/null; then
     done ) &
 fi
 
-# ---- quick-add custom nodes (EXTRA_NODES) — installs in parallel with the model download ------
+# quick-add custom nodes (EXTRA_NODES) — installs in parallel with restore and model download
 install_extra_nodes() {
   local IFS=','; local repo name
   for repo in ${EXTRA_NODES:-}; do
@@ -150,6 +141,19 @@ install_extra_nodes() {
 }
 EXTRA_PID=""
 if [[ -n "${EXTRA_NODES:-}" ]]; then install_extra_nodes >/var/log/extra-nodes.log 2>&1 & EXTRA_PID=$!; fi
+
+# ---- H3 Studio (http://<instance>/studio/) ----------------------------------------------------
+# your remembered Studio settings/presets come back from cloud backup first (fast-list + fail-fast timeouts so
+# downloader.py gets loras.json/models.json without stalling boot for 60s), then the helper API starts
+STUDIO_STATE="$COMFY_DIR/user/default/studio"; mkdir -p "$STUDIO_STATE"
+if [[ -n "${RCLONE_REMOTE:-}" ]]; then
+  status restoring "bringing back your settings, characters and LoRA list"
+  timeout 25 rclone copy --fast-list --transfers 16 --checkers 16 --contimeout 8s --timeout 15s \
+    --retries 1 --low-level-retries 2 "${RCLONE_REMOTE%/}/_studio" "$STUDIO_STATE" >/var/log/studio-restore.log 2>&1 \
+    && echo "restored Studio settings from backup" || echo "(no Studio settings in backup yet)"
+fi
+export COMFY_DIR
+nohup python /opt/h3/studio_server.py >/var/log/studio.log 2>&1 &
 
 # ---- 2. models: downloaded group by group in the background (scripts/downloader.py) -------------
 # Order comes from the "# @group" lines in models.txt (anime first, video last). The Studio opens as soon as the
@@ -257,7 +261,7 @@ for _ in $(seq 1 3600); do
   [[ -f "$RUN/dl_first.done" && $COMFY_UP -eq 1 ]] && break
   if [[ -f "$RUN/dl_first.done" ]]; then status starting "starting ComfyUI and loading its add-ons"
   else status downloading "downloading the first models"; fi
-  sleep 2
+  sleep 1
 done
 status ready "ComfyUI is up (boot took $(( $(date +%s) - START_TS ))s; other models keep downloading in the background)"
 
