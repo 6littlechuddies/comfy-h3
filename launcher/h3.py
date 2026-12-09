@@ -33,15 +33,36 @@ DEFAULTS = {
     "GPU": "RTX_5090", "NUM_GPUS": "1",
     "MAX_PRICE": "0.80", "MAX_BID": "0.35", "BID_CUSHION": "0.02", "BID_BUMP_STEP": "0.02",
     "BID_OD_RATIO": "0.82", "BID_OD_SPREAD": "0.06", "BOOT_DOWNLOAD_GB": "85",
-    "MIN_INET_MBIT": "1500", "MIN_DISK_BW": "1000",
+    "MIN_INET_MBIT": "1500", "MIN_DISK_BW": "2000",
     "MIN_RAM_GB": "64", "DISK_GB": "180", "MAX_BW_COST_PER_TB": "5", "MIN_RELIABILITY": "0.98",
+    "BLOCKED_COUNTRIES": "CN,HK,MO,RU,BY,IR",
+    "PULL_TIMEOUT": "480", "PULL_STALL_SECONDS": "90",
     "MIN_MBPS": "25", "MAX_ATTEMPTS": "6", "IDLE_MINUTES": "45", "PREFER_FAST_HOSTS": "1",
     "H3_PRESET": "", "EXTRA_QUERY": "",
 }
-PULL_TIMEOUT = 15 * 60      # image download + container start
+PULL_TIMEOUT = 8 * 60       # fallback cap for image download + container start (config: PULL_TIMEOUT)
+PULL_STALL_SECONDS = 90     # abort retrying/stalled Docker pulls fast instead of burning 15 min
 BOOT_TIMEOUT = 30 * 60      # model download + ComfyUI start
 UNREACHABLE_LIMIT = 4 * 60  # running but port never answers
 OUTBID_GRACE_S = 45         # seconds to recover from an outbid bump before destroying dud
+
+_GEO_ALIASES = {
+    "CN": ("CHINA", "PRC", "PEOPLE'S REPUBLIC OF CHINA"),
+    "HK": ("HONG KONG",),
+    "MO": ("MACAU", "MACAO"),
+    "RU": ("RUSSIA", "RUSSIAN FEDERATION"),
+    "BY": ("BELARUS",),
+    "IR": ("IRAN",),
+}
+_PULL_FATAL_MARKERS = (
+    "manifest unknown", "pull access denied", "unauthorized", "authentication required",
+    "no space left on device", "failed to register layer", "unsupported media type",
+    "invalid tar header", "toomanyrequests",
+)
+_PULL_RETRY_MARKERS = (
+    "retrying in", "retrying", "unexpected eof", "connection reset",
+    "i/o timeout", "tls handshake", "context deadline exceeded", "temporary failure",
+)
 
 
 def load_fast_hosts():
@@ -297,6 +318,59 @@ def offer_rank_key(o, cfg, fast_hosts, *, price_override: float | None = None):
     return (0 if cached_match else 1, hit.get("pull_s", 999) if cached_match else 0, eff)
 
 
+def _is_blocked_geo(offer: dict, cfg: dict) -> bool:
+    """Skip hosts in regions notorious for GHCR/Docker Hub TCP resets and GFW throttling (e.g. CN/HK/MO/RU).
+
+    Checks ONLY the country field (last comma-separated segment of Vast's 'City, CC' geolocation, plus
+    explicit country/country_code keys) so US states like 'Kansas City, MO, US' never false-match 'MO' (Macau).
+    """
+    raw_block = str(cfg.get("BLOCKED_COUNTRIES") or "").strip()
+    if not raw_block:
+        return False
+    blocked = {t.strip().upper() for t in re.split(r"[\s,;]+", raw_block) if t.strip()}
+    if not blocked:
+        return False
+    expanded = set(blocked)
+    for code in list(blocked):
+        expanded.update(_GEO_ALIASES.get(code, ()))
+
+    candidates = []
+    for k in ("country_code", "country"):
+        v = str(offer.get(k) or "").strip().upper()
+        if v:
+            candidates.append(v)
+    geo = str(offer.get("geolocation") or "").strip()
+    if geo:
+        # Vast geolocation is usually "City, CC" or "City, State, CC" (last segment is country).
+        last_seg = geo.split(",")[-1].strip().upper()
+        if last_seg:
+            candidates.append(last_seg)
+    return any(c in expanded for c in candidates)
+
+
+def _apply_fast_image_tag(image: str) -> str:
+    """Switch ':latest' -> ':fast' for --fast rentals without mangling pinned tags or digests."""
+    img = str(image or "").strip()
+    if img.endswith(":latest"):
+        return img[:-len(":latest")] + ":fast"
+    return img
+
+
+def _pull_status_signal(status_msg: str) -> tuple[str, str]:
+    """Classify Vast status_msg during image pull: ('fatal'|'retry'|'ok', layer_id_or_empty)."""
+    low = (status_msg or "").strip().lower()
+    if not low:
+        return "ok", ""
+    for m in _PULL_FATAL_MARKERS:
+        if m in low:
+            return "fatal", ""
+    for m in _PULL_RETRY_MARKERS:
+        if m in low:
+            lm = re.match(r"^\s*([0-9a-f]{8,16})\s*:", low)
+            return "retry", (lm.group(1) if lm else "")
+    return "ok", ""
+
+
 def _search_raw_offers(cfg: dict, offer_type: str, num_gpus: int, max_dph_total: float, inet_req: int, disk_req: int) -> list[dict]:
     """Query Vast.ai for either 'on-demand' or 'bid' (interruptible) offers."""
     disk_gb = int(float(cfg.get("DISK_GB") or 180))
@@ -309,7 +383,7 @@ def _search_raw_offers(cfg: dict, offer_type: str, num_gpus: int, max_dph_total:
             "type": "bid" if offer_type == "bid" else "on-demand",
             "allocated_storage": disk_gb,
             "order": [["dph_total", "asc"]],
-            "limit": 80,
+            "limit": 120,
             "verified": {"eq": True},
             "rentable": {"eq": True},
             "gpu_name": {"eq": _api_gpu_name(cfg["GPU"])},
@@ -341,10 +415,12 @@ def _search_raw_offers(cfg: dict, offer_type: str, num_gpus: int, max_dph_total:
             cli_args.insert(2, "--interruptible")
         offers = vast_cli(*cli_args) or []
 
-    # Strictly filter out hidden bandwidth-tax traps ($/GB download fees!)
+    # Strictly filter out hidden bandwidth-tax traps ($/GB download fees!) and throttled geos
     clean = []
     for o in offers:
         if float(o.get("inet_down_cost") or 0.0) > max_bw:
+            continue
+        if _is_blocked_geo(o, cfg):
             continue
         # Ensure real GPU count & CUDA >= 13.0
         if int(o.get("num_gpus") or num_gpus) != num_gpus:
@@ -371,7 +447,7 @@ def search_best_deals(
     taken = taken_offers or set()
     fast_hosts = load_fast_hosts()
     min_inet = int(float(cfg.get("MIN_INET_MBIT") or 1500))
-    min_disk = int(float(cfg.get("MIN_DISK_BW") or 1000))
+    min_disk = int(float(cfg.get("MIN_DISK_BW") or 2000))
     max_od_total = float(cfg.get("MAX_PRICE") or 0.80) * num_gpus
     max_bid_total = float(cfg.get("MAX_BID") or 0.35) * num_gpus
     cushion_total = float(cfg.get("BID_CUSHION") or 0.02) * num_gpus
@@ -379,6 +455,8 @@ def search_best_deals(
     od_spread = float(cfg.get("BID_OD_SPREAD") or 0.06) * num_gpus
 
     tiers = [(min_inet, min_disk)]
+    if min_disk > 1000:
+        tiers.append((min_inet, 1000))
     if min_disk > 0:
         tiers.append((min_inet, 0))
     if min_inet > 800:
@@ -512,15 +590,24 @@ def wait_ready(cfg, iid, tag, *, bid_price: float | None = None, max_bid_total: 
     bumps = 0
     outbid_since = None
 
-    # Phase 1: container pull + start (with instant outbid guard!)
+    pull_timeout = max(60, int(float(cfg.get("PULL_TIMEOUT") or PULL_TIMEOUT)))
+    stall_limit = max(30, int(float(cfg.get("PULL_STALL_SECONDS") or PULL_STALL_SECONDS)))
+    same_layer_limit = max(30, min(60, stall_limit))
+    retry_since = None
+    retry_layer = ""
+    healthy_since = None
+
+    # Phase 1: container pull + start (with instant outbid guard & fast stalled-pull kill!)
     while True:
         inst = show_instance(cfg, iid)
         if inst is None:
             return None, "instance disappeared", time.time() - t0, 0.0
+        now = time.time()
         st = inst.get("actual_status") or inst.get("status") or "?"
+        status_msg = str(inst.get("status_msg") or "").strip()
         if is_outbid(inst):
             if outbid_since is None:
-                outbid_since = time.time()
+                outbid_since = now
             # Try bumping bid within user's hard max_bid cap; otherwise abort fast so zero storage fees accumulate!
             if cur_bid is not None and max_bid_total is not None and bumps < 3 and (cur_bid + bump_step) <= max_bid_total + 1e-6:
                 cur_bid = round(cur_bid + bump_step, 4)
@@ -530,18 +617,42 @@ def wait_ready(cfg, iid, tag, *, bid_price: float | None = None, max_bid_total: 
                 outbid_since = time.time()
                 time.sleep(8)
                 continue
-            if time.time() - outbid_since >= OUTBID_GRACE_S or cur_bid is None or (max_bid_total is not None and cur_bid + bump_step > max_bid_total):
-                return None, f"outbid above --max-bid (${(max_bid_total or 0)/num_gpus:.3f}/GPU) — switching to next idle host", time.time() - t0, 0.0
+            if now - outbid_since >= OUTBID_GRACE_S or cur_bid is None or (max_bid_total is not None and cur_bid + bump_step > max_bid_total):
+                return None, f"outbid above --max-bid (${(max_bid_total or 0)/num_gpus:.3f}/GPU) — switching to next idle host", now - t0, 0.0
         else:
             outbid_since = None
 
         if st == "running" and endpoint(inst):
             break
-        if st in ("exited", "offline", "unknown") and time.time() - t0 > 90:
-            return None, f"stuck in '{st}'", time.time() - t0, 0.0
-        if time.time() - t0 > PULL_TIMEOUT:
-            return None, f"image pull too slow (still '{st}' after {PULL_TIMEOUT//60} min)", time.time() - t0, 0.0
-        msg = f"container: {st}"
+        if st in ("exited", "offline", "unknown") and now - t0 > 90:
+            return None, f"stuck in '{st}'", now - t0, 0.0
+
+        sig, layer_id = _pull_status_signal(status_msg)
+        if sig == "fatal":
+            return None, f"fatal image pull error: {status_msg[:140]}", now - t0, 0.0
+        if sig == "retry":
+            healthy_since = None
+            if retry_since is None:
+                retry_since = now
+                retry_layer = layer_id
+            elif layer_id and retry_layer and layer_id != retry_layer:
+                # Progressed to a different layer, but still watch overall retry stall
+                retry_layer = layer_id
+            limit = same_layer_limit if (layer_id and layer_id == retry_layer) else stall_limit
+            if now - retry_since >= limit:
+                return None, f"image pull stalled retrying ({status_msg[:100]}) for {int(now - retry_since)}s", now - t0, 0.0
+        else:
+            # Clear retry timer only after 15s of sustained non-retry progress so flapping retries still get caught
+            if retry_since is not None:
+                if healthy_since is None:
+                    healthy_since = now
+                elif now - healthy_since >= 15:
+                    retry_since = None
+                    retry_layer = ""
+
+        if now - t0 > pull_timeout:
+            return None, f"image pull too slow (still '{st}' after {pull_timeout // 60} min)", now - t0, 0.0
+        msg = f"container: {st}" + (f" ({status_msg[:90]})" if status_msg else "")
         if msg != last_msg:
             log(tag, msg); last_msg = msg
         time.sleep(3)
@@ -895,6 +1006,8 @@ def main():
     ap.add_argument("--max-bid", type=float, default=None, help="hard max $/GPU-hr cap for --bid (default from config.env: 0.35)")
     ap.add_argument("--max-price", type=float, default=None, help="hard max $/GPU-hr cap for on-demand")
     ap.add_argument("--preset", default="", help="override H3_PRESET on rented pod (e.g. video, real, anime_fast)")
+    ap.add_argument("--fast", action="store_true", help="use slim :fast image tag (skips only LoRA trainer + RTX VFX for faster cold pull)")
+    ap.add_argument("--allow-blocked-geo", action="store_true", help="disable default BLOCKED_COUNTRIES filter (CN,HK,MO,RU,BY,IR)")
     ap.add_argument("--allow-occupied", action="store_true", help="allow bidding on already-occupied interruptible hosts")
     ap.add_argument("--no-open", action="store_true", help="do not auto-open Studio in browser when up finishes")
     a, unknown = ap.parse_known_args()
@@ -906,6 +1019,10 @@ def main():
         cfg["MAX_PRICE"] = str(a.max_price)
     if a.preset:
         cfg["H3_PRESET"] = a.preset.strip()
+    if a.fast:
+        cfg["DOCKER_IMAGE"] = _apply_fast_image_tag(cfg["DOCKER_IMAGE"])
+    if a.allow_blocked_geo:
+        cfg["BLOCKED_COUNTRIES"] = ""
     num_gpus = max(1, int(a.gpus or cfg.get("NUM_GPUS") or 1))
 
     if a.command == "scout":
