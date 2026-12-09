@@ -122,3 +122,21 @@ def test_search_best_deals_filters_cn_and_relaxes_disk_bw_gracefully():
     assert len(deals) == 1
     assert deals[0]["offer"]["id"] == 2
     assert deals[0]["offer"]["geolocation"] == "Dallas, US"
+
+
+def test_my_instances_uses_v1_api_and_paginates():
+    cfg = {**h3.DEFAULTS, "VAST_API_KEY": "test-key"}
+    seen = []
+
+    def fake_rest(_cfg, method, path, body=None, timeout=30, *, api_ver="v0"):
+        seen.append((method, path, api_ver))
+        if not path.endswith("after_token=tok2"):
+            return {"instances": [{"id": 1, "label": h3.LABEL}], "next_token": "tok2"}
+        return {"instances": [{"id": 2, "label": "other"}, {"id": 3, "label": h3.LABEL}], "next_token": None}
+
+    with mock.patch.object(h3, "vast_rest", side_effect=fake_rest):
+        mine = h3.my_instances(cfg)
+
+    assert seen == [("GET", "/instances/", "v1"), ("GET", "/instances/?after_token=tok2", "v1")]
+    assert [i["id"] for i in mine] == [1, 3]
+

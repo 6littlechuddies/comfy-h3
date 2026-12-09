@@ -23,6 +23,7 @@ OUT_ROOT = os.path.join(HERE, "outputs")
 FAST_HOSTS_FILE = os.path.join(HERE, ".fast_hosts.json")
 LAST_RENTAL_FILE = os.path.join(os.path.expanduser("~"), ".h3", "last_rental.json")
 VAST_API_BASE = "https://console.vast.ai/api/v0"
+VAST_API_V1_BASE = "https://console.vast.ai/api/v1"
 PRINT_LOCK = threading.Lock()
 PICK_LOCK = threading.Lock()
 
@@ -164,14 +165,15 @@ def load_config(require_launch_secrets: bool = True):
 
 
 # ---------------------------------------------------------------- Vast REST API v0 (stdlib) + CLI fallback
-def vast_rest(cfg, method: str, path: str, body: dict | None = None, timeout: int = 30):
+def vast_rest(cfg, method: str, path: str, body: dict | None = None, timeout: int = 30, *, api_ver: str = "v0"):
     key = cfg.get("VAST_API_KEY") or find_vast_api_key(cfg)
     if not key:
         raise RuntimeError(
             "No Vast API key found. Paste your key from https://cloud.vast.ai/account into "
             "launcher/config.env (VAST_API_KEY=...) or ~/.vast_api_key (or set $env:VAST_API_KEY)."
         )
-    url = f"{VAST_API_BASE}{path}"
+    base = VAST_API_V1_BASE if api_ver == "v1" else VAST_API_BASE
+    url = f"{base}{path}"
     data = json.dumps(body).encode("utf-8") if body is not None else None
     headers = {
         "Authorization": f"Bearer {key}",
@@ -217,7 +219,16 @@ def _api_gpu_name(name: str) -> str:
 
 def show_instance(cfg, iid):
     try:
-        d = vast_rest(cfg, "GET", f"/instances/{iid}/") if _use_rest(cfg) else vast_cli("show", "instance", str(iid))
+        if _use_rest(cfg):
+            try:
+                d = vast_rest(cfg, "GET", f"/instances/{iid}/")
+            except RuntimeError as e:
+                if "HTTP 410" in str(e):
+                    d = vast_rest(cfg, "GET", f"/instances/{iid}/", api_ver="v1")
+                else:
+                    raise
+        else:
+            d = vast_cli("show", "instance", str(iid))
     except RuntimeError:
         return None
     if isinstance(d, dict) and "instances" in d:
@@ -228,9 +239,20 @@ def show_instance(cfg, iid):
 
 
 def my_instances(cfg, all_instances: bool = False):
-    d = vast_rest(cfg, "GET", "/instances/") if _use_rest(cfg) else (vast_cli("show", "instances") or [])
-    if isinstance(d, dict):
-        d = d.get("instances", [])
+    if _use_rest(cfg):
+        items = []
+        token = None
+        for _ in range(10):
+            qs = f"?after_token={urllib.parse.quote(str(token))}" if token else ""
+            d = vast_rest(cfg, "GET", f"/instances/{qs}", api_ver="v1")
+            batch = d.get("instances", []) if isinstance(d, dict) else (d or [])
+            items.extend(batch)
+            token = d.get("next_token") if isinstance(d, dict) else None
+            if not token:
+                break
+        d = items
+    else:
+        d = vast_cli("show", "instances") or []
     if all_instances:
         return list(d or [])
     return [i for i in (d or []) if (i.get("label") or "") == LABEL]
