@@ -93,6 +93,9 @@ vae               https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/m
 loras             https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors
 # FL2VA: better image quality; used by first/last-frame videos and the H3 Still workflows
 diffusion_models  https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors
+# Pika H3 Flex 6-step LoRAs (Comfy-Org/MiniMax-H3, 1.96 GB each; lcm + 6-step ManualSigmas, beats 35-step base at 3x speed)
+loras             https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/loras/pika_h3_flex_ref2va_v1_bf16.safetensors
+loras             https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/loras/pika_h3_flex_fl2va_v1_bf16.safetensors
 # Turbo LoRA used by the H3 Still workflows (strength ~0.38, 20 steps, er_sde)
 loras/minimax     https://huggingface.co/larryvrh/MiniMax-H3-Turbo-Lora/resolve/main/minimax_h3_turbo_v4_step600_ema.safetensors
 # Character swap (huggingface.co/akatz-ai/MiniMax-H3-Character-Swap-LoRA, v1.5, 155 MB; MiniMax H3 Community License): replaces
