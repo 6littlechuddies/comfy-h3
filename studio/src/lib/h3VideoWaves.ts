@@ -2,7 +2,7 @@
 // Talks directly to /studio-api/h3-waves* on scripts/studio_server.py.
 import type { FileRef } from "./api";
 
-export type H3WaveEngine = "budget_clean" | "fast_hero_fl2va" | "hero_fl2va" | "fast_eros";
+export type H3WaveEngine = "pika_flex_fl2va" | "pika_flex_ref2va" | "budget_clean" | "fast_hero_fl2va" | "hero_fl2va" | "fast_eros";
 export type H3PartnerSkin = "auto" | "white" | "bbc";
 export type H3EnvMode = "match_anchor" | "char_world";
 export type H3AudioEngine = "mmaudio_nsfw" | "mmaudio_base" | "h3_native" | "muted_hover";
@@ -222,6 +222,7 @@ export interface H3WaveRunStatus {
 
 export interface H3WaveEnv {
   has_h3_i2v: boolean;
+  has_h3_r2v?: boolean;
   has_refmod: boolean;
   has_fbc: boolean;
   has_easycache?: boolean;
@@ -231,7 +232,10 @@ export interface H3WaveEnv {
   has_flashvsr?: boolean;
   models: {
     fl2va?: boolean;
+    ref2va?: boolean;
     eros?: boolean;
+    pika_flex_fl2va?: boolean;
+    pika_flex_ref2va?: boolean;
     vae_fp16?: boolean;
     vae_int8?: boolean;
     audio_vae?: boolean;

@@ -14044,7 +14044,11 @@ _H3_WAVES_MTIME: float = 0.0
 H3_WAVE_RUNS: dict[str, dict] = {}
 
 _H3_FL2VA_UNET = "minimax_h3_fl2va_pruned_int8_convrot.safetensors"
+_H3_REF2VA_UNET = "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
 _H3_EROS_UNET = "h3ErosMax_beta6_int8.safetensors"
+_H3_PIKA_FLEX_FL2VA_LORA = "pika_h3_flex_fl2va_v1_bf16.safetensors"
+_H3_PIKA_FLEX_REF2VA_LORA = "pika_h3_flex_ref2va_v1_bf16.safetensors"
+_H3_PIKA_FLEX_SIGMAS = "1.0, 0.972973, 0.923077, 0.8, 0.571429, 0.333333, 0.0"
 _H3_CLIP = "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
 _H3_VAE_FP16 = "minimax_h3_video_vae_fp16.safetensors"
 _H3_VAE_INT8 = "minimax_h3_video_vae_int8_convrot.safetensors"
@@ -14879,6 +14883,7 @@ async def _h3_wave_comfy_info(session: aiohttp.ClientSession) -> dict:
     llm_mmprojs: dict[str, str] = {}
     flags = {
         "has_h3_i2v": False,
+        "has_h3_r2v": False,
         "has_refmod": False,
         "has_fbc": False,
         "has_easycache": False,
@@ -14920,6 +14925,7 @@ async def _h3_wave_comfy_info(session: aiohttp.ClientSession) -> dict:
         _fetch_combo("LLMTextProcessor", "model", llm_models),
         _fetch_combo("LLMTextProcessor", "mmproj", llm_mmprojs),
         _check_node("MiniMaxH3ImageToVideo", "has_h3_i2v"),
+        _check_node("MiniMaxH3ReferenceToVideo", "has_h3_r2v"),
         _check_node("MiniMaxH3RefModExtract", "has_refmod"),
         _check_node("ApplyMiniMaxH3FirstBlockCache", "has_fbc"),
         _check_node("EasyCache", "has_easycache"),
@@ -14976,7 +14982,10 @@ async def _h3_wave_comfy_info(session: aiohttp.ClientSession) -> dict:
         **flags,
         "models": {
             "fl2va": bool(_wave_resolve_asset(_H3_FL2VA_UNET, unets)),
+            "ref2va": bool(_wave_resolve_asset(_H3_REF2VA_UNET, unets)),
             "eros": bool(_wave_resolve_asset(_H3_EROS_UNET, unets)),
+            "pika_flex_fl2va": bool(_wave_resolve_asset(_H3_PIKA_FLEX_FL2VA_LORA, loras)),
+            "pika_flex_ref2va": bool(_wave_resolve_asset(_H3_PIKA_FLEX_REF2VA_LORA, loras)),
             "vae_fp16": bool(_wave_resolve_asset(_H3_VAE_FP16, vaes)),
             "vae_int8": bool(_wave_resolve_asset(_H3_VAE_INT8, vaes)),
             "audio_vae": bool(_wave_resolve_asset(_H3_AUDIO_VAE, vaes)),
@@ -15029,9 +15038,12 @@ def _h3_wave_build_graph(
     refmod_inps: list[str] | None = None,
     last_frame_inp: str | None = None,
 ) -> dict:
-    """Build verified MiniMax H3 ComfyUI graph (Budget Clean 0.55MP/6s | Fast Hero 0.70MP/8s | Ultra Hero 1.25MP/10s | Eros Max β6) with RefMod + MMAudio 44kHz V2A."""
+    """Build verified MiniMax H3 ComfyUI graph (Pika Flex 6st FL2VA/Ref2VA | Budget Clean | Fast Hero | Ultra Hero | Eros Max) with crop='center' zero-squish, RefMod, MMAudio 44kHz & FlashVSR+ 2x."""
     engine = str(opts.get("engine") or "fast_hero_fl2va").strip().lower()
     is_eros = engine in ("fast_eros", "eros", "eros_max")
+    is_pika_fl = engine in ("pika_flex_fl2va", "pika_fl2va", "pika_flex")
+    is_pika_r2v = engine in ("pika_flex_ref2va", "pika_ref2va", "pika_r2v")
+    is_pika = is_pika_fl or is_pika_r2v
     is_budget = engine in ("budget_clean", "budget", "clean_6s")
     is_fast_hero = engine in ("fast_hero_fl2va", "fast_hero", "hover_v5")
     unets = env.get("unets") or {}
@@ -15043,6 +15055,8 @@ def _h3_wave_build_graph(
     if is_eros:
         unet = _wave_resolve_asset(_H3_EROS_UNET, unets) or _wave_resolve_asset(_H3_FL2VA_UNET, unets) or _H3_EROS_UNET
         is_eros = "eros" in unet.lower()
+    elif is_pika_r2v:
+        unet = _wave_resolve_asset(_H3_REF2VA_UNET, unets) or _H3_REF2VA_UNET
     else:
         unet = _wave_resolve_asset(_H3_FL2VA_UNET, unets) or _H3_FL2VA_UNET
 
@@ -15053,25 +15067,30 @@ def _h3_wave_build_graph(
 
     dur_override = opts.get("duration_sec")
     dur_sec = float(dur_override) if dur_override else float(shot.get("durationSec") or 10)
-    # Anti-OOM & anti-drift duration cap (default: 6s on Budget Clean / Eros, 8s on Fast Hero, 10s on Ultra Hero; 0 = uncapped source)
+    # Anti-OOM & anti-drift duration cap (default: 6s on Pika Flex / Budget Clean / Eros, 8s on Fast Hero, 10s on Ultra Hero; 0 = uncapped source)
     max_dur = opts.get("max_duration_sec")
     if max_dur is None and not dur_override:
-        max_dur = 6 if (is_budget or is_eros) else (8 if is_fast_hero else 10)
+        max_dur = 6 if (is_pika or is_budget or is_eros) else (8 if is_fast_hero else 10)
     if max_dur is not None and float(max_dur) > 0:
         dur_sec = min(dur_sec, float(max_dur))
     length = _h3_wave_frames(dur_sec)
 
     aspect = str(opts.get("aspect") or "9:16")
-    default_mp = 0.60 if is_eros else (0.55 if is_budget else (0.70 if is_fast_hero else 1.25))
+    default_mp = 0.59 if is_pika else (0.60 if is_eros else (0.55 if is_budget else (0.70 if is_fast_hero else 1.25)))
     mp = float(opts.get("megapixels") or default_mp)
     width, height = _h3_wave_size(aspect, mp)
 
-    if opts.get("steps"):
-        steps = max(8, min(45, int(opts["steps"])))
+    if is_pika:
+        steps = 6
+        sampler_name = "lcm"
+        scheduler_name = "simple"
     else:
-        steps = 12 if is_eros else (20 if (is_fast_hero or is_budget) else 25)
-    sampler_name = str(opts.get("sampler") or ("er_sde" if is_eros else "res_multistep"))
-    scheduler_name = str(opts.get("scheduler") or "simple")
+        if opts.get("steps"):
+            steps = max(8, min(45, int(opts["steps"])))
+        else:
+            steps = 12 if is_eros else (20 if (is_fast_hero or is_budget) else 25)
+        sampler_name = str(opts.get("sampler") or ("er_sde" if is_eros else "res_multistep"))
+        scheduler_name = str(opts.get("scheduler") or "simple")
 
     # Resolve effective audio engine (gracefully falls back to h3_native if MMAudio isn't downloaded on rental yet)
     req_audio = str(opts.get("audio_engine") or "mmaudio_nsfw").strip().lower()
@@ -15131,6 +15150,12 @@ def _h3_wave_build_graph(
     recipe_key = "fastRecipe" if is_eros else "heroRecipe"
     wave_loras = ((wave or {}).get(recipe_key) or {}).get("loras") or []
 
+    # Pika H3 Flex 6-step distilled LoRA (Arm 1 Ref2VA / Arm 2 FL2VA — 3x faster & sharper than 35st base!)
+    if is_pika_r2v:
+        _try_lora(_H3_PIKA_FLEX_REF2VA_LORA, 1.0)
+    elif is_pika_fl:
+        _try_lora(_H3_PIKA_FLEX_FL2VA_LORA, 1.0)
+
     # Respect calibrated per-wave h3-realism-people weight (0.45-0.55 on heavy explicit waves to stay <= 2.20 total; 0.75 on clean Wave V10)
     if opts.get("use_realism_lora", True):
         wave_real = next((lr for lr in wave_loras if isinstance(lr, dict) and "h3-realism-people" in str(lr.get("name") or "").lower()), None)
@@ -15166,6 +15191,9 @@ def _h3_wave_build_graph(
 
     # Inject active LoRA trigger words (e.g. `dynv2` when H3_Motion_BoosterV2 is actually loaded) right after `r34l1sm, `
     eff_prompt = prompt
+    # Guard: NEVER leave literal `r34l1sm` inside spoken Ref2VA prompts (H3's audio branch vocalizes it as gibberish at 00:00!)
+    if is_pika_r2v and ("<d>" in eff_prompt.lower() or opts.get("ref_audio_inp")):
+        eff_prompt = re.sub(r"(?i)\br34l1sm\b\s*,?\s*", "", eff_prompt).strip()
     for trig in loaded_triggers:
         if trig and trig.lower() != "r34l1sm" and not re.search(rf"\b{re.escape(trig)}\b", eff_prompt, flags=re.I):
             if re.match(r"^r34l1sm,\s*", eff_prompt, flags=re.I):
@@ -15177,17 +15205,17 @@ def _h3_wave_build_graph(
     if is_eros and env.get("has_sigma_shift", True):
         sh_id = add("MiniMaxH3SigmaShift", {"model": model, "shift_video": 10, "shift_audio": 3}, "Eros Max 10/3 Shift")
         model = [sh_id, 0]
-    elif eff_audio == "h3_native" and env.get("has_sigma_shift", False):
+    elif not is_pika and eff_audio == "h3_native" and env.get("has_sigma_shift", False):
         sh_id = add("MiniMaxH3SigmaShift", {"model": model, "shift_video": 12, "shift_audio": 3}, "Clean Audio Shift 12/3")
         model = [sh_id, 0]
 
-    # Speedup Cache: Adaptive EasyCache (0.12 on fast-motion V1-V5 to prevent wet-skin smear; 0.15 Hover-V5 on V6-V10) OR First-Block Cache
+    # Speedup Cache: Adaptive EasyCache / First-Block Cache (skipped on 6-step distilled Pika Flex which needs every step!)
     _high_motion_wave = ak in ("oral_deepthroat", "cumshot_finish", "doggy_rear_anal", "cowgirl_riding", "missionary_press")
     ec_thresh = 0.12 if _high_motion_wave else 0.15
     ec_start = 0.25 if _high_motion_wave else 0.20
     ec_end = 0.88 if _high_motion_wave else 0.90
     cache_mode = str(opts.get("cache_mode") or ("auto" if opts.get("first_block_cache", True) else "off")).strip().lower()
-    if cache_mode != "off" and not is_eros:
+    if cache_mode != "off" and not is_eros and not is_pika:
         prefer_easy = cache_mode == "easycache" or (cache_mode == "auto" and (is_fast_hero or is_budget) and env.get("has_easycache"))
         if prefer_easy and env.get("has_easycache"):
             ec_id = add(
@@ -15226,35 +15254,68 @@ def _h3_wave_build_graph(
 
     clip_id = add("CLIPLoader", {"clip_name": clip_name, "type": "minimax", "device": "default"}, "H3 Qwen3-VL TE")
     vae_id = add("VAELoader", {"vae_name": vae_name}, "H3 Video VAE FP16")
-    avae_id = add("VAELoader", {"vae_name": audio_vae_name}, "H3 Audio VAE") if eff_audio == "h3_native" else None
+    avae_id = add("VAELoader", {"vae_name": audio_vae_name}, "H3 Audio VAE") if (is_pika_r2v or eff_audio == "h3_native") else None
 
-    first_id = add("LoadImage", {"image": anchor_inp}, "Anchor Frame (<Picture 1>)")
-    i2v_inputs: dict = {
-        "clip": [clip_id, 0],
-        "vae": [vae_id, 0],
-        "prompt": eff_prompt,
-        "width": width,
-        "height": height,
-        "length": length,
-        "first_frame": [first_id, 0],
-    }
-    if last_frame_inp:
-        if last_frame_inp == anchor_inp:
+    if is_pika_r2v:
+        # Arm 1 Dynamic Camera Ref2VA: pre-scale refs to 0.65 MP + ref_image_size="match" (fast attention, zero stretch!)
+        r2v_inputs: dict = {
+            "clip": [clip_id, 0],
+            "vae": [vae_id, 0],
+            "audio_vae": [avae_id, 0],
+            "prompt": eff_prompt,
+            "width": width,
+            "height": height,
+            "length": length,
+            "ref_image_size": "match",
+        }
+        ref_list = [anchor_inp] + [x for x in (opts.get("extra_ref_images") or []) if x][:3]
+        for idx_ref, r_inp in enumerate(ref_list):
+            r_ld = add("LoadImage", {"image": r_inp}, f"Ref2VA Picture {idx_ref + 1}")
+            r_sc = add("ImageScaleToTotalPixels", {"image": [r_ld, 0], "upscale_method": "lanczos", "megapixels": 0.65, "resolution_steps": 16}, f"Ref2VA Scale {idx_ref + 1}")
+            r2v_inputs[f"ref_images.ref_image_{idx_ref}"] = [r_sc, 0]
+        if opts.get("ref_audio_inp"):
+            ra_id = add("LoadAudio", {"audio": str(opts["ref_audio_inp"])}, "Ref2VA Voice Anchor")
+            r2v_inputs["ref_audios.ref_audio_0"] = [ra_id, 0]
+        cond_id = add("MiniMaxH3ReferenceToVideo", r2v_inputs, "H3 Pika Flex Ref2VA")
+    else:
+        # Universal Squish Fix: ALWAYS center-crop 2:3/3:4 anchors to exact target (width, height) before MiniMaxH3ImageToVideo!
+        first_raw = add("LoadImage", {"image": anchor_inp}, "Anchor Frame (<Picture 1>)")
+        first_id = add(
+            "ImageScale",
+            {"image": [first_raw, 0], "upscale_method": "lanczos", "width": width, "height": height, "crop": "center"},
+            "Squish-Free Center Crop",
+        )
+        i2v_inputs: dict = {
+            "clip": [clip_id, 0],
+            "vae": [vae_id, 0],
+            "prompt": eff_prompt,
+            "width": width,
+            "height": height,
+            "length": length,
+            "first_frame": [first_id, 0],
+        }
+        if last_frame_inp:
+            if last_frame_inp == anchor_inp:
+                i2v_inputs["last_frame"] = [first_id, 0]
+            else:
+                last_raw = add("LoadImage", {"image": last_frame_inp}, "End Frame")
+                last_id = add(
+                    "ImageScale",
+                    {"image": [last_raw, 0], "upscale_method": "lanczos", "width": width, "height": height, "crop": "center"},
+                    "Squish-Free End Crop",
+                )
+                i2v_inputs["last_frame"] = [last_id, 0]
+        elif opts.get("loop_back_to_first"):
             i2v_inputs["last_frame"] = [first_id, 0]
-        else:
-            last_id = add("LoadImage", {"image": last_frame_inp}, "End Frame")
-            i2v_inputs["last_frame"] = [last_id, 0]
-    elif opts.get("loop_back_to_first"):
-        i2v_inputs["last_frame"] = [first_id, 0]
 
-    cond_id = add("MiniMaxH3ImageToVideo", i2v_inputs, "H3 ImageToVideo")
+        cond_id = add("MiniMaxH3ImageToVideo", i2v_inputs, "H3 ImageToVideo")
     pos: list = [cond_id, 0]
 
     # Hardware Cosplay Face & Motif Identity Lock via MiniMaxH3RefModExtract + MiniMaxH3RefModApply
-    # Lean 1-ref 768px on Fast Hero / Budget Clean / Eros (~15-20% faster than 2x 1024px since <Picture 1> is already her Cosplay-50 still);
-    # Budget Clean defaults RefMod OFF unless explicitly enabled or multi-angle cut is active.
-    is_lean_refmod = is_fast_hero or is_budget or is_eros
-    default_refmod_on = (not is_budget) or bool(opts.get("multi_angle_cut")) or bool(shot.get("isMultiAngle"))
+    # Lean 1-ref 768px on Fast Hero / Budget Clean / Pika Flex / Eros (~15-20% faster than 2x 1024px since <Picture 1> is already her Cosplay-50 still);
+    # Budget Clean & Pika Flex default RefMod OFF unless explicitly enabled or multi-angle cut is active.
+    is_lean_refmod = is_fast_hero or is_budget or is_eros or is_pika
+    default_refmod_on = (not is_budget and not is_pika) or bool(opts.get("multi_angle_cut")) or bool(shot.get("isMultiAngle"))
     use_refmod = bool(opts.get("refmod_enabled", default_refmod_on)) and bool(refmod_inps) and bool(env.get("has_refmod", False))
     if use_refmod:
         copies = max(1, min(3, int(opts.get("refmod_copies") or 1)))
@@ -15302,7 +15363,10 @@ def _h3_wave_build_graph(
     samp_id = add("KSamplerSelect", {"sampler_name": sampler_name})
     noise_id = add("RandomNoise", {"noise_seed": int(seed)})
     guider_id = add("BasicGuider", {"model": model, "conditioning": pos})
-    sigmas_id = add("BasicScheduler", {"model": model, "scheduler": scheduler_name, "steps": steps, "denoise": 1})
+    if is_pika:
+        sigmas_id = add("ManualSigmas", {"sigmas": _H3_PIKA_FLEX_SIGMAS}, "Pika Flex 6-step sigmas")
+    else:
+        sigmas_id = add("BasicScheduler", {"model": model, "scheduler": scheduler_name, "steps": steps, "denoise": 1})
     out_id = add(
         "SamplerCustomAdvanced",
         {
@@ -15328,7 +15392,8 @@ def _h3_wave_build_graph(
     fvsr_proj = _wave_resolve_asset(_H3_FLASHVSR_LQ_PROJ, fvsr_map)
     fvsr_prompt = _wave_resolve_asset(_H3_FLASHVSR_PROMPT, fvsr_map)
     fvsr_tcd = _wave_resolve_asset(_H3_FLASHVSR_TCD, fvsr_map)
-    if opts.get("flashvsr_2x") and env.get("has_flashvsr") and fvsr_dit and fvsr_proj and fvsr_prompt and fvsr_tcd:
+    want_flashvsr = opts.get("flashvsr_2x") if opts.get("flashvsr_2x") is not None else is_pika
+    if want_flashvsr and env.get("has_flashvsr") and fvsr_dit and fvsr_proj and fvsr_prompt and fvsr_tcd:
         fw, fh = _h3_flashvsr_size(width, height)
         fm_id = add(
             "FlashVSR_SM_Model",

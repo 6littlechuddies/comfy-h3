@@ -194,7 +194,13 @@ export const useH3VideoWaves = create<H3VideoWavesStore>((set, get) => ({
     set((s) => {
       const next = { ...s.options, ...patch };
       if (patch.engine && patch.engine !== s.options.engine) {
-        if (patch.engine === "budget_clean") {
+        if (patch.engine === "pika_flex_fl2va" || patch.engine === "pika_flex_ref2va") {
+          next.steps = 6;
+          next.megapixels = 0.59;
+          next.max_duration_sec = 6;
+          next.refmod_enabled = next.multi_angle_cut;
+          next.flashvsr_2x = true;
+        } else if (patch.engine === "budget_clean") {
           next.steps = 20;
           next.megapixels = 0.55;
           next.max_duration_sec = 6;
@@ -344,13 +350,17 @@ export function H3VideoWaveTopBar() {
             {st.options.refmod_enabled ? `REFMOD ${Math.round(st.options.refmod_retention * 100)}% + MOTIF LOCK` : "MOTIF LOCK"}
           </span>
           <span className="rounded-full border border-line px-2 py-[1px] text-[10px] text-muted">
-            {st.options.engine === "budget_clean"
-              ? `BUDGET CLEAN · ${st.options.steps}st · FP16 VAE`
-              : st.options.engine === "fast_eros"
-                ? `EROS MAX β6 · ${st.options.steps}st`
-                : st.options.engine === "fast_hero_fl2va"
-                  ? `FAST HERO · ${st.options.steps}st · FP16 VAE`
-                  : `ULTRA HERO · ${st.options.steps}st · FP16 VAE`} · {width}×{height}
+            {st.options.engine === "pika_flex_fl2va"
+              ? `PIKA FLEX FL2VA · 6st · FP16 VAE`
+              : st.options.engine === "pika_flex_ref2va"
+                ? `PIKA FLEX REF2VA · 6st · FP16 VAE`
+                : st.options.engine === "budget_clean"
+                  ? `BUDGET CLEAN · ${st.options.steps}st · FP16 VAE`
+                  : st.options.engine === "fast_eros"
+                    ? `EROS MAX β6 · ${st.options.steps}st`
+                    : st.options.engine === "fast_hero_fl2va"
+                      ? `FAST HERO · ${st.options.steps}st · FP16 VAE`
+                      : `ULTRA HERO · ${st.options.steps}st · FP16 VAE`} · {width}×{height}
             {st.options.flashvsr_2x ? (st.options.flashvsr_downsample_720p ? " → 2×→720p SS" : " → 2× FlashVSR+") : ""}
             {st.options.vision_enhance ? " · VISION PROMPT" : ""}
             {st.options.max_duration_sec > 0 ? ` · ≤${st.options.max_duration_sec}s` : ""} ·{" "}
@@ -482,6 +492,8 @@ export function H3VideoWaveDrawer() {
           value={st.options.engine}
           onChange={(v) => st.setOptions({ engine: v })}
           options={[
+            { value: "pika_flex_fl2va", label: "Pika FL2VA 6st" },
+            { value: "pika_flex_ref2va", label: "Pika Ref2VA 6st" },
             { value: "budget_clean", label: "Budget 6s" },
             { value: "fast_hero_fl2va", label: "Fast Hero" },
             { value: "hero_fl2va", label: "Ultra 25st" },
@@ -518,10 +530,10 @@ export function H3VideoWaveDrawer() {
             <span className="text-[11px] text-dim">Steps</span>
             <input
               type="number"
-              min={8}
+              min={6}
               max={45}
               value={st.options.steps}
-              onChange={(e) => st.setOptions({ steps: Math.max(8, Math.min(45, Number(e.target.value) || 20)) })}
+              onChange={(e) => st.setOptions({ steps: Math.max(6, Math.min(45, Number(e.target.value) || 20)) })}
               className="inset h-8 border px-2 font-mono text-[12px]"
             />
           </label>
@@ -533,6 +545,7 @@ export function H3VideoWaveDrawer() {
               className="inset h-8 border px-1.5 font-mono text-[12px]"
             >
               <option value={0.55}>0.55 MP (576×1024 · Budget)</option>
+              <option value={0.59}>0.59 MP (576×1024 · Pika Flex)</option>
               <option value={0.6}>0.60 MP</option>
               <option value={0.7}>0.70 MP (Hover V5)</option>
               <option value={0.85}>0.85 MP (Crisp Full-Screen)</option>
@@ -777,6 +790,8 @@ export function H3VideoWaveDrawer() {
         <div className="flex flex-wrap gap-1 border-t border-line pt-2 text-[10.5px]">
           {[
             ["FL2VA", st.env.models.fl2va],
+            ["Ref2VA", st.env.models.ref2va],
+            ["Pika Flex", st.env.models.pika_flex_fl2va && st.env.models.pika_flex_ref2va],
             ["Eros β6", st.env.models.eros],
             ["FP16 VAE", st.env.models.vae_fp16],
             ["RefMod", st.env.has_refmod],
