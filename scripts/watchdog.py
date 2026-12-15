@@ -11,7 +11,7 @@ billing you. The Studio warns 5 minutes before, with "Keep it on". It never thro
     is released, the disk and your outputs are kept (small daily storage fee) until you start the
     instance again to download them, then destroy it.
 """
-import json, os, subprocess, time, urllib.request
+import json, os, subprocess, time, urllib.error, urllib.request
 
 COMFY = "http://127.0.0.1:18188"
 PUBLIC_PORT = "8188"
@@ -159,6 +159,16 @@ def studio_upkeep(state_sig):
     return state_sig
 
 
+def _read_rev(name: str) -> str:
+    env_v = os.environ.get(f"H3_{name}", "").strip()
+    if env_v:
+        return env_v
+    try:
+        return open(f"/opt/h3/{name}", encoding="utf-8").read().strip() or "dev"
+    except OSError:
+        return "dev"
+
+
 def write_status(idle_s, tab_open, busy, sig, claude=False, dl=False):
     left = max(0, int(IDLE_MINUTES * 60 - idle_s)) if IDLE_MINUTES > 0 else None
     msg = "ComfyUI is up" + (" · generating" if busy else "") + (" · downloading models" if dl else "") + (" · browser tab open" if tab_open else "") + (" · Claude is working" if claude else "")
@@ -167,16 +177,48 @@ def write_status(idle_s, tab_open, busy, sig, claude=False, dl=False):
          "idle_limit_s": int(IDLE_MINUTES * 60) if IDLE_MINUTES > 0 else None, "downloading": dl,
          "outputs": sig[0], "backup": REMOTE or None,
          "all_outputs_backed_up": (sig == state["backed_up_sig"]) if REMOTE else None,
-         "last_backup_ok": state["last_backup_ok"], "last_backup_at": state["last_backup_at"]}
+         "last_backup_ok": state["last_backup_ok"], "last_backup_at": state["last_backup_at"],
+         "code_rev": _read_rev("CODE_REV"), "image_rev": _read_rev("IMAGE_REV")}
     tmp = STATUS + ".tmp"
     with open(tmp, "w") as f:
         json.dump(s, f)
     os.replace(tmp, STATUS)
 
 
+def _vast_rest_action(action: str) -> bool:
+    """Direct Vast REST self-destroy/stop with automatic HTTP 410 v0->v1 fallback (immune to stale vastai CLI)."""
+    key = os.environ.get("CONTAINER_API_KEY", "").strip()
+    if not key or not CID:
+        return False
+    method = "DELETE" if action == "destroy" else "PUT"
+    body = None if action == "destroy" else json.dumps({"state": "stopped"}).encode("utf-8")
+    headers = {"Authorization": f"Bearer {key}", "Accept": "application/json"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    for ver in ("v0", "v1"):
+        url = f"https://console.vast.ai/api/{ver}/instances/{CID}/"
+        req = urllib.request.Request(url, data=body, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                if 200 <= r.status < 300:
+                    print(f"vast REST {action} #{CID} ok ({ver})", flush=True)
+                    return True
+        except urllib.error.HTTPError as e:
+            if e.code == 410 and ver == "v0":
+                continue
+            print(f"!! vast REST {action} #{CID} ({ver}) -> HTTP {e.code}", flush=True)
+            return False
+        except Exception as e:  # noqa: BLE001
+            print(f"!! vast REST {action} #{CID} ({ver}) failed: {e}", flush=True)
+            return False
+    return False
+
+
 def vast(action):
     if not CID:
         print(f"(no CONTAINER_ID; would {action})", flush=True); return
+    if _vast_rest_action(action):
+        return
     cmd = ["vastai", action, "instance", CID] + (["-y"] if action == "destroy" else [])
     if os.environ.get("CONTAINER_API_KEY"):
         cmd += ["--api-key", os.environ["CONTAINER_API_KEY"]]

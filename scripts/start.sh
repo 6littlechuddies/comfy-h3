@@ -43,10 +43,14 @@ if [[ -z "${CONTAINER_ID:-}" && -r /proc/1/environ ]]; then
 fi
 
 # ---- newest Studio code, without rebuilding the image (scripts/self_update.sh; H3_UPDATE=0 turns it off) ----------
+SELF_UPDATE_RC=0
 if [[ "${H3_UPDATED:-}" != "1" && -f /opt/h3/self_update.sh ]]; then
-  bash /opt/h3/self_update.sh; rc=$?
-  if [[ $rc == 10 ]]; then echo "start.sh changed — running the new one"; exec 9>&-; H3_UPDATED=1 exec bash /opt/h3/start.sh; fi
+  bash /opt/h3/self_update.sh; SELF_UPDATE_RC=$?
+  if [[ $SELF_UPDATE_RC == 10 ]]; then echo "start.sh changed — running the new one"; exec 9>&-; H3_UPDATED=1 exec bash /opt/h3/start.sh; fi
 fi
+CODE_REV="$(tr -d '\r\n' </opt/h3/CODE_REV 2>/dev/null || echo dev)"
+IMAGE_REV="$(tr -d '\r\n' </opt/h3/IMAGE_REV 2>/dev/null || echo dev)"
+export H3_CODE_REV="$CODE_REV" H3_IMAGE_REV="$IMAGE_REV" H3_SELF_UPDATE_RC="$SELF_UPDATE_RC"
 
 COMFY_DIR="${COMFY_DIR:-/opt/ComfyUI}"
 RUN=/opt/h3/run
@@ -75,7 +79,8 @@ START_TS=$(date +%s)
 
 status() {  # status <phase> <message> [extra json fields]
   local extra="${3:-}"
-  printf '{"phase":"%s","message":"%s","elapsed_s":%d%s}\n' "$1" "$2" "$(( $(date +%s) - START_TS ))" "${extra:+,$extra}" \
+  printf '{"phase":"%s","message":"%s","elapsed_s":%d,"code_rev":"%s","image_rev":"%s","self_update_rc":%d%s}\n' \
+    "$1" "$2" "$(( $(date +%s) - START_TS ))" "$CODE_REV" "$IMAGE_REV" "$SELF_UPDATE_RC" "${extra:+,$extra}" \
     > "$RUN/status.json.tmp" && mv "$RUN/status.json.tmp" "$RUN/status.json"
   echo "[$(date +%T)] $1: $2"
 }
@@ -83,6 +88,28 @@ status() {  # status <phase> <message> [extra json fields]
 self_destroy() {
   echo "Self-destroying instance ${CONTAINER_ID:-?}: $1"
   if [[ -n "${CONTAINER_ID:-}" ]]; then
+    if [[ -n "${CONTAINER_API_KEY:-}" ]] && python - "$CONTAINER_ID" "$CONTAINER_API_KEY" <<'PY'
+import sys, urllib.error, urllib.request
+cid, key = sys.argv[1], sys.argv[2]
+def call(url):
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {key}", "Accept": "application/json"}, method="DELETE")
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return 200 <= r.status < 300
+try:
+    sys.exit(0 if call(f"https://console.vast.ai/api/v0/instances/{cid}/") else 1)
+except urllib.error.HTTPError as e:
+    if e.code == 410:
+        try:
+            sys.exit(0 if call(f"https://console.vast.ai/api/v1/instances/{cid}/") else 1)
+        except Exception:
+            sys.exit(1)
+    sys.exit(1)
+except Exception:
+    sys.exit(1)
+PY
+    then
+      return 0
+    fi
     vastai destroy instance "$CONTAINER_ID" -y ${CONTAINER_API_KEY:+--api-key "$CONTAINER_API_KEY"} \
       || echo "!! self-destroy failed — the launcher will destroy it"
   fi
@@ -99,7 +126,7 @@ DRIVER_CUDA="$(nvidia-smi 2>/dev/null | grep -oP 'CUDA Version:\s*\K[0-9]+\.[0-9
 TORCH_CUDA="$(python -c 'import torch; print(torch.version.cuda or "")' 2>/dev/null)"
 if [[ -n "$DRIVER_CUDA" && -n "$TORCH_CUDA" ]] && \
    python -c "import sys; d,t=[tuple(map(int,v.split('.')[:2])) for v in sys.argv[1:]]; sys.exit(0 if d<t else 1)" "$DRIVER_CUDA" "$TORCH_CUDA"; then
-  WAIT_MIN=5; [[ "$AUTO_DESTROY_SLOW" == "1" ]] || WAIT_MIN=0
+  WAIT_MIN=1; [[ "$AUTO_DESTROY_SLOW" == "1" ]] || WAIT_MIN=0
   status error "This machine's GPU driver is too old: it supports CUDA $DRIVER_CUDA, the Studio needs $TORCH_CUDA or newer. Destroy it and rent another one - on Vast set Filter Options, Min Cuda Version to $TORCH_CUDA (or pick offers that show Max CUDA $TORCH_CUDA or higher).$([[ $WAIT_MIN -gt 0 ]] && echo " It destroys itself in $WAIT_MIN minutes.")"
   if [[ $WAIT_MIN -gt 0 ]]; then sleep $(( WAIT_MIN * 60 )); self_destroy "GPU driver too old (CUDA $DRIVER_CUDA < $TORCH_CUDA)"; fi
   sleep infinity
@@ -110,7 +137,7 @@ fi
 STUDIO_STATE="$COMFY_DIR/user/default/studio"; mkdir -p "$STUDIO_STATE"
 if [[ -n "${RCLONE_REMOTE:-}" ]]; then
   status restoring "bringing back your settings, characters and LoRA list"
-  timeout 60 rclone copy "${RCLONE_REMOTE%/}/_studio" "$STUDIO_STATE" >/var/log/studio-restore.log 2>&1 \
+  timeout 25 rclone copy "${RCLONE_REMOTE%/}/_studio" "$STUDIO_STATE" --transfers 8 --checkers 8 >/var/log/studio-restore.log 2>&1 \
     && echo "restored Studio settings from backup" || echo "(no Studio settings in backup yet)"
 fi
 export COMFY_DIR

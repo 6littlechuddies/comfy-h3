@@ -1,6 +1,6 @@
 // Model files baked into the image by models.txt. Change here if models.txt changes.
 export const KREA_TE_UNCENSORED = "qwen3VL4BAbliteratedComfyui_v10_full_fp8.safetensors";
-const kreaTE = { uncensored: false };
+const kreaTE = { uncensored: true };
 /** set from the downloads (is the uncensored encoder here?) and your choice (Create → Advanced) */
 export const setKreaTE = (uncensored: boolean) => { kreaTE.uncensored = uncensored; };
 export const KREA_TE_KEY = "h3.kreaTE"; // "stock" = always the stock encoder

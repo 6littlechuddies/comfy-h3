@@ -7,7 +7,7 @@ import { trayIdOf, useTray } from "../lib/tray";
 import type { MentionTarget } from "../components/Mention";
 import { CheckpointPicker } from "../components/Checkpoint";
 import { buildCreate, withTriggers, type LoraPick } from "../lib/graphs";
-import { editGroup, kreaBoostInstalled, syncKreaTE, useDownloads, useGroup } from "../lib/downloads";
+import { editGroup, kreaBoostInstalled, setLater, syncKreaTE, useDownloads, useGroup } from "../lib/downloads";
 import { KREA_BOOST_KEY, KREA_TE_KEY } from "../lib/models";
 import { WriterChoice } from "../components/WriterChoice";
 import { useJobs } from "../lib/jobs";
@@ -680,17 +680,26 @@ function TagsLine({ text, onUse, anime, write, on, preview }: { text: string; on
   );
 }
 
-/** Krea 2's text encoder: the uncensored one (the community's choice — explicit prompts aren't watered down) or the stock one */
+/** Krea 2's text encoder: the uncensored one ships in Group 0 (saves 5 GB/boot); Stock downloads on demand if selected */
 function KreaEncoder() {
-  const g = useDownloads((st) => st.groups.find((x) => x.id === "krea_te"));
+  const gLegacy = useDownloads((st) => st.groups.find((x) => x.id === "krea_te"));
+  const gStock = useDownloads((st) => st.groups.find((x) => x.id === "krea_te_stock"));
   const [stock, setStock] = useState(() => { try { return localStorage.getItem(KREA_TE_KEY) === "stock"; } catch { return false; } });
-  const pick = (v: boolean) => { try { if (v) localStorage.setItem(KREA_TE_KEY, "stock"); else localStorage.removeItem(KREA_TE_KEY); } catch { /* private mode */ } setStock(v); syncKreaTE(); };
-  const here = !g || g.state === "done";
+  const pick = (v: boolean) => {
+    try { if (v) localStorage.setItem(KREA_TE_KEY, "stock"); else localStorage.removeItem(KREA_TE_KEY); } catch { /* private mode */ }
+    setStock(v);
+    if (v && gStock && (gStock.state === "later" || gStock.state === "skipped")) {
+      void setLater("krea_te_stock", false).catch(() => {});
+    }
+    syncKreaTE();
+  };
+  const uncHere = !gLegacy || gLegacy.state === "done";
+  const stockHere = !gStock || gStock.state === "done";
   return (
     <div className="flex flex-col gap-1">
       <Seg label="Text encoder (Krea 2)" value={stock ? "stock" : "uncensored"} onChange={(v) => pick(v === "stock")}
         options={[{ value: "uncensored", label: "Uncensored" }, { value: "stock", label: "Stock" }]} />
-      <p className="-mt-1 text-[11.5px] leading-relaxed text-dim">{stock ? "The stock encoder — it can soften explicit words." : here ? "Uncensored (abliterated Qwen3-VL): explicit prompts are read as written. Used for Create, Edit and swaps." : `Uncensored encoder ${g?.state === "downloading" ? `downloading, ${g.pct}%` : g?.state === "error" ? "failed to download (needs your CivitAI key — status menu → Retry)" : "in line"} — the stock one is used until then.`}</p>
+      <p className="-mt-1 text-[11.5px] leading-relaxed text-dim">{stock ? (stockHere ? "The stock encoder — it can soften explicit words." : `Stock encoder ${gStock?.state === "downloading" ? `downloading, ${gStock.pct}%` : "queued"} — using uncensored until it arrives.`) : uncHere ? "Uncensored (abliterated Qwen3-VL): included in fast boot, explicit prompts are read as written. Used for Create, Edit and swaps." : `Uncensored encoder ${gLegacy?.state === "downloading" ? `downloading, ${gLegacy.pct}%` : gLegacy?.state === "error" ? "failed to download (needs your CivitAI key — status menu → Retry)" : "in line"} — the stock one is used until then.`}</p>
     </div>
   );
 }
