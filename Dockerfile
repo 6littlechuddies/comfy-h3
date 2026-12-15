@@ -89,8 +89,8 @@ RUN pip install torch torchvision torchaudio --index-url $TORCH_INDEX \
     && find $VENV -type d -name __pycache__ -exec rm -rf {} + \
     && rm -rf /root/.cache
 
-# ComfyUI (native MiniMax H3 support is in mainline ComfyUI) — shallow fetch keeps pull size lean
-ARG COMFY_REF=master
+# ComfyUI (native MiniMax H3 support is in mainline ComfyUI) — pinned to a verified commit so upstream pushes cannot silently break schemas
+ARG COMFY_REF=237920dcce5b5c100e91789f9058c486ceeb60cc
 RUN git init $COMFY_DIR && cd $COMFY_DIR \
     && git remote add origin https://github.com/comfyanonymous/ComfyUI.git \
     && git fetch --depth 1 origin "$COMFY_REF" && git checkout -q FETCH_HEAD \
