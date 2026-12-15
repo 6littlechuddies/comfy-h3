@@ -53,6 +53,42 @@ fi
 # Some node requirements drag in a different torch; make sure the CUDA 13 build is still in place.
 python -c "import torch; assert torch.version.cuda and torch.version.cuda.startswith('13.'), torch.version.cuda; print('torch', torch.__version__, 'cuda', torch.version.cuda)"
 
+# Guard ComfyUI-RMBG against multi-GPU race at image build time (start.sh also keeps an idempotent fallback):
+python - "$COMFY_DIR/custom_nodes/ComfyUI-RMBG/py/AILab_BiRefNet.py" <<'PY'
+import os, sys
+ap = sys.argv[1]
+if os.path.isfile(ap):
+    a = open(ap, "r", encoding="utf-8").read()
+    old = (
+        "                with open(model_path, 'r', encoding='utf-8') as f:\n"
+        "                    model_content = f.read()\n"
+        "                model_content = model_content.replace(\"from .BiRefNet_config\", \"from BiRefNet_config\")\n"
+        "                model_content = model_content.replace(\n"
+        "                    \"attn = attn.view(B_ // nW, nW, self.num_heads, N, N) + mask.unsqueeze(1).unsqueeze(0)\",\n"
+        "                    \"attn = attn.view(B_ // nW, nW, self.num_heads, N, N) + mask.to(attn.dtype).unsqueeze(1).unsqueeze(0)\"\n"
+        "                )\n"
+        "                with open(model_path, 'w', encoding='utf-8') as f:\n"
+        "                    f.write(model_content)"
+    )
+    new = (
+        "                with open(model_path, 'r', encoding='utf-8') as f:\n"
+        "                    orig_content = f.read()\n"
+        "                model_content = orig_content.replace(\"from .BiRefNet_config\", \"from BiRefNet_config\")\n"
+        "                model_content = model_content.replace(\n"
+        "                    \"attn = attn.view(B_ // nW, nW, self.num_heads, N, N) + mask.unsqueeze(1).unsqueeze(0)\",\n"
+        "                    \"attn = attn.view(B_ // nW, nW, self.num_heads, N, N) + mask.to(attn.dtype).unsqueeze(1).unsqueeze(0)\"\n"
+        "                )\n"
+        "                if model_content != orig_content and 'class BiRefNet' in model_content:\n"
+        "                    tmp_p = f\"{model_path}.{os.getpid()}.tmp\"\n"
+        "                    with open(tmp_p, 'w', encoding='utf-8') as f:\n"
+        "                        f.write(model_content)\n"
+        "                    os.replace(tmp_p, model_path)"
+    )
+    if old in a:
+        open(ap, "w", encoding="utf-8").write(a.replace(old, new, 1))
+        print("pre-patched AILab_BiRefNet.py for multi-GPU atomic write")
+PY
+
 # Trim caches and bytecode generated during custom node installs to keep the container image lean.
 find "${VENV:-/opt/venv}" "$COMFY_DIR/custom_nodes" -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
 rm -rf /root/.cache /tmp/pip-* 2>/dev/null || true

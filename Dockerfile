@@ -34,7 +34,11 @@ RUN npm ci --no-audit --no-fund
 COPY studio/ ./
 RUN npm run build
 
-FROM nvidia/cuda:12.8.1-runtime-ubuntu24.04
+# Lean CUDA 12.8 base (~100 MB) + only the two CUDA 12.8 runtime libs (cudart + cublas) needed by
+# llama-cli and llama-cpp-python — saves ~950 MB compressed (~2.2 GB extracted) of unused cuFFT/cuSOLVER/
+# cuSPARSE/NPP vs nvidia/cuda:12.8.1-runtime while PyTorch bundles its own CUDA 13 stack. Both llama
+# binaries are verified with ldd below so missing libs fail the build immediately.
+FROM nvidia/cuda:12.8.1-base-ubuntu24.04 AS core
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
@@ -43,9 +47,10 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PATH=/opt/venv/bin:$PATH \
     COMFY_DIR=/opt/ComfyUI
 
-# System packages: python, build tools (Triton/SageAttention JIT needs gcc + headers),
+# System packages: CUDA 12.8 minimal runtime for llama.cpp, python, build tools (Triton/SageAttention JIT),
 # aria2 for fast parallel downloads, ssh so Vast's SSH button works, iproute2 procps for the idle watchdog.
 RUN apt-get update && apt-get install -y --no-install-recommends \
+        cuda-cudart-12-8 libcublas-12-8 \
         python3 python3-venv python3-dev build-essential git curl ca-certificates \
         aria2 ffmpeg libgl1 libglib2.0-0 openssh-server tini jq unzip iproute2 procps libgomp1 tmux \
     && rm -rf /var/lib/apt/lists/*
@@ -82,10 +87,26 @@ RUN python3 -m venv $VENV && pip install --upgrade pip wheel setuptools
 
 # PyTorch built for CUDA 13.0: ComfyUI's optimized kernels (comfy_kitchen CUDA backend, used for
 # H3's INT8/NVFP4 weights) need cu130+; on cu128 it falls back to a slower, more memory-hungry path.
-# Requires Vast hosts with "Max CUDA" 13.0 or higher. (PyTorch bundles its own CUDA 13 cuDNN, so the
-# base image does not need the duplicate 1 GB libcudnn9-cuda-12 package.)
+# Split into 3 balanced ~1 GB layers (dynamic resolution from pip --report, zero stale pins) so Docker
+# pulls and extracts them in parallel instead of blocking/retrying on a single 3.05 GB layer.
 ARG TORCH_INDEX=https://download.pytorch.org/whl/cu130
+RUN pip install --dry-run --ignore-installed --report /tmp/torch-plan.json \
+        torch torchvision torchaudio --index-url $TORCH_INDEX \
+    && python -c "import json; plan=json.load(open('/tmp/torch-plan.json')); heavy,rest=[],[]; [((heavy if n.startswith(('nvidia-cudnn','nvidia-cublas','nvidia-nccl','nvidia-nvshmem')) else rest).append(f'{n}=={v}') if (n.startswith('nvidia-') or n in ('triton','pytorch-triton')) else None) for item in plan.get('install',[]) for n,v in [(((item.get('metadata') or {}).get('name') or '').lower().replace('_','-'), (item.get('metadata') or {}).get('version') or '')] if n and v]; open('/tmp/torch-cuda-a.txt','w').write(('\n'.join(sorted(set(heavy)))+'\n') if heavy else ''); open('/tmp/torch-cuda-b.txt','w').write(('\n'.join(sorted(set(rest)))+'\n') if rest else ''); print(f'torch split: cuda-a={len(heavy)}, cuda-b={len(rest)}')"
+RUN if [ -s /tmp/torch-cuda-a.txt ]; then \
+        pip install --no-deps --index-url $TORCH_INDEX --extra-index-url https://pypi.org/simple -r /tmp/torch-cuda-a.txt; \
+    fi \
+    && find $VENV -type d -name __pycache__ -exec rm -rf {} + \
+    && rm -rf /root/.cache
+RUN if [ -s /tmp/torch-cuda-b.txt ]; then \
+        pip install --no-deps --index-url $TORCH_INDEX --extra-index-url https://pypi.org/simple -r /tmp/torch-cuda-b.txt; \
+    fi \
+    && find $VENV -type d -name __pycache__ -exec rm -rf {} + \
+    && rm -rf /root/.cache
 RUN pip install torch torchvision torchaudio --index-url $TORCH_INDEX \
+    && rm -f /tmp/torch-plan.json /tmp/torch-cuda-a.txt /tmp/torch-cuda-b.txt \
+    && mkdir -p /opt/h3 \
+    && python -c "import torch; c=torch.version.cuda or ''; assert c.startswith('13.'), c; open('/opt/h3/TORCH_CUDA','w').write(c+'\n')" \
     && find $VENV -type d -name __pycache__ -exec rm -rf {} + \
     && rm -rf /root/.cache
 
@@ -123,6 +144,42 @@ COPY custom_nodes.txt /opt/h3/custom_nodes.txt
 COPY scripts/install_nodes.sh scripts/patch_llm_text_processor.py /opt/h3/
 RUN bash /opt/h3/install_nodes.sh /opt/h3/custom_nodes.txt \
     && python /opt/h3/patch_llm_text_processor.py /opt/llama.cpp $COMFY_DIR/custom_nodes
+
+# ---------------------------------------------------------------------------------------------
+# Target 1 (`:fast`): 100% of H3 Studio generation/video/edit/swap/audio/QA/AutoPrompter/Claude,
+# skipping ONLY optional LoRA training (musubi-tuner) and RTX Video Super Resolution (nvidia-vfx)
+# for ~1.2 GB compressed (~3 GB extracted) faster cold pulls. Same IMAGE_REV so self_update works.
+# ---------------------------------------------------------------------------------------------
+FROM core AS fast
+COPY workflows/ $COMFY_DIR/user/default/workflows/
+COPY settings/comfy.settings.json $COMFY_DIR/user/default/comfy.settings.json
+COPY models.txt /opt/h3/models.txt
+COPY scripts/start.sh scripts/watchdog.py scripts/Caddyfile scripts/studio_server.py scripts/downloader.py scripts/comfy_router.py scripts/h3-grok.user.js scripts/self_update.sh /opt/h3/
+COPY scripts/boot.html /opt/h3/boot/boot.html
+COPY prompts/ /opt/h3/prompts/
+COPY scripts/claude/CLAUDE.md /opt/h3/CLAUDE.md
+COPY scripts/claude/dot-claude/ /opt/h3/.claude/
+COPY scripts/claude/h3-claude scripts/claude/h3-report scripts/claude/h3-terminal /usr/local/bin/
+RUN chmod +x /usr/local/bin/h3-claude /usr/local/bin/h3-report /usr/local/bin/h3-terminal \
+ && date -u +"%Y-%m-%d %H:%M UTC" > /opt/h3/BUILT
+COPY --from=studio /src/dist/ /opt/h3/studio/
+RUN cp /opt/h3/studio/assets/archivo-latin-wdth-normal-*.woff2 /opt/h3/boot/archivo.woff2 \
+ && cp /opt/h3/studio/assets/ibm-plex-mono-latin-400-normal-*.woff2 /opt/h3/boot/plex-400.woff2 \
+ && cp /opt/h3/studio/assets/ibm-plex-mono-latin-500-normal-*.woff2 /opt/h3/boot/plex-500.woff2
+RUN chmod +x /opt/h3/start.sh
+ARG IMAGE_REV=dev
+ARG IMAGE_BASE=dev
+ARG CODE_REV=dev
+RUN echo "$IMAGE_REV" > /opt/h3/IMAGE_REV && echo "$IMAGE_BASE" > /opt/h3/IMAGE_BASE && echo "$CODE_REV" > /opt/h3/CODE_REV
+EXPOSE 8188
+WORKDIR /opt/ComfyUI
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["bash", "-c", "/opt/h3/start.sh && sleep infinity"]
+
+# ---------------------------------------------------------------------------------------------
+# Target 2 (`:latest`, default): complete H3 Studio incl. nvidia-vfx RTX upscale + musubi-tuner
+# ---------------------------------------------------------------------------------------------
+FROM core AS full
 
 # NVIDIA RTX Video Super Resolution (Animate → "Upscale with RTX"): its nvidia-vfx library comes from NVIDIA's own package
 # index, so it's installed apart — if that fails the build carries on without it (the Studio then hides the option)
