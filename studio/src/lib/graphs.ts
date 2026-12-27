@@ -263,6 +263,17 @@ export function buildPlainBackground(image: string, prefix: string, color = "#ee
   return g.graph;
 }
 
+/** neutral #808080 grey cutout via BiRefNetRMBG scaled to 0.5 MP — exact same cutout BFS H3 Character Swap v1.1 uses,
+ *  so users can preview and approve the cutout in ~3 s before launching a multi-minute video swap */
+export function buildNeutralCutout(image: string, prefix: string): ApiGraph {
+  const g = new G();
+  const l = g.add("LoadImage", { image });
+  const cut = matte(g, o(l), "Color", "#808080");
+  const scaled = g.add("ImageScaleToTotalPixels", { image: o(cut), upscale_method: "lanczos", megapixels: 0.5, resolution_steps: 16 });
+  g.add("SaveImage", { images: o(scaled), filename_prefix: prefix }, "result");
+  return g.graph;
+}
+
 /** remove the background of one picture (transparent PNG, soft hair edges) */
 export function buildCutout(image: string, prefix: string): ApiGraph {
   const g = new G();
@@ -1242,8 +1253,12 @@ export interface BfsVideoSwapOpts {
   height: number;
   prompt: string;
   seed: number;
-  /** true = 8-step DMD turbo (euler/simple); false = 20-step full Hero quality (res_multistep/simple, no turbo LoRA) */
+  /** true = 8-step DMD turbo (euler/simple); false = undistilled res_multistep/simple (default 20 steps, or custom `steps`) */
   turbo: boolean;
+  /** explicit step count for undistilled runs (e.g. 14 = Balanced Fast, 20 = Hero). Ignored when turbo=true (always 8). */
+  steps?: number;
+  /** optional ComfyUI native EasyCache residual caching on undistilled single-card runs (1.6-1.9x speedup, zero turbo softness) */
+  easyCache?: { threshold: number; startPercent?: number; endPercent?: number } | false;
   /** override turbo LoRA path (e.g. fallback to h3TurboFl8 if DMD turbo isn't downloaded yet) */
   turboLora?: string;
   /** BFS H3 Character Swap v1.1 LoRA strength (default 1.0) */
@@ -1254,6 +1269,10 @@ export interface BfsVideoSwapOpts {
   anime?: boolean;
   /** auto-cut out reference picture(s) onto neutral #808080 grey with BiRefNetRMBG so her old background never bleeds in */
   cutoutRef?: boolean;
+  /** append FlashVSR+ Turbo 2x temporal diffusion video upscaler (turns fast 576x1024 into crisp 2K without 2D GAN flicker) */
+  flashvsr2x?: boolean;
+  /** split across N GPUs with Raylight Ulysses sequence parallel (2-3.5x faster on multi-GPU Vast rentals) */
+  ray?: number;
   lowMemDecode?: boolean;
   kitchen?: boolean;
   plain?: boolean;
@@ -1279,17 +1298,11 @@ function injectBfsTriggers(prompt: string, addRealism: boolean, loras: LoraPick[
  *    snapped-down 17k+5 frame count (zero unguided tail frames), and either 20-step Hero or 8-step DMD turbo. */
 export function buildBfsVideoSwap(p: BfsVideoSwapOpts): ApiGraph {
   const g = new G();
-  const unet = g.add("UNETLoader", { unet_name: M.h3Ref, weight_dtype: "default" });
-  let model: Link = o(g.add("MiniMaxH3SigmaShift", { model: o(unet), shift_video: 12, shift_audio: 3 }));
-  if (p.kitchen !== false) model = fastAttn(g, model);
-  if (p.turbo) {
-    model = o(g.add("LoraLoaderModelOnly", { model, lora_name: p.turboLora || M.h3BfsTurbo8, strength_model: 1 }, "BFS Swap 8-step turbo"));
-  }
-  model = o(g.add("LoraLoaderModelOnly", { model, lora_name: M.h3BfsSwap, strength_model: p.strength ?? 1 }, "BFS H3 Character Swap v1.1"));
   const extraLoras = activeLoras(p.loras ?? []).filter((l) => !/character_swap|dmd_ref2va_8step|ref2v_turbo|fl2v_turbo/i.test(l.name));
-  for (const l of extraLoras) model = o(g.add("LoraLoaderModelOnly", { model, lora_name: l.name, strength_model: l.strength }));
   const real = realismOn() && !p.anime && !extraLoras.some((l) => /h3-realism-people/i.test(l.name));
-  if (real) model = o(g.add("LoraLoaderModelOnly", { model, lora_name: M.h3Realism, strength_model: 0.75 }, "Realistic skin"));
+  const steps = p.turbo ? 8 : Math.max(8, Math.min(35, Math.round(p.steps ?? 20)));
+  const rayN = p.ray ?? 1;
+  const useRay = rayN > 1;
 
   const clip = g.add("CLIPLoader", { clip_name: M.h3TE, type: "minimax", device: "default" });
   const vvae = g.add("VAELoader", { vae_name: M.h3VaeFp16 });
@@ -1328,26 +1341,77 @@ export function buildBfsVideoSwap(p: BfsVideoSwapOpts): ApiGraph {
     ...(keepAudio ? { audio_vae: o(avae), audio: o(vid, 2) } : {}),
   }, "Guide video latent");
 
-  const noise = g.add("RandomNoise", { noise_seed: p.seed });
-  const guider = g.add("BasicGuider", { model, conditioning: o(guide, 0) });
   const sampler = g.add("KSamplerSelect", { sampler_name: p.turbo ? "euler" : "res_multistep" });
-  const sigmas = g.add("BasicScheduler", { model, scheduler: "simple", steps: p.turbo ? 8 : 20, denoise: 1 });
-  const out = g.add("SamplerCustomAdvanced", { noise: o(noise), guider: o(guider), sampler: o(sampler), sigmas: o(sigmas), latent_image: o(cond, 1) });
+  let out: string;
+  if (useRay) {
+    // Multi-GPU Ulysses sequence parallel via Raylight (2-3.5x faster on 2-4x RTX 5090 rentals)
+    const rayLoras = [
+      ...(p.turbo ? [{ name: p.turboLora || M.h3BfsTurbo8, strength: 1 }] : []),
+      { name: M.h3BfsSwap, strength: p.strength ?? 1 },
+      ...extraLoras.map((l) => ({ name: l.name, strength: l.strength })),
+      ...(real ? [{ name: M.h3Realism, strength: 0.65 }] : []),
+    ];
+    const actors = rayActors(g, rayN, M.h3Ref, rayLoras);
+    const guider = g.add("RayBasicGuider", { ray_actors: o(actors), conditioning: o(guide, 0) });
+    const sigmas = g.add("RayBasicScheduler", { ray_actors: o(actors), scheduler: "simple", steps, denoise: 1 });
+    out = g.add("XFuserSamplerCustomAdvanced", { add_noise: true, noise_seed: p.seed, guider: o(guider), sampler: o(sampler), sigmas: o(sigmas), latent_image: o(cond, 1) });
+  } else {
+    const unet = g.add("UNETLoader", { unet_name: M.h3Ref, weight_dtype: "default" });
+    let model: Link = o(g.add("MiniMaxH3SigmaShift", { model: o(unet), shift_video: 12, shift_audio: 3 }));
+    if (p.kitchen === true) model = o(g.add("ModelAttentionBackend", { model, attention: "comfy kitchen attention" }, "Faster attention (kitchen)"));
+    else if (p.kitchen !== false) model = fastAttn(g, model);
+    if (p.turbo) {
+      model = o(g.add("LoraLoaderModelOnly", { model, lora_name: p.turboLora || M.h3BfsTurbo8, strength_model: 1 }, "BFS Swap 8-step turbo"));
+    }
+    model = o(g.add("LoraLoaderModelOnly", { model, lora_name: M.h3BfsSwap, strength_model: p.strength ?? 1 }, "BFS H3 Character Swap v1.1"));
+    for (const l of extraLoras) model = o(g.add("LoraLoaderModelOnly", { model, lora_name: l.name, strength_model: l.strength }));
+    if (real) model = o(g.add("LoraLoaderModelOnly", { model, lora_name: M.h3Realism, strength_model: 0.65 }, "Realistic skin"));
+    if (!p.turbo && p.easyCache) {
+      model = o(g.add("EasyCache", {
+        model,
+        reuse_threshold: p.easyCache.threshold,
+        start_percent: p.easyCache.startPercent ?? 0.2,
+        end_percent: p.easyCache.endPercent ?? 0.95,
+        verbose: false,
+      }, `EasyCache (${p.easyCache.threshold})`));
+    }
+    const noise = g.add("RandomNoise", { noise_seed: p.seed });
+    const guider = g.add("BasicGuider", { model, conditioning: o(guide, 0) });
+    const sigmas = g.add("BasicScheduler", { model, scheduler: "simple", steps, denoise: 1 });
+    out = g.add("SamplerCustomAdvanced", { noise: o(noise), guider: o(guider), sampler: o(sampler), sigmas: o(sigmas), latent_image: o(cond, 1) });
+  }
 
   const sep = g.add("LTXVSeparateAVLatent", { av_latent: o(out) });
-  const frames = p.lowMemDecode
+  let framesNode = p.lowMemDecode || length > 180
     ? g.add("VAEDecodeTiled", { samples: o(sep, 0), vae: o(vvae), tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 8 })
     : g.add("VAEDecode", { samples: o(sep, 0), vae: o(vvae) });
 
+  if (p.flashvsr2x && !p.plain) {
+    const fsz = flashvsrSize(p.width, p.height);
+    const fm = g.add("FlashVSR_SM_Model", {
+      dit: M.flashvsrDit, lq_proj: M.flashvsrLqProj, prompt_embed: M.flashvsrPrompt, version: "plus_turbo",
+    }, "FlashVSR+ Turbo Model");
+    const fs = g.add("FlashVSR_SM_Sampler", {
+      model: o(fm), image: o(framesNode), width: fsz.width, height: fsz.height,
+      seed: Math.abs(Math.floor(p.seed)) % 2147483647, scale: 2,
+      kv_ratio: 3.5, local_range: 11, sparse_ratio: 2.0, offload: true, chunk_q: 0, long_mode: false,
+    }, "FlashVSR+ Turbo 2x");
+    const fv = g.add("FlashVSR_SM_Vae", { vae: "none", tcd_encoder: M.flashvsrTcd }, "FlashVSR+ TCDecoder");
+    framesNode = g.add("FlashVSR_SM_Decoder", {
+      latent: o(fs), vae: o(fv), tiled: true, tile_size: 64, overlap: 16,
+      temporal_size: 64, temporal_overlap: 8, color_fix: true, fix_method: "wavelet",
+    }, "FlashVSR+ Wavelet Decode");
+  }
+
   const it = interpOn();
-  const smooth = it.on && !p.plain ? g.add("FrameInterpolate", { interp_model: o(g.add("FrameInterpolationModelLoader", { model_name: M.rife })), images: o(frames), [it.widget]: 2 }) : null;
+  const smooth = it.on && !p.plain ? g.add("FrameInterpolate", { interp_model: o(g.add("FrameInterpolationModelLoader", { model_name: M.rife })), images: o(framesNode), [it.widget]: 2 }) : null;
   const upBy = Math.round(Math.min(4, 1920 / Math.max(p.width, p.height)) * 100) / 100;
-  const up = rtxOn() && upBy >= 1.1 && !p.plain ? g.add("RTXVideoSuperResolution", {
-    images: o(smooth ?? frames), resize_type: "scale by multiplier", "resize_type.scale": upBy,
+  const up = !p.flashvsr2x && rtxOn() && upBy >= 1.1 && !p.plain ? g.add("RTXVideoSuperResolution", {
+    images: o(smooth ?? framesNode), resize_type: "scale by multiplier", "resize_type.scale": upBy,
     quality: "HIGHBITRATE_ULTRA", strength: 1, image_encoding: "8-bit RGB",
   }) : null;
   const audio: Link = keepAudio ? o(vid, 2) : o(g.add("VAEDecodeAudio", { samples: o(out), vae: o(avae) }));
-  const video = g.add("CreateVideo", { images: o(up ?? smooth ?? frames), fps: smooth ? 48 : 24, audio });
+  const video = g.add("CreateVideo", { images: o(up ?? smooth ?? framesNode), fps: smooth ? 48 : 24, audio });
   g.add("SaveVideo", { video: o(video), filename_prefix: p.prefix, format: "auto", "format.codec": "auto" }, "result");
   return g.graph;
 }
@@ -1493,7 +1557,8 @@ export function buildViggleRemakeSwap(p: ViggleRemakeSwapOpts): ApiGraph {
   const g = new G();
   const unet = g.add("UNETLoader", { unet_name: M.h3ViggleSwap, weight_dtype: "default" }, "Viggle Remake 20B Swap (INT8)");
   let model: Link = o(unet);
-  if (p.kitchen !== false) model = fastAttn(g, model);
+  if (p.kitchen === true) model = o(g.add("ModelAttentionBackend", { model, attention: "comfy kitchen attention" }, "Faster attention (kitchen)"));
+  else if (p.kitchen !== false) model = fastAttn(g, model);
   const extraLoras = activeLoras(p.loras ?? []).filter((l) => !/character_swap|dmd_ref2va_8step|ref2v_turbo|fl2v_turbo|viggle_remake/i.test(l.name));
   for (const l of extraLoras) model = o(g.add("LoraLoaderModelOnly", { model, lora_name: l.name, strength_model: l.strength }));
   model = o(g.add("RemakeKeyframeUntil", { model, keyframe_until: p.keyframeUntil ?? 0.9 }, "Release keyframes < 0.9"));

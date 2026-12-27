@@ -118,7 +118,13 @@ export interface AnimateS {
   swapViggleStage1?: "none" | "krea_bfs" | "qwen_viggle";
   /** Viggle Remake 20B: append FlashVSR+ Turbo 2x diffusion video super-resolution (turns 480p into crisp 2K) */
   swapViggleFlashVsr?: boolean;
-  /** BFS H3 Character Swap v1.1: true = Fast 8-step DMD turbo; false/unset = Hero 20-step full quality (no turbo LoRA) */
+  /** BFS H3 Character Swap v1.1 preset: fast8 (8st DMD), balanced14 (14st pure), hero20 (20st pure), ultra20 (20st 1.0 MP) */
+  swapBfsPreset?: BfsSwapPreset;
+  /** BFS H3 Character Swap v1.1: optional experimental EasyCache (0.14) speedup on undistilled single-GPU runs (off by default to protect fast hand motion) */
+  swapBfsEasyCache?: boolean;
+  /** BFS H3 Character Swap v1.1: append FlashVSR+ Turbo 2x temporal diffusion upscaler (576x1024 -> crisp 2K without 2D GAN flicker) */
+  swapBfsFlashVsr?: boolean;
+  /** BFS H3 Character Swap v1.1: true = Fast 8-step DMD turbo; false/unset = Hero 20-step full quality (legacy fallback when swapBfsPreset is unset) */
   swapBfsTurbo?: boolean;
   /** BFS H3 Character Swap v1.1: auto BiRefNetRMBG #808080 grey cutout on reference pictures (default true) */
   swapBfsCutout?: boolean;
@@ -150,6 +156,60 @@ export interface AnimateS {
   /** mouths: closed and still by default (see PromptS) */
   mouth?: Mouth;
 }
+export type BfsSwapPreset = "fast8" | "balanced14" | "hero20" | "ultra20";
+
+export const BFS_SWAP_PRESETS: Record<BfsSwapPreset, {
+  id: BfsSwapPreset;
+  label: string;
+  badge: string;
+  summary: string;
+  turbo: boolean;
+  steps: number;
+  defaultMp: number;
+  easyCache: { threshold: number; startPercent: number; endPercent: number } | false;
+}> = {
+  fast8: {
+    id: "fast8",
+    label: "Fast Scout",
+    badge: "8 steps · 0.4 MP · ~3.5×",
+    summary: "8-step DMD turbo at 0.4 MP to check choreography, framing, and best seed fast.",
+    turbo: true,
+    steps: 8,
+    defaultMp: 0.4,
+    easyCache: false,
+  },
+  balanced14: {
+    id: "balanced14",
+    label: "Balanced Pure",
+    badge: "14 steps · 0.6 MP · ~1.4×",
+    summary: "Undistilled 14-step res_multistep with EasyCache OFF. Zero motion ghosting on fast hands, ~97% Hero sharpness.",
+    turbo: false,
+    steps: 14,
+    defaultMp: 0.6,
+    easyCache: false,
+  },
+  hero20: {
+    id: "hero20",
+    label: "Hero Crisp",
+    badge: "20 steps · 0.6 MP",
+    summary: "Exact 20-step undistilled skin, hair & fingers (EasyCache OFF). Best paired with FlashVSR+ 2× for crisp 2K.",
+    turbo: false,
+    steps: 20,
+    defaultMp: 0.6,
+    easyCache: false,
+  },
+  ultra20: {
+    id: "ultra20",
+    label: "Ultra 1.0 MP",
+    badge: "20 steps · 1.0 MP",
+    summary: "Native 736×1280 undistilled ceiling (EasyCache OFF). Best on RTX 5090 or multi-GPU Raylight rentals.",
+    turbo: false,
+    steps: 20,
+    defaultMp: 0.98,
+    easyCache: false,
+  },
+};
+
 export type Music = "score" | "scene" | "none";
 /** "closed" (default): nobody talks, mouths words, sings or lip-syncs · "talk": mouths move freely */
 export type Mouth = "closed" | "talk";

@@ -9,7 +9,7 @@ import { useJobs, type Job, type Output } from "../lib/jobs";
 import { H3_CACHE_KEY, M, REALISM_KEY, RTX_KEY, SMOOTH_KEY, h3Frames, h3Size, h3SizeFor, viggleFramesFloor } from "../lib/models";
 import { H3_BLUEPRINTS, H3_MOTION_CATS, type H3MotionCat } from "../lib/h3Blueprints";
 import { fetchH3Waves, previewH3Wave, type H3VideoShot, type H3VideoWave } from "../lib/h3VideoWaves";
-import { newSeed, seedFor, useSection, useSettings } from "../lib/settings";
+import { BFS_SWAP_PRESETS, newSeed, seedFor, useSection, useSettings, type BfsSwapPreset } from "../lib/settings";
 import { trayIdOf, useTray, type Media } from "../lib/tray";
 import type { MentionTarget } from "../components/Mention";
 import { LIMITS, makeRef, useAnimateUndo, useWork, type AnimateState } from "../lib/work";
@@ -18,6 +18,7 @@ import { AvoidLine, MOUTH_OPTS, MUSIC_OPTS, withAvoidNote } from "../components/
 import { Advanced, Btn, Check, EtaText, H1, Icon, Label, LoraList, Panel, PresetBar, Seg, Slider, Slot, TextArea } from "../components/ui";
 import { openImageImport } from "../components/ImageImport";
 import { RefList } from "../components/RefList";
+import { SimpleSwapPanel } from "../components/SimpleSwapPanel";
 import { Chip, GoButton, PromptBar, Workspace } from "../components/Workspace";
 import { Feed } from "../components/Feed";
 import { useRemix } from "../lib/remix";
@@ -276,7 +277,14 @@ export default function AnimateTab() {
     return text;
   };
   // Build BFS H3 Character Swap v1.1 options (shared by Make video, Scout 3 drafts, and Render Hero)
-  const buildBfsOpts = async (seed: number, turbo: boolean, size: { width: number; height: number }, pics: string[], kitchen: boolean): Promise<BfsVideoSwapOpts> => {
+  const buildBfsOpts = async (
+    seed: number,
+    turbo: boolean,
+    size: { width: number; height: number },
+    pics: string[],
+    kitchen: boolean,
+    override?: { steps?: number; easyCache?: { threshold: number; startPercent?: number; endPercent?: number } | false; flashvsr2x?: boolean },
+  ): Promise<BfsVideoSwapOpts> => {
     let turboLora: string | undefined;
     if (turbo) {
       const have = await (await import("../lib/api")).listLoras().catch(() => [] as string[]);
@@ -285,11 +293,20 @@ export default function AnimateTab() {
       const hasFl8 = have.some((x) => norm(x) === norm(M.h3TurboFl8));
       turboLora = hasDmd ? M.h3BfsTurbo8 : hasFl8 ? M.h3TurboFl8 : M.h3BfsTurbo8;
     }
+    let easyCache = override?.easyCache;
+    if (easyCache && !turbo) {
+      const ecOi = await fetch("/object_info/EasyCache").then((r) => r.json()).catch(() => null);
+      if (!ecOi || !("EasyCache" in ecOi)) easyCache = false;
+    }
     return {
       video: swapVid!.media.name, start: swapSecs.start, end: swapSecs.end,
       hasAudio: swapVid!.media.has_audio, useAudio: a.swapBfsAudio !== false,
       pictures: pics, width: size.width, height: size.height,
       prompt: swapText, seed, turbo, turboLora,
+      steps: override?.steps,
+      easyCache: turbo ? false : easyCache,
+      flashvsr2x: override?.flashvsr2x ?? (!!a.swapBfsFlashVsr && flashvsrDl.ready),
+      ray: split > 1 ? split : undefined,
       strength: a.swapBfsStrength ?? 1, loras: a.loras, anime: swapChar?.style === "anime",
       cutoutRef: a.swapBfsCutout !== false, lowMemDecode: a.lowMemDecode, kitchen, prefix: "studio/animate/bfs_swap",
     };
@@ -387,14 +404,23 @@ export default function AnimateTab() {
       }
       if (swapIsBfs) {
         const pics = swapPics.map((r) => r.media.name);
-        const turbo = !!a.swapBfsTurbo;
-        const bfsO = await buildBfsOpts(seed, turbo, swapBfsSize, pics, kitchen);
+        const rawPreset = a.swapBfsPreset ?? (a.swapBfsTurbo ? "fast8" : "balanced14");
+        const presetId: BfsSwapPreset = rawPreset in BFS_SWAP_PRESETS ? rawPreset : "hero20";
+        const pr = BFS_SWAP_PRESETS[presetId];
+        const useMp = a.swapBfsMp ?? pr.defaultMp;
+        const bfsSz = h3SizeFor(swapVidRatio, useMp);
+        const optEasyCache = !pr.turbo && a.swapBfsEasyCache ? { threshold: 0.14, startPercent: 0.2, endPercent: 0.95 } : pr.easyCache;
+        const bfsO = await buildBfsOpts(seed, pr.turbo, bfsSz, pics, kitchen, {
+          steps: pr.steps,
+          easyCache: optEasyCache,
+          flashvsr2x: !!a.swapBfsFlashVsr && flashvsrDl.ready,
+        });
         await run(
           "animate",
-          `BFS Swap v1.1 · ${secs} s · ${turbo ? "8-step fast" : "20-step hero"} · ${swapChar?.site?.name || swapChar?.name || `${pics.length} pic${pics.length > 1 ? "s" : ""}`}`,
+          `BFS Swap v1.1 · ${secs} s · ${pr.label} (${pr.steps}st${bfsO.easyCache ? "+Cache" : ""}${bfsO.flashvsr2x ? "+2K" : ""}) · ${swapChar?.site?.name || swapChar?.name || `${pics.length} pic${pics.length > 1 ? "s" : ""}`}`,
           buildBfsVideoSwap(bfsO),
-          `animate:bfs_swap:${turbo ? "turbo" : "hero"}:${Math.round(secs)}s:${a.swapBfsMp ?? 0.6}`,
-          { bfsOpts: bfsO, preview: turbo, snapshot: { section: "animate", settings: { ...a, adv: { ...a.adv, seed, lockSeed: true } }, media: { refs, frames } } },
+          `animate:bfs_swap:${presetId}:${Math.round(secs)}s:${useMp}`,
+          { bfsOpts: bfsO, preview: pr.turbo, snapshot: { section: "animate", settings: { ...a, adv: { ...a.adv, seed, lockSeed: true } }, media: { refs, frames } } },
         );
         if (swapSecs.overBfsLimit) toast("BFS H3 v1.1 runs up to 15 s at a time — rendered the first 15 s of your selection. Switch Engine to H3 Relay v1.5 for longer full clips.", "info");
         return;
@@ -529,12 +555,27 @@ export default function AnimateTab() {
     }
     const bfs = j.meta?.bfsOpts as BfsVideoSwapOpts | undefined;
     if (bfs) {
-      const heroMp = Math.max(0.98, a.swapBfsMp ?? 0.98);
+      const heroMp = Math.max(0.6, a.swapBfsMp ?? 0.6);
       const heroSz = h3SizeFor(bfs.width / Math.max(1, bfs.height), heroMp);
-      const hero: BfsVideoSwapOpts = { ...bfs, turbo: false, turboLora: undefined, width: heroSz.width, height: heroSz.height };
+      const hero: BfsVideoSwapOpts = {
+        ...bfs,
+        turbo: false,
+        turboLora: undefined,
+        steps: 20,
+        easyCache: false,
+        flashvsr2x: !!a.swapBfsFlashVsr && flashvsrDl.ready,
+        ray: split > 1 ? split : undefined,
+        width: heroSz.width,
+        height: heroSz.height,
+      };
       try {
-        await run("animate", `BFS Swap v1.1 · Hero 20-step · ${heroSz.width}×${heroSz.height}`, buildBfsVideoSwap(hero), `animate:bfs_swap:hero:${Math.round(bfs.end - bfs.start)}s:${heroMp}`,
-          { bfsOpts: hero });
+        await run(
+          "animate",
+          `BFS Swap v1.1 · Hero 20-step${hero.flashvsr2x ? "+2K" : ""} · ${heroSz.width}×${heroSz.height}`,
+          buildBfsVideoSwap(hero),
+          `animate:bfs_swap:hero20:${Math.round(bfs.end - bfs.start)}s:${heroMp}`,
+          { bfsOpts: hero },
+        );
       } catch (e) { toast((e as Error).message, "bad"); }
       return;
     }
@@ -596,38 +637,11 @@ export default function AnimateTab() {
           </label>
           <span className="ml-1 font-mono text-[11px] text-dim">{swapVid ? `${swapViggleDims} · ${swapViggleFrames}f (${(swapViggleFrames / 24).toFixed(1)} s)` : "add a video (3.8-14.4 s)"}</span>
         </> : swapIsBfs ? <>
-          <Chip title="Quality & steps" value={a.swapBfsTurbo ? 1 : 0} onChange={(v) => set({ swapBfsTurbo: v === 1 })} options={[
-            { value: 0, label: "Hero · 20 steps", hint: "Full quality (res_multistep, no turbo LoRA — sharpest skin & hands)" },
-            { value: 1, label: "Fast · 8 steps", hint: "DMD 8-step turbo LoRA — quick preview & iteration" },
-          ]} />
-          <Chip title="Size" value={a.swapBfsMp ?? 0.6} onChange={(v) => set({ swapBfsMp: v })} options={[
-            { value: 0.4, label: "Draft 0.4 MP" },
-            { value: 0.6, label: "Good 0.6 MP" },
-            { value: 0.98, label: "Full 1 MP" },
-            { value: 1.2, label: "Hero 1.2 MP" },
-          ]} />
-          <Chip title="Reference background" value={a.swapBfsCutout === false ? 0 : 1} onChange={(v) => set({ swapBfsCutout: v === 1 })} options={[
-            { value: 1, label: "Ref: Auto cutout", hint: "BiRefNetRMBG neutral #808080 cutout so her old room never bleeds into the video" },
-            { value: 0, label: "Ref: Original pic", hint: "Keep her reference picture background as-is" },
-          ]} />
-          <Chip title="Swap strength" value={a.swapBfsStrength ?? 1} onChange={(v) => set({ swapBfsStrength: v })} options={[
-            { value: 0.85, label: "LoRA 0.85" },
-            { value: 1, label: "LoRA 1.0" },
-            { value: 1.15, label: "LoRA 1.15" },
-          ]} />
-          <Chip title="Sound" value={a.swapBfsAudio === false ? 0 : 1} onChange={(v) => set({ swapBfsAudio: v === 1 })} options={[
-            { value: 1, label: "Sound: Guide audio" },
-            { value: 0, label: "Sound: H3 generated" },
-          ]} />
-          {!swapChar && (
-            <label className="flex h-8 items-center gap-1.5 border border-line bg-black/20 px-2 text-[12.5px] text-muted" title="Optional: short description of the person in your standalone photo (e.g. “Female, long black hair, black dress”). Leave blank to auto-detect from the photo.">
-              Photo<input value={a.swapBfsDetails ?? ""} onChange={(e) => set({ swapBfsDetails: e.target.value })} placeholder="look (optional)" aria-label="Reference photo look" disabled={swapFull} className="w-36 bg-transparent text-ink placeholder:text-dim focus:outline-none disabled:opacity-50" />
-            </label>
-          )}
-          <label className="flex h-8 items-center gap-1.5 border border-line bg-black/20 px-2 text-[12.5px] text-muted" title="Optional: if several people appear in the clip, say which one to replace (e.g. “woman on the left”). Leave empty for solo clips.">
-            Target<input value={a.swapWho ?? ""} onChange={(e) => set({ swapWho: e.target.value })} placeholder="main subject" aria-label="Target subject" disabled={swapFull} className="w-32 bg-transparent text-ink placeholder:text-dim focus:outline-none disabled:opacity-50" />
-          </label>
-          <span className="ml-1 font-mono text-[11px] text-dim">{swapVid ? `${swapBfsSize.width}×${swapBfsSize.height} · ${swapSecs.s} s${swapSecs.overBfsLimit ? " (capped at 15 s)" : ""}` : "add a video"}</span>
+          <span className="ml-1 font-mono text-[11px] text-dim">
+            {swapVid
+              ? `${swapBfsSize.width}×${swapBfsSize.height} · ${swapSecs.s} s${swapSecs.overBfsLimit ? " (capped at 15 s)" : ""}${split > 1 ? ` · ${split}× GPU Raylight` : ""}`
+              : "1. drop photo → 2. drop video → 3. Make video"}
+          </span>
         </> : <>
           <label className="flex h-8 items-center gap-1.5 border border-line bg-black/20 px-2 text-[12.5px] text-muted" title="Who in the video becomes your character — plain words, e.g. “woman”, “man in a red shirt”, “dancer”">
             Replace<input value={a.swapWho ?? ""} onChange={(e) => set({ swapWho: e.target.value })} placeholder="person" aria-label="Who to replace" className="w-36 bg-transparent text-ink placeholder:text-dim focus:outline-none" />
@@ -709,21 +723,29 @@ export default function AnimateTab() {
             <span className="block text-[11.5px] text-muted">From your saved collections or a link — its prompt, LoRAs and the clip come in.</span></span>
         </button>
         {long && <LongPanel parts={longParts} onChange={(p) => set({ longParts: p })} run={longRun} planning={planning} />}
-        {swap && (
+        {swap && !swapIsBfs && (
           <div className="border border-accent/40 bg-accent/[.05] px-3 py-2.5 text-[12.5px] leading-relaxed text-muted">
             {swapIsViggle ? <>
               <b className="text-ink">Viggle Remake 20B Swap (6 steps).</b> Drop <b className="text-ink">one source video (3.8 to 14.4 s)</b> plus 1 to 4 painted keyframes (or pick <b className="text-ink">Stage 1: Qwen 2.1 Viggle Swap</b> / <b className="text-ink">Krea 2 BFS</b> to repaint frame 0 automatically).
               <span className="mt-1.5 block"><b className="text-ink">Tips:</b> Pin frame <code className="text-ink">0</code> (or <code className="text-ink">0, 96</code> for turnarounds) so keyframes lock likeness for 4 of 6 steps then blend cleanly. Use <b className="text-ink">Fast 480p</b> to scout seeds, then render <b className="text-ink">Hero 736p</b>.</span>
-            </> : swapIsBfs ? <>
-              <b className="text-ink">BFS H3 Character Swap v1.1.</b> Pick a character (or drop her picture) + add <b className="text-ink">one guide video (≤15 s)</b>. Her picture is automatically cut out onto neutral <code className="text-ink">#808080</code> grey (so her old room never bleeds in) and her look is auto-filled into the trained <code className="text-ink">body_swap:</code> prompt.
-              <span className="mt-1.5 block"><b className="text-ink">Tips:</b> Use <b className="text-ink">Hero · 20 steps</b> for final quality or <b className="text-ink">Fast · 8 steps</b> for quick tests. For clips longer than 15 s or crowds, switch <b className="text-ink">Engine → H3 Relay v1.5</b>.</span>
             </> : <>
               <b className="text-ink">Swap the person (H3 Relay v1.5).</b> Add <b className="text-ink">one video</b> and <b className="text-ink">any pictures of your character</b> — face, outfit, accessories; they're all treated as the same character (a reference sheet counts as one picture). The video's movement, camera, background and sound stay; only the person you name above changes.
               <span className="mt-1.5 block"><b className="text-ink">If it struggles:</b> no swap at all → add the character's <b className="text-ink">Name</b>. It removed something you wanted → add it to <b className="text-ink">Keep</b>. Anything else → <b className="text-ink">Edit the whole prompt</b> under the box.</span>
             </>}
           </div>
         )}
-        {refsMode ? (
+        {swap && swapIsBfs ? (
+          <SimpleSwapPanel
+            a={a}
+            set={set}
+            refs={refs}
+            onRefsChange={(r) => { remember(); setWork({ animateRefs: r }); }}
+            swapCharName={swapChar?.site?.name || swapChar?.name}
+            flashvsrReady={flashvsrDl.ready}
+            onDownloadFlashvsr={() => void setLater("flashvsr", false).then(() => toast("Downloading FlashVSR+ Turbo 2× (~7 GB)…", "good")).catch((e) => toast((e as Error).message, "bad"))}
+            splitCards={split}
+          />
+        ) : refsMode ? (
           <div><Label right={<span className="flex gap-3">{undo.stack.length > 0 && <button className="text-xs text-muted hover:text-ink" title="Bring back the box, references, frames and LoRAs from before the last change (Ctrl+Z)" onClick={doUndo}>↶ Undo</button>}
             {!swap && <button className="text-xs text-accent hover:underline" title="Your references, words, length and LoRAs go along" onClick={planInPrompt}>Plan a video with these</button>}</span>}>{swap ? "Video and pictures" : "References"}</Label>
             <div className="mb-2"><CharacterPicker refs={refs} singleFront={swap && swapIsBfs} onChange={(r) => { remember(); setWork({ animateRefs: r }); }} /></div>
